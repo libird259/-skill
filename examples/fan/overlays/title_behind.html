@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Module 2 — Behind-Subject Typography Overlay (Transparent RGBA)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: transparent !important;
+    font-family: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /*
+   * Safe framing box measured directly from dual_studio 1080p 32-bit Cryptomatte bboxes:
+   *   - Companion phone: x in [346, 684], y in [293, 917] -> left >= 728px keeps phone 100% clear!
+   *   - Fan OLED display: y in [370, 410] -> baseline clip at y = 308px (bottom: 772px) keeps OLED 100% clear!
+   *   - Spinning 3-blade rotor: x in [1194, 1368], y in [161, 373] -> title sits cleanly behind blades!
+   */
+  .baseline-mask {
+    position: absolute;
+    left: 728px;
+    width: 1092px;
+    bottom: 772px; /* y = 308px baseline clip edge */
+    height: 278px; /* y in [30, 308] safe upper band */
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    padding: 0 24px 4px 24px;
+  }
+
+  .title-wrap {
+    transform-origin: 50% 82%;
+    will-change: transform, filter, opacity;
+    text-align: center;
+    max-width: 1020px;
+  }
+
+  .headline {
+    font-weight: 900;
+    color: transparent;
+    background: linear-gradient(180deg, #FFFFFF 0%, #EEF3FA 56%, #B8C4D8 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    line-height: 1.08;
+    text-wrap: balance;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+    filter: drop-shadow(0 6px 22px rgba(0, 0, 0, 0.38));
+    user-select: none;
+  }
+</style>
+</head>
+<body>
+  <div class="baseline-mask" id="maskBox">
+    <div class="title-wrap" id="titleWrap">
+      <div class="headline" id="headline"></div>
+    </div>
+  </div>
+
+<script>
+const maskBox = document.getElementById('maskBox');
+const titleWrap = document.getElementById('titleWrap');
+const headline = document.getElementById('headline');
+
+let fitted = false;
+let baseFontSize = 172;
+let baseLetterSpacing = 0.04;
+
+function clamp01(x) { return Math.max(0, Math.min(1, x)); }
+function easeOutQuart(t) { return 1 - Math.pow(1 - clamp01(t), 4); }
+function easeOutCubic(t) { return 1 - Math.pow(1 - clamp01(t), 3); }
+
+function fitTypography(text) {
+  headline.textContent = text;
+  const len = Array.from(text).length;
+
+  // Smart typographic scale for short hero phrases vs long wrapped headlines
+  if (len <= 5) {
+    baseFontSize = 176;
+    baseLetterSpacing = 0.045;
+    headline.style.lineHeight = '1.04';
+    titleWrap.style.maxWidth = '1020px';
+  } else if (len <= 9) {
+    baseFontSize = 114;
+    baseLetterSpacing = 0.03;
+    headline.style.lineHeight = '1.12';
+    titleWrap.style.maxWidth = '980px';
+  } else {
+    baseFontSize = 86;
+    baseLetterSpacing = 0.025;
+    headline.style.lineHeight = '1.18';
+    titleWrap.style.maxWidth = '940px';
+  }
+
+  // Guarantee zero clipping inside safe upper band [top >= 42, bottom <= 308, left >= 736, right <= 1812]
+  headline.style.letterSpacing = `${baseLetterSpacing}em`;
+  let fs = baseFontSize;
+  while (fs > 44) {
+    headline.style.fontSize = `${fs}px`;
+    const r = headline.getBoundingClientRect();
+    if (r.height <= 252 && r.width <= 1030) break;
+    fs -= 4;
+  }
+  baseFontSize = fs;
+  fitted = true;
+}
+
+window.__OVERLAY_SET_FRAME__ = async function(localFrame, tSec, data) {
+  const copy = (data && data.copy) || {};
+  const titleText = String(copy.title || '一触疾风');
+  if (!fitted || headline.textContent !== titleText) {
+    fitTypography(titleText);
+  }
+
+  const fStart = Number.isFinite(copy.enter_start_frame) ? copy.enter_start_frame : 10;
+  const fEnd = Number.isFinite(copy.enter_end_frame) ? copy.enter_end_frame : 42;
+  const u = clamp01((localFrame - fStart) / Math.max(1, fEnd - fStart));
+
+  const moveEase = easeOutQuart(u);
+  const focusEase = easeOutCubic(u);
+  const alphaEase = easeOutCubic(clamp01(u * 2.1));
+
+  // Subtle living drift after settle (keeps title bonded to subtle 3D camera pan)
+  const settledFrames = Math.max(0, localFrame - fEnd);
+  const driftX = -settledFrames * 0.16;
+
+  // Baseline mask rise + 1.04 -> 1.00 scale + slight defocus -> sharp + letter-spacing tighten
+  const risePx = (1 - moveEase) * 150;
+  const scale = 1.04 - 0.04 * moveEase;
+  const blurPx = (1 - focusEase) * 8.5;
+  const trackEm = (baseLetterSpacing + 0.095) - 0.095 * moveEase;
+
+  headline.style.fontSize = `${baseFontSize}px`;
+  headline.style.letterSpacing = `${trackEm.toFixed(4)}em`;
+  titleWrap.style.opacity = localFrame < fStart ? '0' : alphaEase.toFixed(4);
+  titleWrap.style.transform = `translate3d(${driftX.toFixed(2)}px, ${risePx.toFixed(2)}px, 0) scale(${scale.toFixed(5)})`;
+  titleWrap.style.filter = blurPx > 0.05 ? `blur(${blurPx.toFixed(2)}px)` : 'none';
+
+  const hr = headline.getBoundingClientRect();
+  const mr = maskBox.getBoundingClientRect();
+  return {
+    title: titleText,
+    char_count: Array.from(titleText).length,
+    font_size_px: baseFontSize,
+    line_count_est: Math.max(1, Math.round(hr.height / (baseFontSize * 1.12))),
+    headline_bbox: {
+      left: Math.round(hr.left),
+      top: Math.round(hr.top),
+      right: Math.round(hr.right),
+      bottom: Math.round(hr.bottom),
+      width: Math.round(hr.width),
+      height: Math.round(hr.height),
+    },
+    mask_bbox: {
+      left: Math.round(mr.left),
+      top: Math.round(mr.top),
+      right: Math.round(mr.right),
+      bottom: Math.round(mr.bottom),
+    },
+    clears_phone_x684: hr.left >= 700,
+    clears_oled_y370: hr.bottom <= 320,
+    no_top_clip: hr.top >= 30,
+  };
+};
+</script>
+</body>
+</html>

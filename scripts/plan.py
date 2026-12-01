@@ -188,12 +188,85 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         })
         cursor += dur
 
+    # Compile Module 2 overlays (strictly decoupled from 3D shot_cache_key so copy edits NEVER re-render 3D!)
+    copy_data = {}
+    copy_rel = None
+    if film.get("copy_path"):
+        copy_file = (project_root / film["copy_path"]).resolve()
+        copy_data = json.loads(copy_file.read_text(encoding="utf-8"))
+        copy_rel = rel_posix(copy_file, project_root)
+
+    specs_data = {}
+    specs_rel = None
+    if film.get("product_specs_path"):
+        specs_file = (project_root / film["product_specs_path"]).resolve()
+        specs_data = json.loads(specs_file.read_text(encoding="utf-8"))
+        specs_rel = rel_posix(specs_file, project_root)
+
+    shot_by_id = {s["id"]: s for s in compiled_shots}
+    compiled_overlays = []
+    for ov in film.get("overlays", []):
+        oid = ov["id"]
+        ov_html = (project_root / ov["html_path"]).resolve()
+        if not ov_html.exists():
+            raise FileNotFoundError(f"Overlay '{oid}' HTML not found: {ov_html}")
+        ov_html_sha = sha256_file(ov_html)
+        ov_copy = copy_data.get("overlays", {}).get(oid, {})
+        plate_sid = ov.get("plate_shot_id")
+        if plate_sid and plate_sid not in shot_by_id:
+            raise KeyError(f"Overlay '{oid}' references unknown plate_shot_id '{plate_sid}'")
+        dur = int(ov.get("duration_frames") or (shot_by_id[plate_sid]["duration_frames"] if plate_sid else 120))
+        matte_objects = ov.get("matte_objects", [])
+
+        # Matte cache key depends ONLY on 3D plate shot_cache_key + matte_objects (copy edits -> 100% Cache HIT!)
+        matte_cache_key = None
+        if plate_sid and matte_objects:
+            matte_cache_key = sha256_obj({
+                "plate_shot_id": plate_sid,
+                "plate_shot_cache_key": shot_by_id[plate_sid]["cache_key"],
+                "matte_objects": matte_objects,
+                "duration_frames": dur,
+            })[:16]
+
+        # Overlay cache key depends ONLY on HTML + copy + product specs + resolution/fps
+        overlay_cache_key = sha256_obj({
+            "id": oid,
+            "kind": ov["kind"],
+            "html_sha256": ov_html_sha,
+            "copy": ov_copy,
+            "product_specs": specs_data,
+            "duration_frames": dur,
+            "resolution": film["resolution"],
+            "fps": fps,
+        })[:16]
+
+        compiled_overlays.append({
+            "id": oid,
+            "kind": ov["kind"],
+            "description": ov.get("description", ""),
+            "html_rel": rel_posix(ov_html, project_root),
+            "html_sha256": ov_html_sha,
+            "plate_shot_id": plate_sid,
+            "duration_frames": dur,
+            "duration_sec": round(dur / fps, 4),
+            "matte_objects": matte_objects,
+            "matte_rel_dir": f"mattes/{oid}" if matte_cache_key else None,
+            "matte_cache_key": matte_cache_key,
+            "overlay_rel_dir": f"overlays/{oid}",
+            "overlay_cache_key": overlay_cache_key,
+            "background_color": ov.get("background_color", "#07090E"),
+            "copy": ov_copy,
+            "product_specs": specs_data,
+        })
+
     plan = {
         "schema_version": "3.0",
         "project_id": film["project_id"],
         "project_root": str(project_root),
         "film_rel": rel_posix(film_path, project_root),
         "film_sha256": sha256_file(film_path),
+        "copy_rel": copy_rel,
+        "product_specs_rel": specs_rel,
         "fps": fps,
         "resolution": film["resolution"],
         "audio_sample_rate": sr,
@@ -215,6 +288,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         "products": products_compiled,
         "ui_sources": ui_compiled,
         "shots": compiled_shots,
+        "overlays": compiled_overlays,
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)

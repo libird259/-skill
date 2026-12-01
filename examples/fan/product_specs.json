@@ -1,0 +1,29 @@
+{
+  "schema_version": "3.0",
+  "product_id": "snowtuft_fan",
+  "data_provenance": "Real Snowtuft desktop fan firmware PWM duty table & live captured OLED/web UI telemetry.",
+  "pwm_unit": "PWM 占空比",
+  "pwm_gears": [
+    {
+      "gear": 1,
+      "label": "一档",
+      "mode_name": "柔风拂面",
+      "duty_pct": 15,
+      "accent": "#8DD8FF"
+    },
+    {
+      "gear": 2,
+      "label": "二档",
+      "mode_name": "星辉清风",
+      "duty_pct": 40,
+      "accent": "#A7BFFF"
+    },
+    {
+      "gear": 3,
+      "label": "三档",
+      "mode_name": "疾风全开",
+      "duty_pct": 80,
+      "accent": "#F299B8"
+    }
+  ]
+}

@@ -13,6 +13,8 @@
     "snowtuft_fan": "product_fan.json",
     "companion_phone": "product_phone.json"
   },
+  "copy_path": "copy.json",
+  "product_specs_path": "product_specs.json",
   "ui_sources": {
     "oled_firmware": {
       "html_path": "ui/oled.html",
@@ -239,6 +241,40 @@
         { "instance_id": "fan_main", "ui_source_id": "oled_firmware" },
         { "instance_id": "phone_companion", "ui_source_id": "phone_web_panel" }
       ]
+    }
+  ],
+  "overlays": [
+    {
+      "id": "title_behind_dual",
+      "kind": "behind_subject_title",
+      "description": "Short Chinese headline rising cleanly out of a baseline mask behind the accelerating 3-blade rotor on dual_studio, using per-frame 32-bit Cryptomatte alpha occlusion.",
+      "html_path": "overlays/title_behind.html",
+      "plate_shot_id": "dual_studio",
+      "duration_frames": 120,
+      "matte_objects": [
+        "fan_main__SapphireBlade",
+        "fan_main__LavenderMount",
+        "fan_main__BrushedSteel",
+        "fan_main__ObsidianViolet",
+        "fan_main__PearlSakura",
+        "fan_main__SakuraButton",
+        "fan_main__DisplaySurface",
+        "fan_main__CoverGlass",
+        "phone_companion__PhoneFrame",
+        "phone_companion__PhoneBack",
+        "phone_companion__PhoneDock",
+        "phone_companion__PhoneDock.001",
+        "phone_companion__DisplaySurface",
+        "phone_companion__CoverGlass"
+      ]
+    },
+    {
+      "id": "bento_gears",
+      "kind": "standalone_bento",
+      "description": "Data-driven 3-gear PWM Bento motion card driven directly by product_specs.json (15% / 40% / 80% PWM duty cycle), with tabular numerals, staggered cards, single border light sweep, and true duty-cycle SVG pulse waveform.",
+      "html_path": "overlays/bento_gears.html",
+      "duration_frames": 210,
+      "background_color": "#07090E"
     }
   ]
 }

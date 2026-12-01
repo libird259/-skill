@@ -20,6 +20,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import detect_toolchain  # noqa: E402
 import plan as plan_mod  # noqa: E402
+import extract_crypto_matte as matte_mod  # noqa: E402
+import composite_overlay as comp_mod  # noqa: E402
 
 
 def load_plan(project: Path, out_dir: Path, recompile: bool = True) -> dict:
@@ -409,12 +411,97 @@ def run_verify(plan: dict, out_dir: Path, shot_id: str | None, variant: str, pre
         sys.exit(1)
 
 
+def select_overlays(plan: dict, overlay_id: str | None) -> list[dict]:
+    overlays = plan.get("overlays", [])
+    if not overlay_id:
+        return overlays
+    hits = [o for o in overlays if o["id"] == overlay_id]
+    if not hits:
+        raise KeyError(f"Overlay '{overlay_id}' not found in edit-plan.json (available: {[o['id'] for o in overlays]})")
+    return hits
+
+
+def run_matte(plan: dict, out_dir: Path, overlay_id: str | None) -> None:
+    """Extract per-frame 32-bit Cryptomatte subject alpha mattes (cache-reused on copy edits!)."""
+    for ov in select_overlays(plan, overlay_id):
+        if not ov.get("matte_rel_dir") or not ov.get("matte_cache_key"):
+            continue
+        matte_dir = out_dir / ov["matte_rel_dir"]
+        manifest_p = matte_dir / "matte_manifest.json"
+        dur = int(ov["duration_frames"])
+        expected_key = ov["matte_cache_key"]
+        if manifest_p.exists():
+            old = json.loads(manifest_p.read_text(encoding="utf-8"))
+            if old.get("cache_key") == expected_key and old.get("frame_count") == dur:
+                if all((matte_dir / f"matte_{i:04d}.png").exists() for i in range(1, dur + 1)):
+                    print(f"[matte] Cache HIT ({expected_key}): {ov['matte_rel_dir']} ({dur} frames) — skipped 32-bit EXR extraction")
+                    continue
+        if matte_dir.exists():
+            shutil.rmtree(matte_dir)
+        exr_dir = out_dir / "renders" / f"{ov['plate_shot_id']}__default" / "crypto"
+        print(f"[matte] Extracting {dur} frames from 32-bit Cryptomatte EXR -> {matte_dir} ...")
+        matte_mod.extract_batch(
+            exr_dir=exr_dir,
+            frame_start=1,
+            frame_end=dur,
+            objects=ov["matte_objects"],
+            out_dir=matte_dir,
+            cache_key=expected_key,
+        )
+
+
+def run_overlay(plan: dict, out_dir: Path, overlay_id: str | None, start_local: int | None = None, end_local: int | None = None) -> None:
+    """Render deterministic transparent RGBA PNG overlay sequence(s) via Headless Chrome CDP."""
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("Node.js not found in PATH")
+    script = SCRIPT_DIR / "render_overlay.mjs"
+    for ov in select_overlays(plan, overlay_id):
+        ov_dir = out_dir / ov["overlay_rel_dir"]
+        manifest_p = ov_dir / "overlay_manifest.json"
+        dur = int(ov["duration_frames"])
+        expected_key = ov["overlay_cache_key"]
+        full_range = (start_local is None and end_local is None)
+        if full_range and manifest_p.exists():
+            old = json.loads(manifest_p.read_text(encoding="utf-8"))
+            if old.get("cache_key") == expected_key and old.get("frame_count") == dur:
+                if all((ov_dir / f"frame_{i:04d}.png").exists() for i in range(1, dur + 1)):
+                    print(f"[overlay] Cache HIT ({expected_key}): {ov['overlay_rel_dir']} ({dur} frames)")
+                    continue
+            print(f"[overlay] Input/copy change detected for '{ov['id']}': invalidating overlay cache ({old.get('cache_key')} -> {expected_key})")
+        if full_range and ov_dir.exists():
+            shutil.rmtree(ov_dir)
+        ov_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            node, str(script),
+            "--plan", str(out_dir / "edit-plan.json"),
+            "--overlay", ov["id"],
+            "--out", str(ov_dir),
+            "--cache-key", expected_key,
+        ]
+        if start_local is not None:
+            cmd.extend(["--start", str(start_local)])
+        if end_local is not None:
+            cmd.extend(["--end", str(end_local)])
+        print(f"[overlay] Rendering transparent RGBA overlay '{ov['id']}' ({ov['html_rel']})...")
+        subprocess.run(cmd, check=True)
+
+
+def run_composite(plan: dict, out_dir: Path, overlay_id: str | None) -> None:
+    for ov in select_overlays(plan, overlay_id):
+        comp_mod.composite_overlay(plan, out_dir, ov["id"])
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="apple-product-film v3.0 Module 1 CLI")
-    ap.add_argument("command", choices=["plan", "capture", "render", "encode", "build", "verify"])
+    ap = argparse.ArgumentParser(description="apple-product-film v3.0 Public CLI (Modules 1 & 2)")
+    ap.add_argument(
+        "command",
+        choices=["plan", "capture", "render", "encode", "build", "verify", "matte", "overlay", "composite", "build-overlay"],
+    )
     ap.add_argument("--project", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--shot", type=str, default=None)
+    ap.add_argument("--overlay", type=str, default=None, help="Overlay ID from film.json (e.g. title_behind_dual, bento_gears)")
     ap.add_argument("--start", type=int, default=None, help="0-based inclusive local start frame")
     ap.add_argument("--end", type=int, default=None, help="0-based exclusive local end frame")
     ap.add_argument("--samples", type=int, default=None)
@@ -439,6 +526,20 @@ def main() -> None:
     elif args.command == "verify":
         p = load_plan(args.project, out_dir, recompile=False)
         run_verify(p, out_dir, args.shot, args.variant, args.preview)
+    elif args.command == "matte":
+        p = load_plan(args.project, out_dir)
+        run_matte(p, out_dir, args.overlay)
+    elif args.command == "overlay":
+        p = load_plan(args.project, out_dir)
+        run_overlay(p, out_dir, args.overlay, args.start, args.end)
+    elif args.command == "composite":
+        p = load_plan(args.project, out_dir)
+        run_composite(p, out_dir, args.overlay)
+    elif args.command == "build-overlay":
+        p = load_plan(args.project, out_dir)
+        run_matte(p, out_dir, args.overlay)
+        run_overlay(p, out_dir, args.overlay)
+        run_composite(p, out_dir, args.overlay)
     elif args.command == "build":
         p = load_plan(args.project, out_dir)
         run_capture(p, out_dir, args.shot)
