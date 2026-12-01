@@ -22,6 +22,8 @@ import detect_toolchain  # noqa: E402
 import plan as plan_mod  # noqa: E402
 import extract_crypto_matte as matte_mod  # noqa: E402
 import composite_overlay as comp_mod  # noqa: E402
+import mix_audio as mix_mod  # noqa: E402
+import assemble_edit as edit_mod  # noqa: E402
 
 
 def load_plan(project: Path, out_dir: Path, recompile: bool = True) -> dict:
@@ -492,16 +494,29 @@ def run_composite(plan: dict, out_dir: Path, overlay_id: str | None) -> None:
         comp_mod.composite_overlay(plan, out_dir, ov["id"])
 
 
+def run_mix(plan: dict, out_dir: Path, bgm_override: Path | None = None) -> dict:
+    return mix_mod.mix_edit_audio(plan, out_dir, bgm_override=bgm_override)
+
+
+def run_assemble(plan: dict, out_dir: Path) -> dict:
+    return edit_mod.assemble_edit(plan, out_dir)
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="apple-product-film v3.0 Public CLI (Modules 1 & 2)")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.0 Public CLI (Modules 1, 2 & 3)")
     ap.add_argument(
         "command",
-        choices=["plan", "capture", "render", "encode", "build", "verify", "matte", "overlay", "composite", "build-overlay"],
+        choices=[
+            "plan", "capture", "render", "encode", "build", "verify",
+            "matte", "overlay", "composite", "build-overlay",
+            "mix", "assemble", "build-edit",
+        ],
     )
     ap.add_argument("--project", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--shot", type=str, default=None)
     ap.add_argument("--overlay", type=str, default=None, help="Overlay ID from film.json (e.g. title_behind_dual, bento_gears)")
+    ap.add_argument("--bgm", type=Path, default=None, help="Optional override BGM audio file for Module 3 mix")
     ap.add_argument("--start", type=int, default=None, help="0-based inclusive local start frame")
     ap.add_argument("--end", type=int, default=None, help="0-based exclusive local end frame")
     ap.add_argument("--samples", type=int, default=None)
@@ -540,6 +555,16 @@ def main() -> None:
         run_matte(p, out_dir, args.overlay)
         run_overlay(p, out_dir, args.overlay)
         run_composite(p, out_dir, args.overlay)
+    elif args.command == "mix":
+        p = load_plan(args.project, out_dir)
+        run_mix(p, out_dir, args.bgm)
+    elif args.command == "assemble":
+        p = load_plan(args.project, out_dir)
+        run_assemble(p, out_dir)
+    elif args.command == "build-edit":
+        p = load_plan(args.project, out_dir)
+        run_mix(p, out_dir, args.bgm)
+        run_assemble(p, out_dir)
     elif args.command == "build":
         p = load_plan(args.project, out_dir)
         run_capture(p, out_dir, args.shot)

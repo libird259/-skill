@@ -276,5 +276,147 @@
       "duration_frames": 210,
       "background_color": "#07090E"
     }
-  ]
+  ],
+  "edit": {
+    "master_id": "snowtuft_film",
+    "description": "8.00s (480f @ 60fps) Module 3 narrative assembly: Action 1 (physical sakura keycap press 15%->40%) -> 3-gear PWM Bento overview (15%/40%/80%, native 1:1 speed, separating the two hardware demos) -> Action 2 (remote phone tap 15%->80% with behind-subject headline and Cycles blade surge).",
+    "clips": [
+      {
+        "clip_id": "act1_macro_press",
+        "source_kind": "shot",
+        "source_id": "macro_press",
+        "src_start_frame": 18,
+        "src_end_frame": 180,
+        "note": "162f (2.70s): chamfer light sweep clears keycap, physical bottom-out lands at src f78 -> edit f60 (1.000s), OLED switches 15%->40% at src f80 -> edit f62, rebound finishes src f97 -> edit f79, clean 1.37s hold showing 40% feedback."
+      },
+      {
+        "clip_id": "act2_bento_gears",
+        "source_kind": "overlay",
+        "source_id": "bento_gears",
+        "src_start_frame": 4,
+        "src_end_frame": 202,
+        "note": "198f (3.30s): native 1:1 60fps (no speed-up) 3-gear PWM overview starting cleanly mid-reveal on the 11.917s downbeat (avoiding blank opacity=0 cut frame) and completing the full border sweep through src f200."
+      },
+      {
+        "clip_id": "act3_dual_title",
+        "source_kind": "overlay",
+        "source_id": "title_behind_dual",
+        "src_start_frame": 0,
+        "src_end_frame": 120,
+        "note": "120f (2.00s): dual-device obsidian studio opens cleanly at Gear 1 (15%), behind-subject headline rises f10..f42, phone touch switches to Gear 3 (80%) at src f46 -> edit f406, fan OLED + blades surge at src f50 -> edit f410."
+      }
+    ],
+    "audio": {
+      "bgm": {
+        "source_path": "../../../../fan_ppt/apple_flagship_60s/3strikes_original.mp3",
+        "offset_sec": 9.217,
+        "gain_db": -5.5,
+        "fade_in_sec": 0.16,
+        "fade_out_sec": 0.42,
+        "note": "Existing project original track 3strikes_original.mp3. Starting at 9.217s aligns the quiet atmospheric pre-drop pocket with macro_press and hits the main 11.917s downbeat drop right on the edit f162 (2.700s) cut into bento_gears.",
+        "duck_windows": [
+          {
+            "id": "duck_keycap_bottom_out",
+            "anchor_clip_id": "act1_macro_press",
+            "anchor_source_local_frame": 78,
+            "pre_sec": 0.16,
+            "hold_before_sec": 0.03,
+            "hold_after_sec": 0.06,
+            "release_sec": 0.48,
+            "depth_db": -8.5,
+            "note": "Gently pulls BGM down before f78 bottom-out so the crisp mechanical switch click cuts through cleanly, then returns smoothly."
+          },
+          {
+            "id": "duck_phone_capacitive_tap",
+            "anchor_clip_id": "act3_dual_title",
+            "anchor_source_local_frame": 46,
+            "pre_sec": 0.08,
+            "hold_before_sec": 0.02,
+            "hold_after_sec": 0.05,
+            "release_sec": 0.24,
+            "depth_db": -5.0,
+            "note": "Gentle micro-pocket around the phone touch tap so the softer glass/Taptic texture reads clearly over the full groove."
+          }
+        ]
+      },
+      "foley_cues": [
+        {
+          "cue_id": "keycap_bottom_out",
+          "clip_id": "act1_macro_press",
+          "source_local_frame": 78,
+          "kind": "mechanical_switch_click",
+          "gain_db": 0.0,
+          "pan": 0.08,
+          "note": "Primary hero Foley anchor: short crisp tactile switch + damped PLA keycap stop at macro_press src f78."
+        },
+        {
+          "cue_id": "keycap_rebound",
+          "clip_id": "act1_macro_press",
+          "source_local_frame": 91,
+          "kind": "mechanical_switch_release",
+          "gain_db": -14.5,
+          "pan": 0.08,
+          "note": "Subtle secondary PLA keycap release tick during rebound (f83..f97)."
+        },
+        {
+          "cue_id": "macro_airflow_g2",
+          "clip_id": "act1_macro_press",
+          "source_local_frame": 80,
+          "end_source_local_frame": 180,
+          "kind": "rotor_airflow_g2",
+          "gain_db": -16.0,
+          "pan": -0.05,
+          "note": "Gentle 716 fan airflow rise synced to Gear 1->2 OLED switch and rotor acceleration."
+        },
+        {
+          "cue_id": "bento_roll_g2",
+          "clip_id": "act2_bento_gears",
+          "source_local_frame": 72,
+          "kind": "ui_reel_tick",
+          "gain_db": -11.5,
+          "pan": -0.10,
+          "pitch_ratio": 1.0,
+          "note": "Restrained tactile detent on 15%->40% masked slot roll."
+        },
+        {
+          "cue_id": "bento_roll_g3",
+          "clip_id": "act2_bento_gears",
+          "source_local_frame": 134,
+          "kind": "ui_reel_tick",
+          "gain_db": -10.5,
+          "pan": -0.10,
+          "pitch_ratio": 1.18,
+          "note": "Restrained tactile detent on 40%->80% masked slot roll."
+        },
+        {
+          "cue_id": "phone_touch_g3",
+          "clip_id": "act3_dual_title",
+          "source_local_frame": 46,
+          "kind": "capacitive_glass_tap",
+          "gain_db": -1.0,
+          "pan": -0.22,
+          "note": "Distinct capacitive glass + Taptic touch texture on phone Gear 3 tap (left of frame)."
+        },
+        {
+          "cue_id": "dual_oled_sync_tick",
+          "clip_id": "act3_dual_title",
+          "source_local_frame": 50,
+          "kind": "wireless_sync_confirm",
+          "gain_db": -16.5,
+          "pan": 0.18,
+          "note": "Ultra-subtle relay confirmation on fan side +4f (66.7ms) after phone tap."
+        },
+        {
+          "cue_id": "dual_airflow_g3",
+          "clip_id": "act3_dual_title",
+          "source_local_frame": 50,
+          "end_source_local_frame": 120,
+          "kind": "rotor_airflow_g3",
+          "gain_db": -10.5,
+          "pan": 0.16,
+          "note": "Crisp high-gear airflow surge synced to dual_studio blade acceleration (12->46 rad/s)."
+        }
+      ]
+    }
+  }
 }

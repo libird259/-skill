@@ -259,6 +259,137 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "product_specs": specs_data,
         })
 
+    # Module 3: Compile edit timeline, source-frame -> edit-frame mapping, and audio cue anchors
+    ov_by_id = {o["id"]: o for o in compiled_overlays}
+    compiled_edit = None
+    if film.get("edit"):
+        ed = film["edit"]
+        edit_cursor = 0
+        compiled_clips = []
+        clip_by_id = {}
+        for c in ed.get("clips", []):
+            cid = c["clip_id"]
+            skind = c["source_kind"]
+            sid = c["source_id"]
+            if skind == "shot":
+                if sid not in shot_by_id:
+                    raise KeyError(f"Edit clip '{cid}' references unknown shot '{sid}'")
+                src_dur = int(shot_by_id[sid]["duration_frames"])
+                src_cache = shot_by_id[sid]["cache_key"]
+            elif skind == "overlay":
+                if sid not in ov_by_id:
+                    raise KeyError(f"Edit clip '{cid}' references unknown overlay '{sid}'")
+                src_dur = int(ov_by_id[sid]["duration_frames"])
+                src_cache = ov_by_id[sid]["overlay_cache_key"]
+            else:
+                raise ValueError(f"Edit clip '{cid}' has unsupported source_kind '{skind}'")
+
+            s0 = int(c.get("src_start_frame", 0))
+            s1 = int(c.get("src_end_frame", src_dur))
+            if not (0 <= s0 < s1 <= src_dur):
+                raise ValueError(f"Edit clip '{cid}' invalid src range [{s0}, {s1}) for source duration {src_dur}")
+            cdur = s1 - s0
+            e_in = edit_cursor
+            e_out = edit_cursor + cdur
+            edit_cursor = e_out
+
+            clip_obj = {
+                "clip_id": cid,
+                "source_kind": skind,
+                "source_id": sid,
+                "source_cache_key": src_cache,
+                "src_range": [s0, s1],
+                "edit_range": [e_in, e_out],
+                "duration_frames": cdur,
+                "duration_sec": round(cdur / fps, 4),
+                "speed_ratio": 1.0,
+                "note": c.get("note", ""),
+            }
+            compiled_clips.append(clip_obj)
+            clip_by_id[cid] = clip_obj
+
+        def map_source_to_edit(cid: str, src_local_f: int, allow_end: bool = False) -> tuple[int, float, int]:
+            if cid not in clip_by_id:
+                raise KeyError(f"Audio anchor references unknown clip_id '{cid}'")
+            cl = clip_by_id[cid]
+            s0, s1 = cl["src_range"]
+            hi_ok = (src_local_f <= s1) if allow_end else (src_local_f < s1)
+            if not (s0 <= src_local_f and hi_ok):
+                raise ValueError(
+                    f"Source frame {src_local_f} out of clip '{cid}' range [{s0}, {s1}{']' if allow_end else ')'}"
+                )
+            ef = cl["edit_range"][0] + (src_local_f - s0)
+            return ef, round(ef / fps, 6), ef * samples_per_frame
+
+        ed_audio = ed.get("audio", {})
+        bgm_cfg = ed_audio.get("bgm", {})
+        bgm_resolved = None
+        bgm_sha = None
+        if bgm_cfg.get("source_path"):
+            bp = (project_root / bgm_cfg["source_path"]).resolve()
+            if bp.exists():
+                bgm_resolved = str(bp)
+                bgm_sha = sha256_file(bp)[:16]
+            else:
+                bgm_resolved = str(bp)
+
+        mapped_ducks = []
+        for dw in bgm_cfg.get("duck_windows", []):
+            ef, t_sec, samp = map_source_to_edit(dw["anchor_clip_id"], int(dw["anchor_source_local_frame"]))
+            mapped_ducks.append({
+                **dw,
+                "anchor_edit_frame": ef,
+                "anchor_time_sec": t_sec,
+                "anchor_sample": samp,
+            })
+
+        mapped_cues = []
+        for cue in ed_audio.get("foley_cues", []):
+            ef, t_sec, samp = map_source_to_edit(cue["clip_id"], int(cue["source_local_frame"]))
+            item = {
+                **cue,
+                "edit_frame": ef,
+                "time_sec": t_sec,
+                "sample_index": samp,
+            }
+            if "end_source_local_frame" in cue and cue["end_source_local_frame"] is not None:
+                ef_end, t_end, samp_end = map_source_to_edit(cue["clip_id"], int(cue["end_source_local_frame"]), allow_end=True)
+                item["end_edit_frame"] = ef_end
+                item["end_time_sec"] = t_end
+                item["end_sample_index"] = samp_end
+            mapped_cues.append(item)
+
+        edit_cache_key = sha256_obj({
+            "master_id": ed.get("master_id", "master"),
+            "clips": compiled_clips,
+            "bgm": {k: v for k, v in bgm_cfg.items() if k != "duck_windows"},
+            "bgm_sha": bgm_sha,
+            "duck_windows": mapped_ducks,
+            "foley_cues": mapped_cues,
+            "fps": fps,
+            "sr": sr,
+            "resolution": film["resolution"],
+        })[:16]
+
+        compiled_edit = {
+            "master_id": ed.get("master_id", "master"),
+            "description": ed.get("description", ""),
+            "total_frames": edit_cursor,
+            "total_duration_sec": round(edit_cursor / fps, 4),
+            "total_audio_samples": edit_cursor * samples_per_frame,
+            "edit_cache_key": edit_cache_key,
+            "clips": compiled_clips,
+            "audio": {
+                "bgm": {
+                    **{k: v for k, v in bgm_cfg.items() if k != "duck_windows"},
+                    "resolved_path": bgm_resolved,
+                    "source_sha256_16": bgm_sha,
+                    "duck_windows": mapped_ducks,
+                },
+                "foley_cues": mapped_cues,
+            },
+        }
+
     plan = {
         "schema_version": "3.0",
         "project_id": film["project_id"],
@@ -279,6 +410,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "local_indexing": "0-based half-open [0, duration_frames)",
             "blender_frame_formula": "blender_frame = local_frame + 1",
             "audio_sample_formula": "sample = global_frame * 800",
+            "edit_frame_formula": "edit_frame = clip.edit_range[0] + (source_local_frame - clip.src_range[0])",
         },
         "color_pipeline": film.get("color_pipeline", {
             "view_transform": "AgX",
@@ -289,6 +421,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         "ui_sources": ui_compiled,
         "shots": compiled_shots,
         "overlays": compiled_overlays,
+        "edit": compiled_edit,
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)

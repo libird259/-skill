@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Module 3 — Lossless Frame-Exact Timeline Assembler & Post-Mux Verification.
+
+Assembles all clips declared in `edit-plan.json` directly from lossless Module 1 & 2
+source frames (display PNGs, 32-bit Cryptomatte mattes, transparent RGBA overlays),
+writes `edit/edit_frame_map.json`, publishes two bit-identical-video MP4 deliverables:
+  - mp4/<master_id>_master.mp4      (Full Mix: BGM + Foley)
+  - mp4/<master_id>_foley_only.mp4  (Foley-only stem)
+and decodes both published MP4s to verify frame count, bottom-out anchor sync, last SFX,
+and exact stem/stream durations.
+"""
+from __future__ import annotations
+from pathlib import Path
+import argparse
+import json
+import math
+import subprocess
+import sys
+import wave
+import numpy as np
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+import detect_toolchain  # noqa: E402
+import mix_audio  # noqa: E402
+
+
+def ffprobe_streams(ffprobe: str, mp4_path: Path) -> dict:
+    cmd = [
+        ffprobe, "-v", "error", "-count_frames",
+        "-show_entries",
+        "stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,nb_read_frames,pix_fmt,color_space,sample_rate,channels,duration:format=duration,size",
+        "-of", "json", str(mp4_path),
+    ]
+    data = json.loads(subprocess.check_output(cmd, text=True, encoding="utf-8"))
+    v = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), {})
+    a = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), {})
+    fmt = data.get("format", {})
+    return {
+        "file": str(mp4_path),
+        "size_mb": round(int(fmt.get("size", 0)) / (1024 * 1024), 3),
+        "format_duration_sec": round(float(fmt.get("duration", 0.0)), 4),
+        "video": {
+            "codec": v.get("codec_name"),
+            "width": int(v.get("width", 0)),
+            "height": int(v.get("height", 0)),
+            "r_frame_rate": v.get("r_frame_rate"),
+            "nb_read_frames": int(v.get("nb_read_frames", 0)),
+            "pix_fmt": v.get("pix_fmt"),
+            "color_space": v.get("color_space"),
+            "duration_sec": round(float(v.get("duration", 0.0)), 4),
+        },
+        "audio": {
+            "codec": a.get("codec_name"),
+            "sample_rate": int(a.get("sample_rate", 0)),
+            "channels": int(a.get("channels", 0)),
+            "duration_sec": round(float(a.get("duration", 0.0)), 4),
+        } if a else None,
+    }
+
+
+def write_frame_map(plan: dict, out_dir: Path) -> Path:
+    ed = plan["edit"]
+    fps = int(plan["fps"])
+    spf = int(plan["audio_samples_per_frame"])
+    ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
+
+    rows = []
+    for cl in ed["clips"]:
+        s0, s1 = cl["src_range"]
+        e0, _e1 = cl["edit_range"]
+        plate_shot = None
+        if cl["source_kind"] == "overlay":
+            plate_shot = ov_by_id[cl["source_id"]].get("plate_shot_id")
+        for offset in range(s1 - s0):
+            ef = e0 + offset
+            slf = s0 + offset
+            rows.append({
+                "edit_frame": ef,
+                "time_sec": round(ef / fps, 6),
+                "audio_sample": ef * spf,
+                "clip_id": cl["clip_id"],
+                "source_kind": cl["source_kind"],
+                "source_id": cl["source_id"],
+                "plate_shot_id": plate_shot,
+                "source_local_frame": slf,
+                "blender_frame": slf + 1,
+            })
+
+    payload = {
+        "schema_version": "3.0",
+        "master_id": ed["master_id"],
+        "fps": fps,
+        "audio_sample_rate": int(plan["audio_sample_rate"]),
+        "audio_samples_per_frame": spf,
+        "total_frames": len(rows),
+        "total_duration_sec": round(len(rows) / fps, 6),
+        "total_audio_samples": len(rows) * spf,
+        "clips": ed["clips"],
+        "mapped_cues": ed["audio"]["foley_cues"],
+        "mapped_duck_windows": ed["audio"]["bgm"]["duck_windows"],
+        "frames": rows,
+    }
+    edit_dir = out_dir / "edit"
+    edit_dir.mkdir(parents=True, exist_ok=True)
+    map_path = edit_dir / "edit_frame_map.json"
+    map_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return map_path
+
+
+def _assert_seq_exists(seq_dir: Path, pattern_fmt: str, start_num: int, count: int) -> None:
+    missing = [i for i in range(start_num, start_num + count) if not (seq_dir / (pattern_fmt % i)).exists()]
+    if missing:
+        raise FileNotFoundError(f"Missing {len(missing)} frames in {seq_dir} (first missing: {pattern_fmt % missing[0]})")
+
+
+def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
+    """Single-generation lossless-source -> BT.709 H.264 video-only master MP4."""
+    ed = plan["edit"]
+    fps = int(plan["fps"])
+    w, h = int(plan["resolution"][0]), int(plan["resolution"][1])
+    ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
+
+    cmd = [ffmpeg, "-y", "-v", "error"]
+    filter_parts = []
+    concat_labels = []
+    in_idx = 0
+
+    for ci, cl in enumerate(ed["clips"]):
+        s0, s1 = cl["src_range"]
+        dur = s1 - s0
+        start_num = s0 + 1  # 1-based PNG numbering matches local_frame + 1
+        skind = cl["source_kind"]
+        sid = cl["source_id"]
+        out_lbl = f"vclip{ci}"
+
+        if skind == "shot":
+            disp_dir = out_dir / "renders" / f"{sid}__default" / "display"
+            _assert_seq_exists(disp_dir, "display_%04d.png", start_num, dur)
+            cmd.extend([
+                "-framerate", str(fps), "-start_number", str(start_num),
+                "-i", str(disp_dir / "display_%04d.png"),
+            ])
+            filter_parts.append(
+                f"[{in_idx}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgb24,scale={w}:{h}[{out_lbl}]"
+            )
+            in_idx += 1
+
+        elif skind == "overlay":
+            ov = ov_by_id[sid]
+            ov_dir = out_dir / ov["overlay_rel_dir"]
+            _assert_seq_exists(ov_dir, "frame_%04d.png", start_num, dur)
+
+            if ov["kind"] == "standalone_bento":
+                bg_hex = ov.get("background_color", "#07090E").lstrip("#")
+                bg_r, bg_g, bg_b = int(bg_hex[0:2], 16), int(bg_hex[2:4], 16), int(bg_hex[4:6], 16)
+                bg_dur = (dur + 2) / fps
+                cmd.extend(["-f", "lavfi", "-i", f"color=c=0x{bg_r:02x}{bg_g:02x}{bg_b:02x}:s={w}x{h}:r={fps}:d={bg_dur:.4f}"])
+                idx_bg = in_idx
+                in_idx += 1
+                cmd.extend([
+                    "-framerate", str(fps), "-start_number", str(start_num),
+                    "-i", str(ov_dir / "frame_%04d.png"),
+                ])
+                idx_ov = in_idx
+                in_idx += 1
+                filter_parts.append(
+                    f"[{idx_bg}:v]format=rgba,geq="
+                    f"r='clip(r(X,Y)+10*exp(-((X-W*0.30)*(X-W*0.30)+(Y-H*0.25)*(Y-H*0.25))/(2*520*520)),0,255)':"
+                    f"g='clip(g(X,Y)+13*exp(-((X-W*0.30)*(X-W*0.30)+(Y-H*0.25)*(Y-H*0.25))/(2*520*520)),0,255)':"
+                    f"b='clip(b(X,Y)+20*exp(-((X-W*0.30)*(X-W*0.30)+(Y-H*0.25)*(Y-H*0.25))/(2*520*520)),0,255)':"
+                    f"a='255',trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS[bg{ci}];"
+                    f"[{idx_ov}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgba[ov{ci}];"
+                    f"[bg{ci}][ov{ci}]overlay=0:0:shortest=1:format=auto,format=rgb24[{out_lbl}]"
+                )
+
+            elif ov["kind"] == "behind_subject_title":
+                plate_sid = ov["plate_shot_id"]
+                plate_dir = out_dir / "renders" / f"{plate_sid}__default" / "display"
+                matte_dir = out_dir / ov["matte_rel_dir"]
+                _assert_seq_exists(plate_dir, "display_%04d.png", start_num, dur)
+                _assert_seq_exists(matte_dir, "matte_%04d.png", start_num, dur)
+
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(plate_dir / "display_%04d.png")])
+                idx_pl = in_idx
+                in_idx += 1
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(ov_dir / "frame_%04d.png")])
+                idx_ov = in_idx
+                in_idx += 1
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(matte_dir / "matte_%04d.png")])
+                idx_mt = in_idx
+                in_idx += 1
+
+                filter_parts.append(
+                    f"[{idx_pl}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgba,split=2[plA{ci}][plB{ci}];"
+                    f"[{idx_ov}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgba[ov{ci}];"
+                    f"[{idx_mt}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=gray[mt{ci}];"
+                    f"[plA{ci}][ov{ci}]overlay=0:0:format=auto[bgT{ci}];"
+                    f"[plB{ci}][mt{ci}]alphamerge[fgS{ci}];"
+                    f"[bgT{ci}][fgS{ci}]overlay=0:0:format=auto,format=rgb24[{out_lbl}]"
+                )
+            else:
+                raise ValueError(f"Unsupported overlay kind '{ov['kind']}'")
+        else:
+            raise ValueError(f"Unsupported clip source_kind '{skind}'")
+
+        concat_labels.append(f"[{out_lbl}]")
+
+    fc = ";".join(filter_parts) + f";{''.join(concat_labels)}concat=n={len(concat_labels)}:v=1:a=0,format=yuv420p[vout]"
+
+    edit_dir = out_dir / "edit"
+    edit_dir.mkdir(parents=True, exist_ok=True)
+    vid_only = edit_dir / f"{ed['master_id']}_video_only.mp4"
+    tmp_vid = vid_only.with_suffix(".tmp.mp4")
+
+    cmd.extend([
+        "-filter_complex", fc,
+        "-map", "[vout]",
+        "-r", str(fps),
+        "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-profile:v", "high",
+        "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-movflags", "+faststart",
+        str(tmp_vid),
+    ])
+    print(f"[assemble] Encoding single-generation 60fps video master ({ed['total_frames']}f) from lossless source layers...")
+    subprocess.run(cmd, check=True)
+    tmp_vid.replace(vid_only)
+    return vid_only
+
+
+def mux_mp4(ffmpeg: str, video_only: Path, wav_path: Path, out_mp4: Path, total_sec: float) -> None:
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_mp4.with_suffix(".tmp.mp4")
+    cmd = [
+        ffmpeg, "-y", "-v", "error",
+        "-i", str(video_only),
+        "-i", str(wav_path),
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-c:v", "copy",
+        "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
+        "-t", f"{total_sec:.6f}",
+        "-movflags", "+faststart",
+        str(tmp),
+    ]
+    subprocess.run(cmd, check=True)
+    tmp.replace(out_mp4)
+
+
+def decode_audio_mono(ffmpeg: str, media_path: Path, sr: int = 48000) -> np.ndarray:
+    cmd = [ffmpeg, "-v", "error", "-i", str(media_path), "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
+    raw = subprocess.check_output(cmd)
+    return np.frombuffer(raw, dtype=np.float32).astype(np.float64)
+
+
+def verify_assembled_edit(plan: dict, out_dir: Path, master_mp4: Path, foley_mp4: Path) -> dict:
+    tc = detect_toolchain.collect_report()
+    ffmpeg = tc["ffmpeg"]["executable"]
+    ffprobe = tc["ffprobe"]
+    ed = plan["edit"]
+    sr = int(plan["audio_sample_rate"])
+    fps = int(plan["fps"])
+    expected_frames = int(ed["total_frames"])
+    expected_sec = expected_frames / fps
+
+    master_probe = ffprobe_streams(ffprobe, master_mp4)
+    foley_probe = ffprobe_streams(ffprobe, foley_mp4)
+
+    # Verify WAV stems directly
+    audio_dir = out_dir / "audio"
+    stem_checks = {}
+    for sname in ("stem_bgm.wav", "stem_foley.wav", "master_mix.wav"):
+        sp = audio_dir / sname
+        with wave.open(str(sp), "rb") as wf:
+            nframes = wf.getnframes()
+            wsr = wf.getframerate()
+            nch = wf.getnchannels()
+        stem_checks[sname] = {
+            "sample_rate": wsr,
+            "channels": nch,
+            "samples": nframes,
+            "duration_sec": round(nframes / wsr, 6),
+            "matches_timeline": (nframes == int(ed["total_audio_samples"]) and wsr == sr),
+        }
+
+    # Decode Foley-only MP4 audio track and verify actual anchor alignment & last sound!
+    foley_dec = decode_audio_mono(ffmpeg, foley_mp4, sr=sr)
+    master_dec = decode_audio_mono(ffmpeg, master_mp4, sr=sr)
+
+    def inspect_window(sig: np.ndarray, anchor_sec: float, pre_ms: float = 25.0, post_ms: float = 65.0) -> dict:
+        i0 = max(0, int((anchor_sec - pre_ms / 1000.0) * sr))
+        i1 = min(len(sig), int((anchor_sec + post_ms / 1000.0) * sr))
+        seg = sig[i0:i1]
+        if len(seg) == 0:
+            return {"peak_sec": None, "onset_sec": None, "delta_ms": None}
+        pk_val = float(np.max(np.abs(seg)))
+        pk_i = i0 + int(np.argmax(np.abs(seg)))
+        onset_i = i0 + int(np.argmax(np.abs(seg) >= 0.15 * pk_val)) if pk_val > 0 else i0
+        return {
+            "expected_anchor_sec": round(anchor_sec, 6),
+            "decoded_onset_sec": round(onset_i / sr, 6),
+            "decoded_peak_sec": round(pk_i / sr, 6),
+            "onset_delta_ms": round((onset_i / sr - anchor_sec) * 1000.0, 2),
+            "peak_delta_ms": round((pk_i / sr - anchor_sec) * 1000.0, 2),
+            "peak_delta_frames": round((pk_i / sr - anchor_sec) * fps, 3),
+            "peak_dbfs": round(20.0 * math.log10(max(pk_val, 1e-9)), 2),
+        }
+
+    # Key cues from edit-plan
+    cue_by_id = {c["cue_id"]: c for c in ed["audio"]["foley_cues"]}
+    keycap_check = inspect_window(foley_dec, float(cue_by_id["keycap_bottom_out"]["time_sec"]))
+    phone_check = inspect_window(foley_dec, float(cue_by_id["phone_touch_g3"]["time_sec"]))
+
+    # Last audible sound check in decoded Foley-only MP4 (above -48 dBFS = 0.004)
+    audible_idx = np.where(np.abs(foley_dec) >= 0.004)[0]
+    last_audible_sec = round(float(audible_idx[-1]) / sr, 4) if len(audible_idx) else 0.0
+    last_peak_win_start = int(6.80 * sr)
+    tail_seg = foley_dec[last_peak_win_start:]
+    tail_rms_db = round(20.0 * math.log10(max(float(np.sqrt(np.mean(tail_seg ** 2))), 1e-9)), 2) if len(tail_seg) else -99.0
+
+    # Measure BGM ducking effect on decoded Master MP4 around keycap bottom-out (f60 / 1.000s)
+    # Compare 0.45..0.80s (pre-duck) vs 0.90..0.99s (pre-click ducked pocket) vs 1.25..1.80s (recovered)
+    def rms_db(sig: np.ndarray, t0: float, t1: float) -> float:
+        s0, s1 = max(0, int(t0 * sr)), min(len(sig), int(t1 * sr))
+        seg = sig[s0:s1]
+        return round(20.0 * math.log10(max(float(np.sqrt(np.mean(seg ** 2))), 1e-9)), 2)
+
+    master_loud = mix_audio.measure_loudness_ebur128(ffmpeg, master_mp4)
+    foley_loud = mix_audio.measure_loudness_ebur128(ffmpeg, foley_mp4)
+
+    duck_decoded_check = {
+        "pre_duck_0.45_0.80s_rms_db": rms_db(master_dec, 0.45, 0.80),
+        "ducked_pocket_0.90_0.99s_rms_db": rms_db(master_dec, 0.90, 0.99),
+        "click_transient_0.995_1.035s_peak_dbfs": round(20.0 * math.log10(max(float(np.max(np.abs(master_dec[int(0.995*sr):int(1.035*sr)]))), 1e-9)), 2),
+        "recovered_1.30_1.85s_rms_db": rms_db(master_dec, 1.30, 1.85),
+    }
+
+    report = {
+        "schema_version": "3.0",
+        "expected_frames": expected_frames,
+        "expected_duration_sec": round(expected_sec, 4),
+        "master_mp4": {**master_probe, "loudness": master_loud, "decoded_audio_sec": round(len(master_dec) / sr, 4)},
+        "foley_only_mp4": {**foley_probe, "loudness": foley_loud, "decoded_audio_sec": round(len(foley_dec) / sr, 4)},
+        "wav_stems": stem_checks,
+        "decoded_foley_sync": {
+            "keycap_bottom_out_src_f78_to_edit_f60": keycap_check,
+            "phone_touch_g3_src_f46_to_edit_f406": phone_check,
+            "last_audible_foley_sec": last_audible_sec,
+            "final_airflow_tail_rms_db": tail_rms_db,
+        },
+        "decoded_master_ducking": duck_decoded_check,
+        "checks": {
+            "master_video_exact_480f_60fps_bt709": (
+                master_probe["video"]["nb_read_frames"] == expected_frames
+                and master_probe["video"]["r_frame_rate"] == f"{fps}/1"
+                and master_probe["video"]["color_space"] == "bt709"
+            ),
+            "foley_video_exact_480f_60fps_bt709": (
+                foley_probe["video"]["nb_read_frames"] == expected_frames
+                and foley_probe["video"]["r_frame_rate"] == f"{fps}/1"
+                and foley_probe["video"]["color_space"] == "bt709"
+            ),
+            "all_wav_stems_exact_zero_aligned_length": all(v["matches_timeline"] for v in stem_checks.values()),
+            "keycap_bottom_out_within_half_frame": abs(keycap_check["onset_delta_ms"]) <= 8.5,
+            "phone_touch_within_half_frame": abs(phone_check["onset_delta_ms"]) <= 8.5,
+            "bgm_ducked_before_keycap_click": duck_decoded_check["ducked_pocket_0.90_0.99s_rms_db"] < duck_decoded_check["pre_duck_0.45_0.80s_rms_db"] - 2.0,
+        },
+    }
+
+    ver_path = out_dir / "edit" / "edit_verification.json"
+    ver_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"[verify-edit] Wrote verification report -> {ver_path}")
+    print(f"  checks = {report['checks']}")
+    return report
+
+
+def assemble_edit(plan: dict, out_dir: Path) -> dict:
+    tc = detect_toolchain.collect_report()
+    ffmpeg = tc["ffmpeg"]["executable"]
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg executable not found")
+    ed = plan.get("edit")
+    if not ed:
+        raise ValueError("edit-plan.json has no 'edit' block")
+
+    map_path = write_frame_map(plan, out_dir)
+    print(f"[assemble] Wrote 1:1 source-to-edit frame map ({ed['total_frames']}f) -> {map_path}")
+
+    vid_only = assemble_video_master(plan, out_dir, ffmpeg)
+    audio_dir = out_dir / "audio"
+    master_wav = audio_dir / "master_mix.wav"
+    foley_wav = audio_dir / "stem_foley.wav"
+    if not master_wav.exists() or not foley_wav.exists():
+        raise FileNotFoundError("Missing mixed WAV stems in audio/; run `mix` before `assemble`.")
+
+    total_sec = float(ed["total_duration_sec"])
+    master_mp4 = out_dir / "mp4" / f"{ed['master_id']}_master.mp4"
+    foley_mp4 = out_dir / "mp4" / f"{ed['master_id']}_foley_only.mp4"
+
+    mux_mp4(ffmpeg, vid_only, master_wav, master_mp4, total_sec)
+    mux_mp4(ffmpeg, vid_only, foley_wav, foley_mp4, total_sec)
+    print(f"[assemble] Published Full Mix MP4  -> {master_mp4}")
+    print(f"[assemble] Published Foley-Only MP4 -> {foley_mp4}")
+
+    return verify_assembled_edit(plan, out_dir, master_mp4, foley_mp4)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Assemble Module 3 Master & Foley-only MP4s from edit-plan.json")
+    ap.add_argument("--plan", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    args = ap.parse_args()
+    plan = json.loads(args.plan.read_text(encoding="utf-8"))
+    assemble_edit(plan, args.out.resolve())
+
+
+if __name__ == "__main__":
+    main()
