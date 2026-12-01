@@ -402,9 +402,9 @@
           "clip_id": "act3_dual_title",
           "source_local_frame": 50,
           "kind": "wireless_sync_confirm",
-          "gain_db": -16.5,
+          "gain_db": -20.0,
           "pan": 0.18,
-          "note": "Ultra-subtle relay confirmation on fan side +4f (66.7ms) after phone tap."
+          "note": "Ultra-subtle warm relay confirmation on fan side +4f (66.7ms) after phone tap."
         },
         {
           "cue_id": "dual_airflow_g3",
@@ -412,9 +412,9 @@
           "source_local_frame": 50,
           "end_source_local_frame": 120,
           "kind": "rotor_airflow_g3",
-          "gain_db": -10.5,
+          "gain_db": -14.0,
           "pan": 0.16,
-          "note": "Crisp high-gear airflow surge synced to dual_studio blade acceleration (12->46 rad/s)."
+          "note": "Warm low-mid aerodynamic fan spin-up (zero 1.5-4.5kHz static hiss), peaking on acceleration and receding cleanly ahead of the BGM tail fade."
         }
       ]
     }

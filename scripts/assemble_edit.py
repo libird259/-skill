@@ -12,6 +12,7 @@ and exact stem/stream durations.
 from __future__ import annotations
 from pathlib import Path
 import argparse
+import hashlib
 import json
 import math
 import subprocess
@@ -114,12 +115,31 @@ def _assert_seq_exists(seq_dir: Path, pattern_fmt: str, start_num: int, count: i
         raise FileNotFoundError(f"Missing {len(missing)} frames in {seq_dir} (first missing: {pattern_fmt % missing[0]})")
 
 
+def video_clips_cache_key(plan: dict) -> str:
+    ed = plan["edit"]
+    payload = {
+        "clips": ed["clips"],
+        "fps": int(plan["fps"]),
+        "resolution": plan["resolution"],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
 def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
-    """Single-generation lossless-source -> BT.709 H.264 video-only master MP4."""
+    """Single-generation lossless-source -> BT.709 H.264 video-only master MP4 (cached by video clips)."""
     ed = plan["edit"]
     fps = int(plan["fps"])
     w, h = int(plan["resolution"][0]), int(plan["resolution"][1])
     ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
+
+    edit_dir = out_dir / "edit"
+    edit_dir.mkdir(parents=True, exist_ok=True)
+    vid_only = edit_dir / f"{ed['master_id']}_video_only.mp4"
+    vkey = video_clips_cache_key(plan)
+    vkey_file = edit_dir / f"{ed['master_id']}_video_only.cache_key"
+    if vid_only.exists() and vkey_file.exists() and vkey_file.read_text(encoding="utf-8").strip() == vkey:
+        print(f"[assemble] Video cache HIT ({vkey}): copying existing video stream untouched -> {vid_only}")
+        return vid_only
 
     cmd = [ffmpeg, "-y", "-v", "error"]
     filter_parts = []
@@ -208,9 +228,6 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
 
     fc = ";".join(filter_parts) + f";{''.join(concat_labels)}concat=n={len(concat_labels)}:v=1:a=0,format=yuv420p[vout]"
 
-    edit_dir = out_dir / "edit"
-    edit_dir.mkdir(parents=True, exist_ok=True)
-    vid_only = edit_dir / f"{ed['master_id']}_video_only.mp4"
     tmp_vid = vid_only.with_suffix(".tmp.mp4")
 
     cmd.extend([
@@ -226,6 +243,7 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
     print(f"[assemble] Encoding single-generation 60fps video master ({ed['total_frames']}f) from lossless source layers...")
     subprocess.run(cmd, check=True)
     tmp_vid.replace(vid_only)
+    vkey_file.write_text(vkey, encoding="utf-8")
     return vid_only
 
 

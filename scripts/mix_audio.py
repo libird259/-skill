@@ -126,11 +126,11 @@ def synth_capacitive_glass_tap(sr: int, rng: np.random.Generator) -> np.ndarray:
     win_h = np.where(t < dur_h, 0.5 * (1.0 - np.cos(2.0 * math.pi * np.clip(t / dur_h, 0.0, 1.0))), 0.0)
     layer_b = np.sin(2.0 * math.pi * 165.0 * t) * win_h
 
-    # Layer C: ultra-delicate crystalline UI touch confirmation harmonic (2480 Hz, silky tail)
-    attack_c = np.clip(t / 0.0025, 0.0, 1.0)
-    layer_c = np.sin(2.0 * math.pi * 2480.0 * t) * attack_c * np.exp(-t / 0.014)
+    # Layer C: ultra-delicate crystalline UI touch confirmation harmonic (2480 Hz, clean short decay)
+    attack_c = np.clip(t / 0.0020, 0.0, 1.0)
+    layer_c = np.sin(2.0 * math.pi * 2480.0 * t) * attack_c * np.exp(-t / 0.0065)
 
-    out = 0.52 * layer_a + 0.62 * layer_b + 0.16 * layer_c
+    out = 0.54 * layer_a + 0.64 * layer_b + 0.12 * layer_c
     out /= max(float(np.max(np.abs(out))), 1e-9)
     return out
 
@@ -151,45 +151,92 @@ def synth_ui_reel_tick(sr: int, rng: np.random.Generator, pitch_ratio: float = 1
 
 
 def synth_wireless_sync_confirm(sr: int) -> np.ndarray:
-    """Ultra-subtle soft OLED sync blip (+4f after phone tap)."""
-    n = int(sr * 0.045)
+    """Ultra-subtle warm matte OLED sync blip (+4f after phone tap, zero harsh high whistle)."""
+    n = int(sr * 0.032)
     t = np.arange(n, dtype=np.float64) / sr
     attack = 0.5 * (1.0 - np.cos(math.pi * np.clip(t / 0.003, 0.0, 1.0)))
-    freq = 1820.0 + 360.0 * np.clip(t / 0.018, 0.0, 1.0)
+    freq = 1120.0 + 220.0 * np.clip(t / 0.014, 0.0, 1.0)
     phase = 2.0 * math.pi * np.cumsum(freq) / sr
-    out = np.sin(phase) * attack * np.exp(-t / 0.012)
+    out = np.sin(phase) * attack * np.exp(-t / 0.008)
     out /= max(float(np.max(np.abs(out))), 1e-9)
     return out
 
 
 def synth_rotor_airflow(sr: int, duration_sec: float, rng: np.random.Generator, high_gear: bool = False) -> np.ndarray:
-    """Realistic miniature desktop fan blade airflow rise synced to rotor acceleration."""
+    """Realistic miniature desktop fan blade airflow spin-up synced to rotor acceleration.
+
+    Avoids harsh 1.5-4.5 kHz radio-static hiss by sculpting warm low-mid air movement
+    (< 900 Hz with steep roll-off) + smooth dynamic blade-spin lift, starting smoothly
+    from zero (no step click) and receding before the BGM tail fade-out.
+    """
     n = max(int(round(sr * duration_sec)), 1)
     t = np.arange(n, dtype=np.float64) / sr
     raw = rng.standard_normal(n)
 
     if high_gear:
-        air = fft_bandpass(raw, sr, 280.0, 2700.0, tilt_db_per_oct=-3.8)
-        ramp_sec = min(0.32, duration_sec * 0.40)
-        f_lo, f_hi = 7.0, 22.0
-        flutter_depth = 0.11
-        tail_fade = min(0.24, duration_sec * 0.25)
-    else:
-        air = fft_bandpass(raw, sr, 240.0, 1450.0, tilt_db_per_oct=-4.5)
-        ramp_sec = min(0.42, duration_sec * 0.35)
-        f_lo, f_hi = 6.0, 15.0
-        flutter_depth = 0.08
-        tail_fade = min(0.14, duration_sec * 0.15)
+        # Warm velvet air core (110..680 Hz, steep -8.5 dB/oct tilt) + airy mid spin-up sweep (260..980 Hz)
+        # Zero broadband energy above ~1250 Hz so it NEVER sounds like radio static / hiss!
+        air_warm = fft_bandpass(raw, sr, 110.0, 680.0, tilt_db_per_oct=-8.5)
+        air_lift = fft_bandpass(rng.standard_normal(n), sr, 260.0, 960.0, tilt_db_per_oct=-7.5)
+        air_warm /= max(float(np.max(np.abs(air_warm))), 1e-9)
+        air_lift /= max(float(np.max(np.abs(air_lift))), 1e-9)
 
+        # Smooth cosine onset from exact 0.0 (eliminates step-edge click at f410)
+        fade_in_sec = 0.065
+        fade_in = np.where(t < fade_in_sec, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / fade_in_sec, 0.0, 1.0))), 1.0)
+
+        # Acceleration surge: peaks warmly around +0.36s (f410..f432) then recedes cleanly ahead of BGM fade (7.58s)
+        ramp_sec = min(0.34, duration_sec * 0.35)
+        u = np.clip(t / max(ramp_sec, 1e-4), 0.0, 1.0)
+        rise = 1.0 - (1.0 - u) ** 3
+
+        # Lift envelope emphasizes the spin-up swoosh moment (+0.05..+0.55s) then softens smoothly
+        lift_env = np.sin(math.pi * np.clip(t / min(0.68, duration_sec * 0.68), 0.0, 1.0)) ** 1.4
+
+        # Subtle organic 3-blade flutter (7 Hz -> 22 Hz)
+        mod_freq = 7.0 + 15.0 * rise
+        mod_phase = 2.0 * math.pi * np.cumsum(mod_freq) / sr
+        flutter = 1.0 + 0.09 * np.sin(mod_phase)
+
+        # Smooth fade-out completing cleanly at duration_sec - 0.10s (7.90s) so tail never outlives BGM!
+        silent_margin = min(0.10, duration_sec * 0.12)
+        tail_fade = min(0.46, max(0.18, duration_sec - ramp_sec - silent_margin))
+        fade_start = max(0.0, duration_sec - silent_margin - tail_fade)
+        fade_end = max(fade_start + 1e-4, duration_sec - silent_margin)
+        fade_out = np.where(
+            t >= fade_end,
+            0.0,
+            np.where(
+                t >= fade_start,
+                0.5 * (1.0 + np.cos(math.pi * np.clip((t - fade_start) / (fade_end - fade_start), 0.0, 1.0))),
+                1.0,
+            ),
+        )
+
+        # Subtle warm aerodynamic blade-pass pitch glide (150 -> 285 Hz, soft sine-triangle blend)
+        bfreq = 150.0 + 135.0 * rise
+        bphase = 2.0 * math.pi * np.cumsum(bfreq) / sr
+        blade_hum = (0.78 * np.sin(bphase) + 0.22 * np.sin(2.0 * bphase)) * (0.35 + 0.65 * lift_env)
+
+        out = (0.62 * air_warm * (0.25 + 0.75 * rise) + 0.44 * air_lift * lift_env + 0.22 * blade_hum) * flutter * fade_in * fade_out
+        out /= max(float(np.max(np.abs(out))), 1e-9)
+        return out
+
+    # Low-gear G2 airflow (macro_press, unchanged clean tone with zero-start fade-in)
+    air = fft_bandpass(raw, sr, 200.0, 1100.0, tilt_db_per_oct=-5.5)
+    ramp_sec = min(0.42, duration_sec * 0.35)
+    f_lo, f_hi = 6.0, 15.0
+    flutter_depth = 0.08
+    tail_fade = min(0.16, duration_sec * 0.15)
     air /= max(float(np.max(np.abs(air))), 1e-9)
 
+    fade_in = np.where(t < 0.04, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / 0.04, 0.0, 1.0))), 1.0)
     u = np.clip(t / max(ramp_sec, 1e-4), 0.0, 1.0)
     rise = 1.0 - (1.0 - u) ** 3
     mod_freq = f_lo + (f_hi - f_lo) * rise
     mod_phase = 2.0 * math.pi * np.cumsum(mod_freq) / sr
     flutter = 1.0 + flutter_depth * np.sin(mod_phase)
 
-    # Gentle tail fade so clip cuts cleanly with zero click
     fade_start = max(0.0, duration_sec - tail_fade)
     fade_out = np.where(
         t >= fade_start,
@@ -197,13 +244,7 @@ def synth_rotor_airflow(sr: int, duration_sec: float, rng: np.random.Generator, 
         1.0,
     )
 
-    out = air * (0.12 + 0.88 * rise) * flutter * fade_out
-    if high_gear:
-        # Subtle warm miniature hollow-cup motor air harmonic (520 -> 680 Hz, very restrained)
-        hfreq = 480.0 + 190.0 * rise
-        hphase = 2.0 * math.pi * np.cumsum(hfreq) / sr
-        out += 0.065 * np.sin(hphase) * rise * fade_out
-
+    out = air * (0.12 + 0.88 * rise) * flutter * fade_in * fade_out
     out /= max(float(np.max(np.abs(out))), 1e-9)
     return out
 
