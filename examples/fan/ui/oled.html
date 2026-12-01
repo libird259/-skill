@@ -15,12 +15,8 @@
 <canvas id="oled" width="1024" height="512"></canvas>
 <img id="sprG1" src="assets/g1_24.1.png" style="display:none" />
 <img id="sprG2" src="assets/g2_24.1.png" style="display:none" />
+<img id="sprG3" src="assets/g3_24.1.png" style="display:none" />
 <script>
-/**
- * Deterministic 128x64 monochrome-white SSD1306 OLED renderer.
- * Uses the real captured firmware sprite strips (g1_24.1.png, g2_24.1.png; 6x 128x64 frames each)
- * upscaled 8x into a 1024x512 lossless sRGB pixel-matrix canvas with subtle physical sub-pixel pitch.
- */
 const canvas = document.getElementById('oled');
 const ctx = canvas.getContext('2d');
 const off = document.createElement('canvas');
@@ -28,8 +24,11 @@ off.width = 128;
 off.height = 64;
 const octx = off.getContext('2d', { willReadFrequently: true });
 
-const sprG1 = document.getElementById('sprG1');
-const sprG2 = document.getElementById('sprG2');
+const sprites = {
+  1: document.getElementById('sprG1'),
+  2: document.getElementById('sprG2'),
+  3: document.getElementById('sprG3'),
+};
 
 window.__FILM_SET_FRAME__ = async function(localFrame, tSec, cfg) {
   const dispEvents = (cfg && cfg.events ? cfg.events : []).filter(e => e.role === 'display');
@@ -37,20 +36,14 @@ window.__FILM_SET_FRAME__ = async function(localFrame, tSec, cfg) {
   let switchFrame = 999999;
   for (const ev of dispEvents) {
     if (localFrame >= ev.local_frame) {
-      if (String(ev.state || '').includes('gear_2')) {
-        gear = 2;
-        switchFrame = ev.local_frame;
-      }
+      const st = String(ev.state || '');
+      if (st.includes('gear_3')) { gear = 3; switchFrame = ev.local_frame; }
+      else if (st.includes('gear_2')) { gear = 2; switchFrame = ev.local_frame; }
+      else if (st.includes('gear_1')) { gear = 1; switchFrame = ev.local_frame; }
     }
   }
-  // Dual-studio shot starts directly at Gear 2 40% if there is no display switch event
-  if (cfg && cfg.shotId === 'dual_studio') {
-    gear = 2;
-    switchFrame = -999;
-  }
 
-  const sprite = gear === 2 ? sprG2 : sprG1;
-  // Detect non-empty 128x64 sprite frames (real firmware strips have 6 active frames padded to 1024px)
+  const sprite = sprites[gear] || sprites[1];
   if (!sprite.__validFrames) {
     const maxSlots = Math.max(1, Math.floor((sprite.naturalWidth || 768) / 128));
     const valid = [];
@@ -65,8 +58,7 @@ window.__FILM_SET_FRAME__ = async function(localFrame, tSec, cfg) {
     sprite.__validFrames = valid.length ? valid : [0];
   }
   const validFrames = sprite.__validFrames;
-  // Match real OLED icon rotation cadence (faster in Gear 2)
-  const stepDiv = gear === 2 ? 4 : 8;
+  const stepDiv = gear === 3 ? 2 : (gear === 2 ? 4 : 8);
   const safeIdx = validFrames[Math.max(0, Math.floor((localFrame + 60) / stepDiv)) % validFrames.length];
 
   octx.clearRect(0, 0, 128, 64);
@@ -74,32 +66,22 @@ window.__FILM_SET_FRAME__ = async function(localFrame, tSec, cfg) {
   octx.drawImage(sprite, safeIdx * 128, 0, 128, 64, 0, 0, 128, 64);
   const imgData = octx.getImageData(0, 0, 128, 64).data;
 
-  // Pure OLED black substrate
   ctx.fillStyle = '#010204';
   ctx.fillRect(0, 0, 1024, 512);
 
-  // Brief 2-frame OLED refresh pulse right at gear transition
   const dtSwitch = localFrame - switchFrame;
   const flashBoost = (dtSwitch >= 0 && dtSwitch <= 3) ? 1.0 : 0.0;
 
-  // Render crisp 128x64 OLED cells (8x8 px cell, 6.8x6.8 px lit emitter diode for physical dot-matrix feel)
   for (let y = 0; y < 64; y++) {
     for (let x = 0; x < 128; x++) {
       const i = (y * 128 + x) * 4;
-      const lum = imgData[i];
-      if (lum > 48) {
-        // Real SSD1306 cold-white phosphor (#EBF7FF) with tiny cyan tint on switch
-        if (y >= 46 && flashBoost > 0) {
-          ctx.fillStyle = '#FFFFFF';
-        } else {
-          ctx.fillStyle = '#E8F5FF';
-        }
+      if (imgData[i] > 48) {
+        ctx.fillStyle = (y >= 46 && flashBoost > 0) ? '#FFFFFF' : '#E8F5FF';
         ctx.fillRect(x * 8 + 0.6, y * 8 + 0.6, 6.8, 6.8);
       }
     }
   }
 
-  // Subtle top/bottom bezel vignette inside active OLED area
   const grad = ctx.createRadialGradient(512, 256, 180, 512, 256, 620);
   grad.addColorStop(0, 'rgba(0,0,0,0)');
   grad.addColorStop(1, 'rgba(0,0,0,0.14)');

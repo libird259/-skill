@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>Companion Web Control Panel Frame Renderer</title>
+<title>Companion Web Control Panel Frame Renderer (Real Gear 1 -> Gear 3 Sync)</title>
 <style>
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
@@ -13,43 +13,89 @@
 </head>
 <body>
 <canvas id="phone" width="780" height="1688"></canvas>
-<img id="panelImg" src="assets/mobile_g2_top.png" style="display:none" />
+<img id="imgG1" src="assets/mobile_g1.jpg" style="display:none" />
+<img id="imgG2" src="assets/mobile_g2_top.png" style="display:none" />
+<img id="imgG3" src="assets/mobile_g3.jpg" style="display:none" />
 <script>
 const canvas = document.getElementById('phone');
 const ctx = canvas.getContext('2d');
-const panelImg = document.getElementById('panelImg');
+const imgG1 = document.getElementById('imgG1');
+const imgG2 = document.getElementById('imgG2');
+const imgG3 = document.getElementById('imgG3');
 
-window.__FILM_SET_FRAME__ = async function(localFrame, tSec) {
+function drawCover(img, alpha = 1.0) {
+  if (!img || !img.naturalWidth) return;
+  const srcRatio = img.naturalWidth / img.naturalHeight;
+  const dstRatio = 780 / 1688;
+  let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
+  if (srcRatio > dstRatio) {
+    sw = img.naturalHeight * dstRatio;
+    sx = (img.naturalWidth - sw) * 0.5;
+  } else {
+    sh = img.naturalWidth / dstRatio;
+    sy = 0;
+  }
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, 780, 1688);
+  ctx.restore();
+}
+
+window.__FILM_SET_FRAME__ = async function(localFrame, tSec, cfg) {
+  const dispEvents = (cfg && cfg.events ? cfg.events : []).filter(e => e.role === 'display');
+  let switchFrame = 999999;
+  let targetImg = imgG2;
+  let tapCenter = { x: 390, y: 618 };
+
+  for (const ev of dispEvents) {
+    switchFrame = ev.local_frame;
+    const st = String(ev.state || '');
+    if (st.includes('gear_3')) {
+      targetImg = imgG3;
+      tapCenter = { x: 602, y: 618 }; // Real center of "三档 80%" button on mobile_g1/g3
+    } else if (st.includes('gear_2')) {
+      targetImg = imgG2;
+      tapCenter = { x: 390, y: 618 };
+    }
+  }
+
   ctx.fillStyle = '#070A12';
   ctx.fillRect(0, 0, 780, 1688);
 
-  if (panelImg.naturalWidth > 0) {
-    // Cover-fit real captured web panel into 780x1688 display plane
-    const srcRatio = panelImg.naturalWidth / panelImg.naturalHeight;
-    const dstRatio = 780 / 1688;
-    let sx = 0, sy = 0, sw = panelImg.naturalWidth, sh = panelImg.naturalHeight;
-    if (srcRatio > dstRatio) {
-      sw = panelImg.naturalHeight * dstRatio;
-      sx = (panelImg.naturalWidth - sw) * 0.5;
-    } else {
-      sh = panelImg.naturalWidth / dstRatio;
-      sy = 0;
-    }
-    ctx.drawImage(panelImg, sx, sy, sw, sh, 0, 0, 780, 1688);
+  const transFrames = 6;
+  if (localFrame < switchFrame) {
+    drawCover(imgG1, 1.0);
+  } else if (localFrame < switchFrame + transFrames) {
+    const u = (localFrame - switchFrame) / transFrames;
+    const s = u * u * (3 - 2 * u);
+    drawCover(imgG1, 1.0);
+    drawCover(targetImg, s);
+  } else {
+    drawCover(targetImg, 1.0);
   }
 
-  // Subtle live telemetry indicator pulse synced directly over the original cyan status dot
-  const pulse = 0.55 + 0.45 * Math.sin(tSec * Math.PI * 2.0);
-  ctx.save();
-  ctx.fillStyle = `rgba(110, 232, 255, ${0.25 + 0.40 * pulse})`;
-  ctx.beginPath();
-  ctx.arc(632, 78, 8 + 3.5 * pulse, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#92F2FF';
-  ctx.beginPath();
-  ctx.arc(632, 78, 5, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  // Subtle physical touch-tap ripple right on the target gear button around switchFrame (-4..+10 frames)
+  const dt = localFrame - switchFrame;
+  if (dt >= -5 && dt <= 10) {
+    const p = (dt + 5) / 15;
+    const r = 18 + p * 86;
+    const a = Math.sin(p * Math.PI) * 0.65;
+    ctx.save();
+    const grad = ctx.createRadialGradient(tapCenter.x, tapCenter.y, r * 0.15, tapCenter.x, tapCenter.y, r);
+    grad.addColorStop(0, `rgba(255, 255, 255, ${a * 0.75})`);
+    grad.addColorStop(0.6, `rgba(170, 232, 255, ${a * 0.45})`);
+    grad.addColorStop(1, 'rgba(170, 232, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(tapCenter.x, tapCenter.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `rgba(255, 255, 255, ${a * 0.8})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(tapCenter.x, tapCenter.y, r * 0.78, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   return canvas;
 };

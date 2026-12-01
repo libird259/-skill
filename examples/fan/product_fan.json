@@ -75,15 +75,15 @@
     },
     "SakuraButton": {
       "material_class": "plastic_abs",
-      "base_color": [0.84, 0.44, 0.58],
+      "base_color": [0.76, 0.28, 0.44],
       "metallic": 0.0,
-      "roughness": 0.26,
-      "specular_ior_level": 0.58,
-      "coat_weight": 0.22,
-      "coat_roughness": 0.14,
+      "roughness": 0.24,
+      "specular_ior_level": 0.54,
+      "coat_weight": 0.20,
+      "coat_roughness": 0.15,
       "grain_scale": 2200.0,
       "grain_strength": 0.014,
-      "note": "Tactile sakura-pink ABS keycap (+1.6 mm proud of lid, -1.2 mm travel)."
+      "note": "Tactile sakura-pink ABS keycap (+1.6 mm proud of lid, -1.2 mm travel), tuned for clean tonal separation from pearl lid."
     }
   },
   "internal_light_trap_m": {

@@ -95,13 +95,23 @@ def setup_camera_and_dof(scene, shot: dict) -> tuple[bpy.types.Object, bpy.types
 
 
 def animate_sweep_light(sweep_light: bpy.types.Object, shot: dict, fixed_light: bool = False) -> None:
-    """Animate narrow Area Light sweeping across housing chamfer (or freeze at midpoint for A/B fixed_light)."""
+    """Animate narrow Area Light sweeping across housing chamfer (or freeze at midpoint for A/B fixed_light).
+
+    Supports optional `start_local_frame` / `end_local_frame` so the director can clear the highlight off
+    the keycap before button bottom-out, plus optional `post_sweep_watts_factor` dimming after sweep end.
+    """
     sw = shot["studio"]["sweep_light"]
     bf_start = shot["blender_frame_start"]
     bf_end = shot["blender_frame_end"]
     pad_pre = shot["motion_pad_before"]
     pad_post = shot["motion_pad_after"]
-    dur = max(1, bf_end - bf_start)
+
+    sw_bf_start = int(sw.get("start_local_frame", 0)) + 1
+    sw_bf_end = int(sw.get("end_local_frame", bf_end - 1)) + 1
+    sw_dur = max(1, sw_bf_end - sw_bf_start)
+    base_watts = float(sw["watts"])
+    post_factor = float(sw.get("post_sweep_watts_factor", 1.0))
+    fade_frames = max(1, int(sw.get("post_sweep_fade_frames", 10)))
 
     loc0 = Vector(sw["start_location"])
     loc1 = Vector(sw["end_location"])
@@ -120,7 +130,7 @@ def animate_sweep_light(sweep_light: bpy.types.Object, shot: dict, fixed_light: 
         return
 
     for bf in range(bf_start - pad_pre, bf_end + pad_post + 1):
-        u = ((bf - bf_start) / dur) + phase_shift
+        u = ((bf - sw_bf_start) / sw_dur) + phase_shift
         s = _smootherstep(max(0.0, min(1.0, u)))
         pos = loc0.lerp(loc1, s)
         tgt = tgt0.lerp(tgt1, s)
@@ -128,6 +138,15 @@ def animate_sweep_light(sweep_light: bpy.types.Object, shot: dict, fixed_light: 
         sweep_light.rotation_euler = (tgt - pos).to_track_quat("-Z", "Y").to_euler()
         sweep_light.keyframe_insert(data_path="location", frame=bf)
         sweep_light.keyframe_insert(data_path="rotation_euler", frame=bf)
+
+        if post_factor < 0.999:
+            if bf <= sw_bf_end:
+                w = base_watts
+            else:
+                fu = min(1.0, (bf - sw_bf_end) / fade_frames)
+                w = base_watts * (1.0 - (1.0 - post_factor) * _smootherstep(fu))
+            sweep_light.data.energy = w
+            sweep_light.data.keyframe_insert(data_path="energy", frame=bf)
 
     if sweep_light.animation_data and sweep_light.animation_data.action:
         _set_bezier_handles(sweep_light.animation_data.action.fcurves)
