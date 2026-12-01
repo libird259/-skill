@@ -231,7 +231,7 @@ const CAPTION_SCHEMA = [
   { type: 'number', key: 'titleSize', label: '主标题字号', min: 48, max: 180, step: 2, default: 64 },
   { type: 'number', key: 'subSize', label: '副标题字号', min: 28, max: 72, step: 2, default: 32 },
   { type: 'select', key: 'align', label: '对齐方式', options: ['left', 'center', 'right'], default: 'left' },
-  { type: 'number', key: 'posY', label: '垂直位置 Y', min: 140, max: 980, step: 10, default: 890 },
+  { type: 'number', key: 'posY', label: '垂直位置 Y', min: 60, max: 980, step: 10, default: 890 },
 ];
 
 export const WORKBENCH = {
@@ -276,7 +276,7 @@ export const WORKBENCH = {
   transitions: [],
   overlays: [],
   sfx: SFX,
-  bgm: FILM_META.bgmSrc ? [{ from: 0, duration: FILM_META.total, src: FILM_META.bgmSrc, volume: 0.92 }] : [],
+  bgm: FILM_META.bgmSrc ? [{ from: 0, duration: FILM_META.total, src: FILM_META.bgmSrc, volume: ${tl.bgm?.volume ?? 0.90} }] : [],
   order: ['transitions', 'captions', 'overlays'],
   original: HybridFilmMain,
 };
