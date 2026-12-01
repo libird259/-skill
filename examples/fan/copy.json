@@ -10,8 +10,7 @@
     },
     "bento_gears": {
       "main_card_title": "三档风力",
-      "unit_label": "PWM 占空比",
-      "waveform_caption": "PWM 脉冲高电平占比实时对应当前档位"
+      "unit_label": "PWM 占空比"
     }
   }
 }
