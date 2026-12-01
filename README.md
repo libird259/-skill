@@ -27,16 +27,19 @@
 
 ---
 
-## 目录说明
+## 目录说明（v2.0 融合版）
 
-- `SKILL.md`：7 步完整制片规范与质量门禁说明
-- `references/marcom_art_direction.md`：苹果发布会 6 大去廉价感铁律、7 种经典镜头编舞与影棚布光参数
+- `SKILL.md`：8 步完整制片规范、双技能路由分工（与 `video-shotcraft` 协同）与独立盲审终检门禁
+- `references/marcom_art_direction.md`：苹果发布会 6 大去廉价感铁律、`R1–R4 / Q1–Q11` 节奏可读性判例清单与影棚布光参数
 - `references/hybrid_webgl_shaders.md`：16 位抗撕裂 2.5D 视差着色器、单应性映射、SDF 圆角屏幕与物理弹簧库
 - `scripts/detect_toolchain.py`：自动探测本机 Blender（即便不在 `PATH`）、Chrome、Node、Three.js 与 FFmpeg
+- `scripts/extract_design_tokens.mjs`：从产品真实网页自动提取色板、圆角、字体与毛玻璃 Token
 - `scripts/analyze_audio_beats.py`：原曲多频段鼓点与人声切片瞬态分析器
 - `scripts/cycles_studio_template.py`：Blender Cycles OptiX + AgX + 16 位深度图棚拍模板
-- `scripts/render_60fps_server.mjs`：Headless Chrome WebGL2 → FFmpeg 60fps 母带渲染服务
-- `scripts/verify_master_mp4.py`：MP4 技术规格 + 音画同步 + 尾帧定格验收脚本与总览图生成器
+- `scripts/render_60fps_server.mjs`：支持 `preview / full / plate` 三模式 + 峰值对齐多轨音效 + `--dual-masters` 零重编码三版母带分流
+- `scripts/export_jianying_win.py`：原生直出 Windows 剪映专业版可编辑多轨草稿（分镜底片 + 原生可改中文字幕轨 + BGM + 自动分道 SFX）
+- `scripts/bridge_to_workbench.mjs`：一键桥接至 `video-shotcraft` 浏览器可视化时间轴工作台（`http://localhost:5198`）
+- `scripts/verify_master_mp4.py`：MP4 技术规格 + `R1/Q11` 审美门禁 + 480px 手机小窗可读性总览图验收脚本
 
 ---
 
