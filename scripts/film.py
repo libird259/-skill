@@ -24,6 +24,7 @@ import extract_crypto_matte as matte_mod  # noqa: E402
 import composite_overlay as comp_mod  # noqa: E402
 import mix_audio as mix_mod  # noqa: E402
 import assemble_edit as edit_mod  # noqa: E402
+import verify_master_mp4 as qa_mod  # noqa: E402
 
 
 def load_plan(project: Path, out_dir: Path, recompile: bool = True) -> dict:
@@ -502,14 +503,18 @@ def run_assemble(plan: dict, out_dir: Path) -> dict:
     return edit_mod.assemble_edit(plan, out_dir)
 
 
+def run_qa(project: Path, out_dir: Path, label: str = "delivery") -> dict:
+    return qa_mod.run_qa(out_dir=out_dir, project_path=project, case_label=label)
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="apple-product-film v3.0 Public CLI (Modules 1, 2 & 3)")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.0 Public CLI (Modules 1, 2, 3 & 4 QA)")
     ap.add_argument(
         "command",
         choices=[
             "plan", "capture", "render", "encode", "build", "verify",
             "matte", "overlay", "composite", "build-overlay",
-            "mix", "assemble", "build-edit",
+            "mix", "assemble", "build-edit", "qa",
         ],
     )
     ap.add_argument("--project", type=Path, required=True)
@@ -517,6 +522,7 @@ def main() -> None:
     ap.add_argument("--shot", type=str, default=None)
     ap.add_argument("--overlay", type=str, default=None, help="Overlay ID from film.json (e.g. title_behind_dual, bento_gears)")
     ap.add_argument("--bgm", type=Path, default=None, help="Optional override BGM audio file for Module 3 mix")
+    ap.add_argument("--label", type=str, default="delivery", help="Optional label for QA report filenames")
     ap.add_argument("--start", type=int, default=None, help="0-based inclusive local start frame")
     ap.add_argument("--end", type=int, default=None, help="0-based exclusive local end frame")
     ap.add_argument("--samples", type=int, default=None)
@@ -565,6 +571,10 @@ def main() -> None:
         p = load_plan(args.project, out_dir)
         run_mix(p, out_dir, args.bgm)
         run_assemble(p, out_dir)
+    elif args.command == "qa":
+        rep = run_qa(args.project, out_dir, label=args.label)
+        if rep["overall_status"] != "PASS":
+            sys.exit(2 if rep["overall_status"] == "REVIEW" else 1)
     elif args.command == "build":
         p = load_plan(args.project, out_dir)
         run_capture(p, out_dir, args.shot)

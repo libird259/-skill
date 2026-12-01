@@ -364,7 +364,12 @@ def mix_edit_audio(plan: dict, out_dir: Path, bgm_override: Path | None = None) 
     bgm_cfg = audio_cfg["bgm"]
     bgm_path = bgm_override.resolve() if bgm_override else Path(bgm_cfg["resolved_path"])
     if not bgm_path.exists():
-        raise FileNotFoundError(f"BGM source file not found: {bgm_path}")
+        raise FileNotFoundError(
+            f"[ASSET DIAGNOSTIC] External BGM audio file not found: {bgm_path}\n"
+            f"  - Repo-bundled assets (CAD GLBs, OLED/Phone UI, HTML overlays, copy/specs) are under examples/fan/.\n"
+            f"  - The music track '{bgm_cfg.get('source_path')}' is a local-machine external soundtrack not committed to git.\n"
+            f"  - Fix: pass your own BGM via `--bgm <path/to/music.mp3>` or update `edit.audio.bgm.source_path` in film.json."
+        )
 
     # 1. Decode BGM bed from exact offset, apply fade-in/out + smooth anchor-locked ducking
     bgm_raw = decode_bgm_stereo(ffmpeg, bgm_path, float(bgm_cfg.get("offset_sec", 0.0)), total_samples, sr)

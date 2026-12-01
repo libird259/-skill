@@ -1,86 +1,147 @@
 ---
 name: apple-product-film
 description: >-
-  End-to-end production workflow (v2.0 Fusion) for creating Apple-Keynote-grade 60fps 3D hardware
-  & software promotional films (PPT-ready H.264/BT.709 MP4 + editable Windows JianYing draft +
-  video-shotcraft Motion Workbench bridge). Combines offline Blender Cycles OptiX + AgX ray-traced
-  studio plates (16-bit depth parallax & projective display homography), live Chrome Retina UI
-  captures, product design-token extraction, Three.js WebGL2 4x MSAA 3D Titanium phone spins,
-  peak-aligned tactile SFX, and automated + blind-subagent QA. Prefer this skill whenever the
-  project involves physical 3D hardware/CAD/GLB models, photoreal Cycles studio lighting, 3D phone
-  choreography, or 60fps keynote showcase films; pair with `video-shotcraft` for its 124+ SaaS/UI
-  shot recipe cards and browser Motion Workbench editing.
+  End-to-end production workflow (v3.0) for creating Apple-Keynote-grade 1080p 60fps hardware &
+  software product films. Unifies real Blender Cycles OptiX + AgX dynamic hardware sequences (with
+  real 180° shutter motion blur, physical IOR 1.5 cover glass, and 32-bit Cryptomatte), Headless
+  Chrome frame-indexed UI screen textures and transparent RGBA typography/Bento overlays, 48 kHz
+  frame-anchored Foley + BGM ducking with zero-aligned WAV stems, single-generation lossless
+  assembly (Full Mix + Foley-only MP4), and tri-state PASS/REVIEW/FAIL automated QA. Prefer this
+  skill whenever the project involves real physical 3D hardware/CAD/GLB models, photoreal Cycles
+  studio lighting, occluded behind-subject typography, or 60fps keynote showcase films; pair with
+  `video-shotcraft` for pure SaaS/web promos or Remotion shot cards.
 ---
 
-# Apple-Grade 3D Product Film Production Skill (`apple-product-film` v2.0)
+# `apple-product-film` v3.0 — Dynamic Cycles Studio, Occluded Motion Layer & Master Mix Skill
 
-Produce authentic **Apple Marcom / Keynote-caliber 1080p60 product films** uniting **offline Blender Cycles hardware ray-tracing**, **realtime WebGL2 3D Titanium device spins**, **live Retina UI captures**, and **post-production editability** (Windows 剪映多轨草稿 + `video-shotcraft` Motion Workbench bridge).
+Build authentic **1080p 60fps BT.709 Apple-Keynote-caliber product films** through a four-module, contract-driven, resumable pipeline where **camera, sweep lighting, mechanical actuators, live UI screens, behind-subject typography, and 48 kHz Foley share one exact frame clock (`60/1 fps`, `800 audio samples/frame`)**.
 
----
-
-## Dual-Skill Routing Boundary (`apple-product-film` ↔ `video-shotcraft`)
-
-When both `apple-product-film` and `video-shotcraft` are installed, avoid engine conflict using this rule:
-- **Use `apple-product-film` as primary orchestrator** when the product includes **real 3D hardware / CAD / STL / GLB**, requires **photoreal Blender Cycles macro plates**, **3D Titanium phone whip-spins**, or **fast 60fps BT.709 PPT keynote masters**.
-- **Borrow from `video-shotcraft` on demand**:
-  - Browse `video-shotcraft/references/shots/` (`124+` recipe cards) for editorial typography, telemetry counters (`DigitRoll`), `PageCam` 2.5D UI glide, and rhythm patterns.
-  - Use [bridge_to_workbench.mjs](./scripts/bridge_to_workbench.mjs) to open any rendered 60fps clean plate inside `video-shotcraft`'s visual `Motion Workbench` (`http://localhost:5198`) or mix with Remotion shot cards.
-- **Use `video-shotcraft` as primary orchestrator** for **pure web / SaaS / desktop software** promos that have no 3D physical hardware and prioritize Remotion TSX templates (e.g., *Ink Press*).
+> **v3.0 Architecture Rule (Retiring v2.0 Hacks):** Do **NOT** fake hardware motion with 2.5D depth parallax, Three.js hardware stand-ins, post-process fake motion blur, or green-screen composited multi-device shots. Render physical hardware, multi-device contact shadows, inter-reflections, and shutter motion blur inside **Blender Cycles (`OptiX` + `AgX`)**.
 
 ---
 
-## Core Architectural Principle: Hybrid Ray-Tracing + WebGL2 + Editable Post
+## 1. Dual-Skill Routing (`apple-product-film` ↔ `video-shotcraft`)
 
-1. **Physical Hardware Close-Ups & Hero Shots → Offline Blender Cycles (`OptiX` + `AgX`)**
-   - Render real CAD/STL/GLB geometry at `2304×1296` with welded vertices, `BEVEL + WEIGHTED_NORMAL` edges, object-space micro-bead-blast bump/roughness, dark interior light traps, and modeled M2 hex fasteners ([cycles_studio_template.py](./scripts/cycles_studio_template.py)).
-   - Export **16-bit RG-packed inverse depth maps** (`_depth16.png`, 65,536 levels), physical press variants (`key.png` / `key_down.png`), and `projection.json` screen-corner coordinates.
-2. **Product Visual DNA First → Design Token Extraction**
-   - Run [extract_design_tokens.mjs](./scripts/extract_design_tokens.mjs) on the real product HTML/URL before choosing title/accent colors so every punch card, accent bar, and glass card inherits the product's authentic design language.
-3. **3D Device Spin & Multi-Device Choreography → Three.js WebGL2 (`HalfFloatType`, `4× MSAA`)**
-   - Use SDF-rounded zero-artifact bezels, WWDC23 critically-damped springs, angular-velocity directional shutter blur (no green/magenta fringe overload), and Dark/Pearl-White dual-studio alternation ([hybrid_webgl_shaders.md](./references/hybrid_webgl_shaders.md)).
-4. **Editable Tri-Deliverable + Windows JianYing Draft + Workbench Bridge**
-   - Drive every cut, caption, and peak-aligned SFX from a single `timeline.json`.
-   - Render both `master_60fps.mp4` (`with BGM + peak-aligned SFX`), instant zero-reencode `master_60fps_no_bgm_sfx.mp4` (`--dual-masters`), and `clean_plate_60fps.mp4` (`plate` mode).
-   - Export an immediately editable **Windows 剪映专业版 multi-track draft** via [export_jianying_win.py](./scripts/export_jianying_win.py) and/or a `Motion Workbench` project via [bridge_to_workbench.mjs](./scripts/bridge_to_workbench.mjs).
-
-Read before writing scene/shader code:
-- Art direction, `R1–R4 / Q1–Q11` case-law aesthetic checklist & lighting: [marcom_art_direction.md](./references/marcom_art_direction.md)
-- 16-bit silhouette-guarded 2.5D plate, OLED homography, SDF bezel & spring math: [hybrid_webgl_shaders.md](./references/hybrid_webgl_shaders.md)
+- **Use `apple-product-film` v3.0 as primary orchestrator** when the deliverable features **real 3D hardware (GLB/CAD)**, physical lighting sweeps, multi-device same-studio shots, real OLED/mobile glass reflections, or behind-subject 32-bit Cryptomatte title occlusion.
+- **Use `video-shotcraft` as primary orchestrator** for **pure web / SaaS / software** films without 3D hardware, or when Remotion TSX templates / browser Motion Workbench are primary.
 
 ---
 
-## Mandatory 8-Step Production Pipeline
+## 2. General Production Rules (Product-Agnostic)
 
-### Step 1: Toolchain Discovery, Design Tokens & Real-Feature Audit
-1. Run [detect_toolchain.py](./scripts/detect_toolchain.py) (`blender.exe` is auto-discovered even when absent from `PATH`).
-2. Run [extract_design_tokens.mjs](./scripts/extract_design_tokens.mjs) against the real web UI to capture `design_tokens.json`.
-3. Audit actual firmware/source/CAD files. **Never invent unimplemented specs** (`0 ms` latency, fake auto-speedup, etc.).
+Apply these rules to **every** hardware product (do **not** copy product-specific parameters from `examples/fan/`):
 
-### Step 2: Sample-Accurate Audio Analysis & Single-Source `timeline.json`
-- Always use the user's original soundtrack when provided. Run [analyze_audio_beats.py](./scripts/analyze_audio_beats.py) to snap kick/vocal transients to exact `1/60s` frames.
-- Author `timeline.json` (single source of truth for WebGL2 renderer, JianYing exporter, Workbench bridge, and QA gate), respecting **R1–R4**:
-  - Opening hero arc `>= 3.0s`, brand lockup hold `>= 1.0s`, endcard freeze `>= 1.5s` (`90` frames).
-  - Full-screen camera slams `<= 3` across the entire film (spaced `>= 16` beats); all other beat hits animate element-level motion only.
-  - Main narrative captions `>= 56 px` (`60–68 px` recommended), secondary lines `>= 32 px` (`Q11`).
+1. **Unified Frame Clock (`edit-plan.json`)**:
+   - Timeline: integer `60/1` CFR (`1920×1080`), audio `48000 Hz` stereo (`800 samples/frame`).
+   - Indexing: global `[in, out)`, shot local `[0, duration_frames)`, Blender 1-based `blender_frame = local_frame + 1`, edit mapping `edit_frame = clip.edit_range[0] + (source_local_frame - clip.src_range[0])`.
+   - Never apply non-1:1 speed-up to spec/Bento cards just to fit a target duration; trim readable contiguous segments instead.
+2. **Authentic Materials & Real Geometry**:
+   - Keep real material classes honest (e.g., matte/satin plastic stays `metallic=0.0`; only real metal parts use metallic shading). Never invent fake screws or undocumented hardware features.
+   - If a companion prop or kinematic speed is illustrative/demo-only, explicitly mark it in `product_*.json` (`asset_kind: "demo_asset"`) and `ASSETS.md`.
+3. **Cycles Studio & Blender 4.x Safeguards**:
+   - Require verified `OptiX` GPU + `AgX` (`AgX - Medium High Contrast`) for final renders; preview tests must be explicitly flagged `--preview`.
+   - Always render UI screen textures via Headless Chrome deterministic frame stepping (`window.__FILM_SET_FRAME__`) and bind in Blender with `source='SEQUENCE'`, `use_auto_refresh=True`, `colorspace_settings.name='sRGB'`.
+   - Physical display cover glass uses real thickness, `IOR 1.5`, `Coat Weight 1.0`, and an `Is Shadow Ray → Transparent BSDF` bypass so emissive UI reads cleanly without shadow-ray noise while retaining real specular reflections and border GI spill.
+   - Export **16-bit half-float linear `beauty_*.exr`** and **32-bit full-float lossless ZIP `crypto_*.exr`** (`Cryptomatte Object` + `Asset`), plus AgX `display_*.png` and relocatable relative-path `.blend` (`//...`).
+   - Batch long GPU renders (`--batch-size 30..45`) to avoid command timeouts and allow clean resume.
+4. **Decoupled 2D Motion & Occlusion Layer**:
+   - Extract per-frame mattes from 32-bit Cryptomatte EXRs once (`matte_cache_key` depends ONLY on 3D `shot_cache_key` + `matte_objects`).
+   - Render transparent 32-bit RGBA (`min_alpha == 0`) HTML/SVG overlays via Headless Chrome CDP (`window.__OVERLAY_SET_FRAME__`). Copy edits invalidate **only** `overlay_cache_key` + composite, never 3D renders or mattes.
+   - Behind-subject optical composite formula: `Over(Plate * Matte32f, Over(Title_RGBA, Plate))`.
+   - Data-driven Bento cards must read real values from `product_specs.json`, use discrete masked slot rolls (never showing fake intermediate integers between real discrete modes), and pass a **390–480px mobile-width legibility check**.
+5. **Narrative Continuity & Audio Discipline**:
+   - Separate conflicting hardware states (e.g., different starting gear levels) with an overview/spec card so viewers always understand cause and feedback.
+   - Anchor every hero Foley sound by `(clip_id, source_local_frame)` so edits automatically remap sample offsets (`sample = edit_frame * 800`).
+   - Duck BGM slightly *before* hero tactile transients and recover smoothly; differentiate physical switch clicks from capacitive glass touches by timbre.
+   - Deliver **Full Mix MP4**, **Foley-only MP4** (bit-identical video via `-c:v copy`), and **3 zero-aligned 48 kHz WAV stems** (`stem_bgm.wav`, `stem_foley.wav`, `master_mix.wav`).
 
-### Step 3: Live Chrome Retina UI Capture
-- Capture genuine CSS Liquid Glass scrolling, WAAPI FLIP morphs, Dynamic Island toasts, and interactive charts at `2×` Retina (`780×1688` mobile, `2240×1560` desktop).
+---
 
-### Step 4: Offline Blender Cycles Studio Plates (`OptiX` + `AgX` + `RG16` Depth)
-- Render hardware macro & hero plates with [cycles_studio_template.py](./scripts/cycles_studio_template.py) and inspect every `.png` with `read_file` before compositing.
+## 3. Public CLI Pipeline (Modules ① → ④)
 
-### Step 5: Hybrid WebGL2 Preview Stills & Director Critique
-- Run `node render_60fps_server.mjs preview --root <dir>` to capture 16–24 keyframes in seconds.
-- Build a `480px`-calibrated contact sheet via [verify_master_mp4.py](./scripts/verify_master_mp4.py) and inspect both the sheet and `>= 4` full-res `1920×1080` frames with `read_file`.
+All stages run through one public entry point: [`scripts/film.py`](./scripts/film.py).
 
-### Step 6: Full 60fps Master + Clean Plate + Peak-Aligned SFX Encode
-- Run `full --dual-masters --sfx-manifest timeline.json` to emit `with_bgm.mp4` + zero-reencode `no_bgm_sfx.mp4` (`bt709`, `crf 17`, `alimiter=0.95`, `+faststart`).
-- Optionally run `plate` mode to emit `clean_plate_60fps.mp4` (no baked subtitles/audio).
+### Environment Check
+```powershell
+python scripts/detect_toolchain.py
+```
 
-### Step 7: Editable Post-Production Exports (Windows JianYing Draft & Workbench)
-- Run [export_jianying_win.py](./scripts/export_jianying_win.py) to generate a self-contained Windows 剪映专业版 multi-track draft (`底片` sliced per shot + `主标题`/`副标题` editable text tracks + `BGM` + non-overlapping `SFX1..N` lanes).
-- Optionally run [bridge_to_workbench.mjs](./scripts/bridge_to_workbench.mjs) so the user can visually tweak captions/zoom/timing in `video-shotcraft`'s `Motion Workbench` (`http://localhost:5198`).
+### Module ① — Compile Plan, Capture Live UI, Render Cycles OptiX & Encode Shot MP4s
+```powershell
+# 1) Compile film.json + product*.json + copy.json + product_specs.json -> edit-plan.json
+python scripts/film.py plan --project examples/fan/film.json --out build/run1
 
-### Step 8: Automated QA Gate + Clean-Context Blind Subagent Review
-1. Run [verify_master_mp4.py](./scripts/verify_master_mp4.py) (`--mp4`, `--timeline`, `--ref-audio`, `--stills`, `--sheet`) and confirm `ALL GATES PASSED`.
-2. Before final delivery, launch a clean-context `research` subagent (no author confirmation bias!) to independently review the contact sheet, 1:1 keyframes, and `timeline.json` against `R1–R4` and `Q1–Q11` with frame-level pass/fail evidence. Fix any critical findings before handing off.
+# 2) Capture deterministic UI PNG sequences via Headless Chrome
+python scripts/film.py capture --project examples/fan/film.json --out build/run1
+
+# 3) Fast preview pass first (inspect frames with read_file before committing full 1080p60!)
+python scripts/film.py render --project examples/fan/film.json --out build/run1 --shot macro_press --preview --samples 24 --start 64 --end 88
+
+# 4) Full 1080p60 OptiX render (resumable in 40-frame batches) + encode BT.709 MP4 + verify
+python scripts/film.py build --project examples/fan/film.json --out build/run1 --shot macro_press --batch-size 40
+python scripts/film.py build --project examples/fan/film.json --out build/run1 --shot dual_studio --batch-size 40
+```
+
+### Module ② — 32-Bit Cryptomatte Extraction, Transparent RGBA Overlays & Optical Composite
+```powershell
+# Build all overlays (or pass --overlay title_behind_dual / --overlay bento_gears)
+python scripts/film.py build-overlay --project examples/fan/film.json --out build/run1
+```
+- **Copy edit fast path**: edit `copy.json` and re-run `build-overlay --overlay <id>`. 3D renders and 32-bit mattes hit cache (`0` re-renders).
+
+### Module ③ — Frame-Anchored Audio Mix, Zero-Aligned Stems & Dual-MP4 Assembly
+```powershell
+# Uses film.json BGM path, or pass --bgm <path/to/track.mp3> on any new machine
+python scripts/film.py build-edit --project examples/fan/film.json --out build/run1 --bgm <path/to/music.mp3>
+```
+- **Audio-only fast path**: if `edit.clips` did not change, `assemble_edit.py` detects `video_cache_key` HIT and copies the existing `*_video_only.mp4` directly (`-c:v copy`) without re-encoding video.
+
+### Module ④ — Automated Tri-State QA (`PASS` / `REVIEW` / `FAIL`)
+```powershell
+python scripts/film.py qa --project examples/fan/film.json --out build/run1 --label delivery
+```
+
+### Key Inputs & Outputs Summary
+| Module | Key Inputs | Primary Outputs under `<out>/` |
+| --- | --- | --- |
+| ① Hardware Studio | `film.json`, `product_*.json`, `.glb`, `ui/*.html` | `edit-plan.json`, `ui_frames/*`, `renders/<shot>__default/{*.blend, beauty/*.exr, crypto/*.exr, display/*.png}`, `mp4/<shot>.mp4` |
+| ② Motion & Occlusion | `copy.json`, `product_specs.json`, `overlays/*.html`, Module ① `crypto/*.exr` & `display/*.png` | `mattes/<ov>/matte_*.png`, `overlays/<ov>/frame_*.png` (32-bit RGBA), `mp4/<ov>.mp4` |
+| ③ Edit & Mix | Module ①/② lossless source frames, `edit` timeline & audio cues, BGM track | `edit/edit_frame_map.json`, `edit/edit_verification.json`, `audio/{stem_bgm,stem_foley,master_mix}.wav`, `audio/mix_manifest.json`, `mp4/<master>_master.mp4`, `mp4/<master>_foley_only.mp4` |
+| ④ QA Gate | All Module ③ artifacts + `edit-plan.json` + optional `audio/human_listening_signoff.json` | `qa/qa_report_<label>.{json,md}` + optional matched-gain `*_audition_tail_*.wav` on `REVIEW` |
+
+---
+
+## 4. Failure Recovery & Diagnostics
+
+- **Interrupted Cycles Render**: Re-run the exact same `film.py render ... --batch-size 40` command. Completed frames matching `cache_key` (`beauty` + `crypto` + `display` + `meta`) are skipped automatically.
+- **Stale Cache After Input Edit**: Modifying camera, lights, GLB, UI HTML, copy, or audio updates its scoped SHA-256 cache key and automatically invalidates ONLY the affected downstream cache. Running `film.py qa` without rebuilding catches stale manifests (`cache_freshness_and_manifest_integrity: FAIL`).
+- **Missing External Soundtrack (`[ASSET DIAGNOSTIC]`)**: Repo-bundled assets live under `examples/fan/`. Third-party/local music tracks (e.g., `3strikes_original.mp3`) are intentionally **not** committed to git. If missing on a clean machine, `mix_audio.py` exits with an `[ASSET DIAGNOSTIC]` explaining the exact missing path and how to pass `--bgm <your_track.mp3>`.
+- **Relocated `.blend` Project**: All `.blend` files save relative paths (`//...`). Copy the project and `<out>` directories preserving relative layout, or re-run `film.py render` to refresh paths.
+- **OptiX Unavailable**: Final renders fail closed instead of silently falling back to CPU. Use `--preview --allow-cpu-preview` only for small low-sample framing previews and clearly mark outputs as CPU preview.
+
+---
+
+## 5. Adapting to Your Next Product (General vs `examples/fan`)
+
+| Scope | Universal Contract (`scripts/`, `references/`, `schemas/`) | Fan Example Only (`examples/fan/`) |
+| --- | --- | --- |
+| **3D Assets & Materials** | GLB loader preserving sub-part offsets, honest PBR rules, cover glass `IOR 1.5 / Coat 1.0` | `snowtuft_fan_real.glb`, `companion_phone_demo.glb` (`demo_asset`), matte sakura/obsidian PLA colors |
+| **Kinematics & UI** | Unified frame clock, monotonic rotor integration, `window.__FILM_SET_FRAME__` | 1.2 mm keycap travel, `+2f` OLED debounce, `15% / 40% / 80%` PWM duty table, illustrative `12→34→46 rad/s` |
+| **Overlays** | 32-bit Cryptomatte matte extraction, transparent RGBA CDP renderer, 390px legibility check | `"一触疾风"`, `"三档风力"`, `PWM 占空比`, `dual_studio` safe coordinates (`x>684, y<370`) |
+| **Audio & Tail QA** | Frame-anchored Foley, BGM ducking envelope, general tail Foley-vs-BGM `REVIEW` gate | `3strikes_original.mp3` @ `9.217s`, fan-specific `<960 Hz` warm airflow synthesis & `human_listening_signoff.json` |
+
+Do **not** hardcode fan-specific filter frequencies or fan dimensions into global scripts or QA rules when onboarding a new product.
+
+---
+
+## 6. Automated QA Gates vs Human Judgment
+
+Read full specifications in [`references/render_contract.md`](./references/render_contract.md) and [`references/marcom_art_direction.md`](./references/marcom_art_direction.md).
+
+- **Automated QA (`verify_master_mp4.py`)** enforces 9 gates across container/CFR/BT.709, decoded loudness/duration, BGM identity correlation, hero Foley presence & sub-frame sync (`<= 8.5 ms`), tail flash-frame detection, tail truncation/pop check, cache freshness, evidence completeness, and general **tail Foley-vs-BGM balance (`REVIEW` + matched-gain audition WAV export)**.
+- **Strict Honesty Rule**: Missing any required artifact yields `MISSING_EVIDENCE` (`overall_status: FAIL`); tail balance exceedance without matching sign-off yields `REVIEW`. Neither can **ever** print `ALL GATES PASSED`.
+- **Always Requires Human Eyes & Ears**:
+  1. Visual composition, light sweep storytelling, and shadow/edge separation (`macro_press` / `dual_studio` frames inspected via `read_file`).
+  2. Material authenticity against the real physical device.
+  3. Mobile-width (`390–480px`) Bento and title legibility glance test.
+  4. Real-time playback listening of Full Mix, Foley-only, and any exported tail audition WAVs (recorded in `audio/human_listening_signoff.json` bound to `edit_cache_key`).

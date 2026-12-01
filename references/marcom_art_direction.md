@@ -1,43 +1,28 @@
-# Apple Marcom Art Direction & Case-Law Aesthetic Checklist (v2.0)
+# Apple Marcom Art Direction & Production Principles (`v3.0`)
 
-Combines Apple Keynote studio craft (*iPhone Pro*, *WWDC Meet Liquid Glass*, *Animate with Springs*) with battle-tested case-law rhythm & legibility rules (`R1–R4`, `Q1–Q11`) absorbed from `video-shotcraft`.
-
----
-
-## 1. The Six Deadly Sins of "Cheap AI / Student CG" Videos
-
-| Dimension | Cheap Failure Pattern | Apple Marcom Standard |
-|---|---|---|
-| **1. Material & Lighting** | Global bloom/glow halos; identical neon rim light on plastic, metal, and glass; blown-out white hotspot erasing button edges. | Zero global bloom. Distinguish materials under the **same** neutral softbox solely by roughness & IOR (`anodized metal: metalness 0.89–0.92, roughness 0.32–0.36` + micro-grain vs `smoked glass: metalness 0.15, roughness 0.18, coat 0.35`). |
-| **2. Composition & DoF** | Repeating "left text + right boxed card"; macro shot fighting across 4 subjects at once. | **One shot = one focal subject.** Alternate full-bleed kinetic punch cards, tight macro hardware cuts (`60–85 mm`, `f/5.6`), and full-height frameless/3D UI focus. |
-| **3. 3D CAD Fidelity** | Faceted STL triangles, razor-sharp 90° edges catching zero specular, hollow vents exposing bright background. | Weld split vertices (`1e-5`), `36°` sharp threshold, `BEVEL (3 segs, harden_normals)` + `WEIGHTED_NORMAL`, dark matte light-trap core, modeled M2 hex-socket screws & gaskets. |
-| **4. UI Presentation** | Floating HUD badges escaping phone bezels; tiny tilted dashboard unreadable at 10 m; blurred charts. | Keep all UI **strictly inside physical screen bounds** at native `2×` Retina (`780×1688`). Push camera in (`FOV 28–30°`) for curves/controls. |
-| **5. Typography & Copy** | Eyebrow + giant title + 2-line paragraph + floating stat pills all competing at once. | **Max 2 text elements on screen**: 1 crisp headline (`>= 56 px`, recommended `60–68 px`) + 1 factual subline (`>= 32 px`). Negative tracking (`-0.03em`) + `tabular-nums`. |
-| **6. Color & Studio Mood** | Neon wind lines + purple rims + esports floor mirror; red used decoratively. | **Dual-Studio Discipline**: **Dark Graphite (`#060709`)** for sculptural hardware/OLED; **Pearl-White (`#efefed`)** for effortless UI clarity. Reserve crimson **exclusively** for real warning states. |
+General creative & visual standards applicable to **any** physical hardware product film produced with `apple-product-film` v3.0. Product-specific values (e.g., Snowtuft fan colors, angles, PWM tables) live strictly inside each project folder (such as `examples/fan/`).
 
 ---
 
-## 2. Case-Law Rhythm, Readability & Sound Rules (Absorbed from `video-shotcraft`)
+## 1. Visual Honesty & Studio Craft (Product-Agnostic)
 
-Evaluate every film against these numbered checks during self-check & blind subagent review:
-
-- **R1 (Hold Budget)**: Every brand wordmark, title punch card, or information-bearing settle MUST hold motionless **`>= 1.0s`** before cutting; final endcard freezes **`>= 1.5s`** (`90` frames) for presenter handoff.
-- **R2 (Acceleration Over Linear Speed)**: Never use linear constant-speed slides. Use Apple critically-damped springs or quintic curves; multi-element reveals accelerate via physical metaphor and settle **`>= 0.5s`**.
-- **R3 (Err on Slower Pacing)**: Opening hero arc **`>= 3.0s`**; real UI interactions run at human-comprehensible speed so viewers can follow every tap and state change.
-- **R4 (Beat Sync Timing ≠ Camera Jitter)**: Full-screen camera slams / flash cuts are capped at **`<= 3` per film** (spaced `>= 16` beats apart). All other beat hits animate element-level motion only—never pump the whole camera on every kick drum.
-- **Q2 (Downsample, Never Upscale 3D Text)**: Capture UI textures at `2×–4×` final on-screen size and downsample in WebGL2 (`anisotropy = max`, mipmaps enabled). Never upscale a blurry 1× screenshot.
-- **Q3 (Zero Unmotivated Camera Shake)**: Disable handheld jitter on clean product/UI shots.
-- **Q4 (Clipped Single-Subject Specular)**: Specular sheen sweeps must stay clipped strictly inside the element's rounded boundary (`border-radius` / SDF mask) and occur at most once per hero moment—never broadcast sparkle glints across every card.
-- **Q11 (480px Mobile Legibility Floor)**: Verify on a `480px`-wide thumbnail that every intended caption is effortlessly readable (**headline `>= 56 px`**, **subline/URL `>= 32 px`** in 1080p final pixels).
-- **S1 (Acoustic Peak-Frame Pinning)**: Align tactile clicks, air whooshes, and alert chimes by subtracting each sound file's measured acoustic peak offset (`start_frame = target_beat_frame - round(peak_sec * 60)`), then pass the mix through `alimiter=limit=0.95` to prevent PA speaker clipping.
+| Dimension | Failure Pattern to Avoid | v3.0 Studio Standard |
+| --- | --- | --- |
+| **Materials** | Turning real plastic into fake anodized metal; inventing non-existent fasteners or ribs; flat plastic sheen. | Shade each real material honestly under `AgX`: matte/satin PLA stays `metallic=0.0` with subtle roughness variation; only real metal parts use metallic shaders. |
+| **Lighting & Sweep** | Whole frame brightening uniformly; specular hotspot washing out a keycap or display right during interaction; harsh floor glare competing with the subject. | Use broad softboxes to sculpt form and a **narrow Area Light strip** to glide intentionally across one meaningful chamfer—clearing the focal button *before* bottom-out. Suppress distracting floor specular while retaining crisp contact shadows and rim separation. |
+| **Glass & Live UI** | Static painted screen textures; blown-out screen glare erasing digits; flat stickers pasted in post. | Capture live UI sequences via Headless Chrome (`sRGB`), mount behind real-thickness physical `IOR 1.5 / Coat 1.0` glass (`Is Shadow Ray → Transparent BSDF` bypass), preserving both glass reflections, legible readouts, and real GI spill onto adjacent bezels. |
+| **Multi-Device Framing** | Compositing two devices separately in post; cropping a companion screen against frame edges. | Place all devices, studio floor, lights, and camera inside **one Cycles 3D scene** with genuine contact shadows, occlusion, and inter-reflection. Keep companion devices cleanly inside 10% safe margins. |
+| **Behind-Subject Typography** | Hard-edged chroma masks haloing around motion-blurred moving parts; headlines colliding with screen readouts. | Extract per-frame alpha mattes from **32-bit full-float Cryptomatte** so 180° shutter-blurred silhouettes sit cleanly in front of rising baseline-masked headlines. Always clear UI readouts and test long-copy wrapping. |
+| **2D Bento Spec Cards** | Cluttered progress bars, status badges, duplicate labels, or fake counting numbers (`0% → 10% → 72%`) that imply nonexistent hardware states. | Strip to pure essentials: 1 title + 1 tabular hero readout + explicit unit + 1 true-proportion visual diagram + quiet/highlighted discrete mode cards. Roll **only real discrete values** inside a feathered vertical mask, and verify readability shrunk down to **390–480px phone width**. |
+| **Narrative & Sound** | Cutting directly between contradictory hardware states; speeding up spec cards to hit runtime; generic loud clicks or exposed white-noise hiss when music fades out. | Separate contradictory live states with a native-speed (`1:1`) spec card. Anchor mechanical & capacitive Foley by source frame, differentiate materials by timbre, gently pre-duck BGM before hero tactile moments, and keep sustained airflow/ambience cleanly beneath the BGM tail fade-out. |
 
 ---
 
-## 3. Studio Lighting Recipes
+## 2. Verification & Human Review Checklist
 
-### Blender Cycles Hardware Rig (Normalized ~2.0 Unit Product Width)
-- **Color Management**: `AgX` + `AgX - Medium High Contrast`, exposure `-1.05` (hero) to `-1.65` (macro).
-- **Key Diffusion Silk**: Area `3.5 × 2.1` at `(-2.75, -1.2, 3.7)`, warm-neutral `(1.0, 0.965, 0.935)`, `255–365 W`.
-- **Right Edge Rim Strip**: Tall narrow Area `0.44 × 3.90` at `(2.15, 1.35, 1.5)`, cool-steel `(0.84, 0.91, 1.0)`, `290 W`.
-- **Overhead Specular Ribbon**: Wide thin Area `3.8 × 0.48` at `(0.25, 2.65, 2.42)`, `115–265 W`.
-- **Low Frontal Book Fill**: Area `2.5 × 0.78` at `(-1.15, -3.0, 0.62)`, `95 W` so front engravings catch crisp depth.
+Automated QA (`scripts/verify_master_mp4.py`) handles deterministic engineering checks. **Always visually and audibly verify these human-judgment criteria before locking a cut:**
+
+1. **Silent Comprehension Test**: Watch hardware shots muted with no subtitles—can a first-time viewer immediately follow the press, screen response, and mechanical feedback?
+2. **Phone-Width Glance Test (`390–480px`)**: Shrink every Bento/spec card to mobile width—does the active mode pop on the first glance and the core diagram explain what changed on the second glance?
+3. **1:1 Occlusion Edge Crop**: Inspect a native 1:1 crop where a moving 3D silhouette overlaps typography to confirm zero haloing or stair-stepping.
+4. **Real-Time Dual Listening (`Full Mix` + `Foley-only`)**: Listen at identical playback volume to verify tactile click alignment, natural BGM ducking recovery, distinct mechanical vs. capacitive textures, and a noise-free tail fade-out (recording sign-off in `audio/human_listening_signoff.json`).

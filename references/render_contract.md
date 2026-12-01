@@ -1,32 +1,80 @@
-# Module ① Render & Frame-Clock Contract (`v3.0`)
+# `apple-product-film` v3.0 — Render, Frame-Clock, Overlay, Audio & QA Contract
 
-This document defines the frozen contract between **Module ① (Dynamic Hardware Studio & Sweep Light)** and future Modules ②–④.
+This document freezes the engineering contract shared across **Modules ①–④**. Any new product onboarded into `apple-product-film` v3.0 implements this contract via its own `film.json`, `product_*.json`, `copy.json`, and `product_specs.json`.
 
-## 1. Unified Frame Clock
+---
 
-- **Timeline FPS**: Integer `60` (`60/1` exact timebase), audio sample rate `48000 Hz` (`800` samples per frame).
-- **Half-Open Intervals**: Every shot spans `[global_in, global_out)` with `duration_frames = global_out - global_in`.
-- **Local vs Blender Frame Mapping**:
-  - `local_frame` ranges from `-motion_pad_before` to `duration_frames - 1 + motion_pad_after` (deliverable frames: `0 .. duration_frames - 1`).
-  - `blender_frame = local_frame + 1` (deliverable frames: `1 .. duration_frames`, matching Blender's 1-based `%04d` sequence convention).
-  - UI capture sequence index: `ui_frame_idx = local_frame + motion_pad_before + 1` (`frame_0001.png .. frame_NNNN.png`), bound in Blender with `image_user.frame_offset = motion_pad_before`, `source = 'SEQUENCE'`, `use_auto_refresh = True`, `colorspace_settings.name = 'sRGB'`.
-- **No Unbounded Modulo Wrapping**: Rotor angles are integrated monotonically across frames (`theta(f)` continuous and differentiable for Cycles subframe evaluation at `180°` shutter angle, `motion_blur_shutter = 0.5`).
+## 1. Unified Frame Clock (`edit-plan.json`)
 
-## 2. Per-Shot Artifact Layout
+- **Video Timebase**: Integer `60/1` CFR (`1920×1080`, H.264 High, `yuv420p`, `bt709`, `+faststart`).
+- **Audio Timebase**: `48000 Hz` stereo (`800` samples per video frame, exact integer ratio).
+- **Index Conversions**:
+  - Shot global range: 0-based half-open `[global_in, global_out)`.
+  - Shot local range: `0 .. duration_frames - 1` (padded during capture/animation by `[-motion_pad_before, duration_frames + motion_pad_after)` for subframe Cycles motion blur).
+  - Blender 1-based frame: `blender_frame = local_frame + 1`.
+  - UI capture PNG index: `ui_frame_idx = local_frame + motion_pad_before + 1`, loaded in Blender with `source='SEQUENCE'`, `use_auto_refresh=True`, `image_user.frame_offset = motion_pad_before`, `colorspace_settings.name='sRGB'`.
+  - Edit timeline mapping (strict `1:1` native speed, zero time-stretch):
+    - `edit_frame = clip.edit_range[0] + (source_local_frame - clip.src_range[0])`
+    - `time_sec = edit_frame / 60.0`
+    - `audio_sample = edit_frame * 800`
 
-Under `<out_dir>/shots/<shot_id>/<variant>/`:
+---
 
-| Artifact | Format | Color / Precision | Purpose |
+## 2. Module ① Hardware Studio & Blender 4.x Contract
+
+- **Engine**: Blender 4.5 LTS Cycles with verified `OptiX` GPU + `AgX` (`AgX - Medium High Contrast`) + real `180°` shutter (`motion_blur_shutter = 0.5`).
+- **Real Scale & Multi-Part Preservation**: Keep real physical dimensions (meters) and preserve sub-mesh local offsets when scaling imported GLBs.
+- **Physical Cover Glass**: Real thickness, `IOR 1.5`, `Coat Weight 1.0`, plus `Light Path → Is Shadow Ray → Transparent BSDF` mix so emissive displays remain noise-free while keeping glass reflections and border GI spill.
+- **Per-Shot Output Layout (`<out>/renders/<shot_id>__<variant>/`)**:
+  - `<shot_id>.blend` (relative paths `//...`, relocatable)
+  - `beauty/beauty_%04d.exr` (16-bit half-float linear OpenEXR, ZIP)
+  - `crypto/crypto_%04d.exr` (**32-bit full-float** lossless ZIP MultiLayer OpenEXR with `CryptoObject` + `CryptoAsset` manifests)
+  - `display/display_%04d.png` (8-bit AgX display-referred sRGB PNG)
+  - `frames/frame_%04d.meta.json` + `cache_key.txt` + `render_metrics.json`
+
+---
+
+## 3. Module ② Typography, Cryptomatte Occlusion & Data-Driven Bento Contract
+
+- **32-Bit Matte Extraction (`scripts/extract_crypto_matte.py`)**:
+  - Reads OpenEXR `dataWindow` dimensions directly and extracts anti-aliased, motion-blurred alpha mattes into `<out>/mattes/<overlay_id>/matte_%04d.png`.
+  - `matte_cache_key` depends **only** on `plate_shot_cache_key` + `matte_objects` + `duration_frames`.
+- **Transparent RGBA Overlays (`scripts/render_overlay.mjs`)**:
+  - Drives `overlays/*.html` via Headless Chrome CDP (`Emulation.setDefaultBackgroundColorOverride({0,0,0,0})`) calling `window.__OVERLAY_SET_FRAME__(localFrame, tSec, data)`.
+  - Outputs true 32-bit RGBA PNGs (`min_alpha == 0`) to `<out>/overlays/<overlay_id>/frame_%04d.png` + `overlay_manifest.json`.
+  - `overlay_cache_key` depends **only** on HTML + `copy.json` + `product_specs.json` + resolution/fps (100% decoupled from 3D renders and mattes).
+- **Optical 3-Layer Composite (`scripts/composite_overlay.py`)**:
+  - `behind_subject_title`: `Over(Plate * Matte32f, Over(Title_RGBA, Plate))`.
+  - `standalone_bento`: Composites transparent RGBA Bento over studio ambient backdrop (`background_color`).
+
+---
+
+## 4. Module ③ Edit Assembly, 48 kHz Foley & BGM Ducking Contract
+
+- **Declarative Edit Block (`film.json -> edit`)**:
+  - `clips`: ordered `shot` or `overlay` slices with `[src_start_frame, src_end_frame)` at `speed_ratio = 1.0`.
+  - `audio.bgm`: `source_path`, `offset_sec`, `gain_db`, `fade_in_sec`, `fade_out_sec`, and `duck_windows` anchored by `(anchor_clip_id, anchor_source_local_frame)`.
+  - `audio.foley_cues`: anchored by `(clip_id, source_local_frame)` (optional `end_source_local_frame` for continuous airflow cues).
+- **Zero-Aligned 48 kHz Stems (`<out>/audio/`)**:
+  - `stem_bgm.wav`, `stem_foley.wav`, `master_mix.wav` — all stereo 16-bit PCM, `48000 Hz`, starting at exact `sample 0`, exact length `total_frames * 800`.
+  - `mix_manifest.json` records `edit_cache_key`, per-cue measured onset/peak time, ducking depth, and `ebur128` LUFS / true peak.
+- **Single-Generation Lossless Video Assembly (`scripts/assemble_edit.py`)**:
+  - Composites directly from lossless Module ①/② PNG & matte sources into `<out>/edit/<master_id>_video_only.mp4` (`video_cache_key` cached).
+  - Muxes `mp4/<master_id>_master.mp4` (Full Mix) and `mp4/<master_id>_foley_only.mp4` (Foley-only) using `-c:v copy` (bit-identical video) + 256 kbps 48 kHz stereo AAC.
+  - Exports full 1:1 `edit/edit_frame_map.json` and post-mux `edit/edit_verification.json`.
+
+---
+
+## 5. Module ④ Tri-State QA & Failure-Recovery Contract (`scripts/verify_master_mp4.py`)
+
+| Gate ID | Required | Pass Criterion | Failure / Review Condition |
 | --- | --- | --- | --- |
-| `<shot_id>.blend` | Blender 4.x scene | Relative paths (`//...`) | Editable, relocatable studio scene |
-| `beauty/beauty_0001.exr` .. | MultiLayer / RGB OpenEXR (ZIP) | Scene-linear 16-bit half float | High-dynamic-range compositing for Modules ② & ③ |
-| `crypto/crypto_0001.exr` .. | MultiLayer OpenEXR (ZIP, lossless) | **32-bit full float** (`Cryptomatte Object` + `Asset`) | Anti-aliased, motion-blurred subject matte extraction |
-| `display/display_0001.png` .. | 8-bit PNG | AgX display-referred sRGB | Preview, visual QA, direct H.264/BT.709 delivery |
-| `meta/frame_0001.json` .. | JSON | Exact frame/event/variant metadata | Per-frame cache validation & audit trail |
-| `<out_dir>/videos/<shot_id>[_<variant>].mp4` | H.264 (`libx264`, `yuv420p`, BT.709, `+faststart`) | `1920×1080`, `60/1 fps`, CFR | Playable delivery & Module ③ edit source |
-
-## 3. Caching & Invalidation
-
-- Each shot compiles a deterministic `cache_key` (SHA-256 of product JSON, GLB file digests, UI HTML digest, shot/studio/camera/event specs, render script hashes, and variant).
-- Resuming a partial render skips only frames whose `beauty`, `crypto`, `display`, and `meta` exist and match `cache_key`.
-- Any input modification (camera, light, material, model, UI HTML, or events) changes `cache_key` and automatically invalidates stale frames before rendering.
+| `required_evidence_completeness` | Yes | All 8 core artifacts exist | `MISSING_EVIDENCE` → overall `FAIL` (never `ALL GATES PASSED`) |
+| `video_container_cfr_bt709` | Yes | `moov < mdat`, exact `60/1` CFR, exact frame count, `h264/yuv420p/bt709`, `-xerror` rc=0 | `FAIL` citing exact mismatch |
+| `audio_stream_loudness_and_duration` | Yes | `aac/48000/2ch`, `\|Δdur\| <= 0.03s`, 3 exact WAV stems, `-24..-9 LUFS`, `<= -1.0 dBTP` | `FAIL` citing stream/stem/peak violation |
+| `bgm_track_identity_and_alignment` | Yes | `master↔stem_bgm r >= 0.72`, `\|lag\| <= 16.7ms`, `stem↔src r >= 0.85` | `FAIL` citing wrong track or offset slip |
+| `key_foley_anchor_presence_and_sync` | Yes | Hero cues present (`peak >= -14 dBFS`) and aligned (`\|onset_delta\| <= 8.5 ms`) in `foley_only.mp4` | `FAIL` citing cue ID, edit frame & timestamp |
+| `tail_flash_frame_detector` | Yes | No abrupt white/black/glitch spike in final 14 frames | `FAIL` citing exact edit frame & luma jump |
+| `tail_truncation_and_last_sfx` | Yes | `last_5ms_max <= 0.015`, `last_50ms_max_jump <= 0.025` on WAV & MP4 | `FAIL` citing end-of-stream pop risk |
+| `cache_freshness_and_manifest_integrity` | Yes | `edit_cache_key`, `video_cache_key`, `film_sha256`, `frame_map` all match | `FAIL` citing stale vs expected hash |
+| `tail_airflow_vs_bgm_balance` | Yes | In sliding 100ms slices of BGM fade-out (`[T-fade_out, T-0.01s]`), audible Foley (`> -38 dBFS`) stays `<= -2.0 dB` beneath fading BGM (`1-6kHz` & broadband RMS), OR matching `human_listening_signoff.json` exists | **`REVIEW`** + auto-exports matched-gain `audition_tail_{master,foley}.wav` |
