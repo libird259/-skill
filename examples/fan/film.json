@@ -163,8 +163,10 @@
       },
       "studio": {
         "exposure": -0.82,
-        "floor_color": [0.015, 0.017, 0.022],
-        "floor_roughness": 0.38,
+        "floor_color": [0.007, 0.008, 0.010],
+        "floor_roughness": 0.68,
+        "floor_specular": 0.10,
+        "floor_coat_weight": 0.0,
         "key_light": {
           "location": [-0.38, -0.22, 0.56],
           "target": [0.01, 0.00, 0.08],
@@ -172,16 +174,16 @@
           "size_y": 0.30,
           "watts": 4.2,
           "color": [1.0, 0.97, 0.94],
-          "spread_deg": 100.0
+          "spread_deg": 94.0
         },
         "rim_light": {
-          "location": [0.40, 0.28, 0.32],
-          "target": [0.01, 0.00, 0.09],
-          "size_x": 0.14,
-          "size_y": 0.52,
-          "watts": 4.8,
+          "location": [0.36, 0.36, 0.34],
+          "target": [0.06, 0.02, 0.12],
+          "size_x": 0.10,
+          "size_y": 0.40,
+          "watts": 1.65,
           "color": [0.82, 0.90, 1.0],
-          "spread_deg": 75.0
+          "spread_deg": 56.0
         },
         "fill_light": {
           "location": [-0.18, -0.56, 0.16],
@@ -190,19 +192,19 @@
           "size_y": 0.16,
           "watts": 1.25,
           "color": [0.88, 0.93, 1.0],
-          "spread_deg": 125.0
+          "spread_deg": 120.0
         },
         "sweep_light": {
-          "start_location": [-0.26, 0.22, 0.38],
-          "end_location": [0.28, 0.20, 0.36],
-          "start_target": [-0.06, -0.02, 0.09],
-          "end_target": [0.10, 0.01, 0.09],
-          "target": [0.02, 0.00, 0.09],
-          "size_x": 0.020,
-          "size_y": 0.44,
-          "watts": 1.8,
+          "start_location": [-0.24, 0.24, 0.38],
+          "end_location": [0.24, 0.24, 0.36],
+          "start_target": [-0.04, 0.00, 0.105],
+          "end_target": [0.09, 0.02, 0.105],
+          "target": [0.03, 0.01, 0.105],
+          "size_x": 0.018,
+          "size_y": 0.36,
+          "watts": 0.95,
           "color": [1.0, 0.985, 0.96],
-          "spread_deg": 38.0,
+          "spread_deg": 32.0,
           "phase_shift": 0.0
         }
       },
