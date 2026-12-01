@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Module 4 QA Proof Suite — Good Master + Real Tail-Noise REVIEW + 6 Negative Counterexamples.
+"""Module 4 Self-Contained QA Proof Suite (Zero External Asset Path Dependencies).
 
-Runs `verify_master_mp4.run_qa()` against:
-  1. good_master_v2       -> PASS   (locked 8s repaired master + human listening sign-off)
-  2. tail_noise_v1_before -> REVIEW (real pre-fix 6.83-7.97s airflow overpowering fading BGM + audition WAVs)
-  3. bad_wrong_fps_30     -> FAIL   (30fps re-encode)
-  4. bad_wrong_bgm        -> FAIL   (wrong soundtrack muxed into master)
-  5. bad_missing_key_foley-> FAIL   (keycap_bottom_out @ edit f60 / 1.000s muted)
-  6. bad_tail_flash_frame -> FAIL   (bright white flash injected on edit f478 / 7.967s)
-  7. bad_stale_cache      -> FAIL   (stale mix_manifest.json edit_cache_key)
-  8. bad_missing_evidence -> FAIL   (missing foley_only.mp4 & mix_manifest.json; MUST NOT print ALL GATES PASSED)
+Runs `verify_master_mp4.run_qa()` against 9 cases (positive, REVIEW, negative, sign-off invalidation):
+  1. good_master_v2                 -> PASS   (clean 8s repaired master)
+  2. tail_noise_v1_before           -> REVIEW (exposed 6.83-7.97s airflow hiss over fading BGM + audition WAVs)
+  3. bad_wrong_fps_30               -> FAIL   (30fps re-encode)
+  4. bad_wrong_bgm                  -> FAIL   (self-contained synthetic wrong BGM groove — zero external path!)
+  5. bad_missing_key_foley          -> FAIL   (keycap_bottom_out @ edit f60 / 1.000s muted)
+  6. bad_tail_flash_frame           -> FAIL   (bright white flash injected on edit f478 / 7.967s)
+  7. bad_stale_cache                -> FAIL   (stale mix_manifest.json edit_cache_key)
+  8. bad_missing_evidence           -> FAIL   (missing foley_only.mp4 & mix_manifest; NEVER ALL GATES PASSED)
+  9. bad_signoff_invalidated_remix  -> REVIEW (valid v2 human listening sign-off invalidated after audio remix!)
 """
 from __future__ import annotations
 from pathlib import Path
 import argparse
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -24,6 +26,7 @@ import numpy as np
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import detect_toolchain  # noqa: E402
+import mix_audio as mix_mod  # noqa: E402
 import verify_master_mp4 as qa_mod  # noqa: E402
 
 
@@ -49,7 +52,69 @@ def _write_wav(path: Path, arr: np.ndarray, sr: int = 48000) -> None:
         wf.writeframes(pcm.tobytes())
 
 
-def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Path | None = None) -> dict:
+def _synth_wrong_bgm_wav(path: Path, total_sec: float = 8.0, sr: int = 48000) -> None:
+    """Self-contained unrelated 128 BPM electronic synth groove (zero external files!)."""
+    n = int(round(total_sec * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    beat_sec = 60.0 / 128.0
+    phase = np.mod(t, beat_sec)
+    kick = 0.35 * np.sin(2.0 * math.pi * (55.0 + 95.0 * np.exp(-phase / 0.035)) * phase) * np.exp(-phase / 0.09)
+    chord = (
+        0.12 * np.sin(2.0 * math.pi * 220.0 * t)
+        + 0.10 * np.sin(2.0 * math.pi * 277.18 * t)
+        + 0.09 * np.sin(2.0 * math.pi * 329.63 * t)
+    ) * (0.6 + 0.4 * np.sin(2.0 * math.pi * (1.0 / (beat_sec * 2.0)) * t))
+    mono = kick + chord
+    # Smooth fade out over last 0.4s so ONLY BGM identity fails (not tail pop)
+    fout = np.where(t >= total_sec - 0.4, 0.5 * (1.0 + np.cos(math.pi * np.clip((t - (total_sec - 0.4)) / 0.4, 0.0, 1.0))), 1.0)
+    mono *= fout
+    stereo = np.column_stack([mono * 0.96, mono * 1.0])
+    _write_wav(path, stereo, sr)
+
+
+def _synthesize_noisy_tail_pair(ffmpeg: str, build_dir: Path, dst_dir: Path) -> tuple[Path, Path, Path, Path]:
+    """Synthesize the exact v1 exposed-airflow tail counterexample standalone from any clean build."""
+    sr = 48000
+    bgm = qa_mod.decode_audio_stereo(ffmpeg, build_dir / "audio" / "stem_bgm.wav", sr=sr)
+    fol = qa_mod.decode_audio_stereo(ffmpeg, build_dir / "audio" / "stem_foley.wav", sr=sr)
+    n = len(fol)
+
+    # Inject v1-style broadband 280-2700Hz airflow hiss from 6.833s to 8.000s (late fade at 7.76s)
+    start_s = int(round(6.833333 * sr))
+    dur_n = n - start_s
+    t = np.arange(dur_n, dtype=np.float64) / sr
+    rng = np.random.default_rng(20260301)
+    air = mix_mod.fft_bandpass(rng.standard_normal(dur_n), sr, 280.0, 2700.0, tilt_db_per_oct=-3.8)
+    air /= max(float(np.max(np.abs(air))), 1e-9)
+    ramp = 1.0 - (1.0 - np.clip(t / 0.32, 0.0, 1.0)) ** 3
+    fstart = max(0.0, (dur_n / sr) - 0.24)
+    fout = np.where(t >= fstart, 0.5 * (1.0 + np.cos(math.pi * np.clip((t - fstart) / 0.24, 0.0, 1.0))), 1.0)
+    noisy_g3 = air * (0.12 + 0.88 * ramp) * fout * mix_mod.db_to_lin(-10.5)
+
+    fol_v1 = fol.copy()
+    fol_v1[start_s:, 0] = noisy_g3 * 0.62
+    fol_v1[start_s:, 1] = noisy_g3 * 0.78
+    mix_v1 = mix_mod.soft_true_peak_limit(bgm + fol_v1, ceiling_db=-1.2)
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    stem_f_v1 = dst_dir / "stem_foley_noisy_tail.wav"
+    mix_w_v1 = dst_dir / "master_mix_noisy_tail.wav"
+    _write_wav(stem_f_v1, fol_v1, sr)
+    _write_wav(mix_w_v1, mix_v1, sr)
+
+    vid_src = build_dir / "mp4" / "snowtuft_film_master.mp4"
+    m_mp4_v1 = dst_dir / "master_noisy_tail.mp4"
+    f_mp4_v1 = dst_dir / "foley_noisy_tail.mp4"
+    for wav_p, out_p in [(mix_w_v1, m_mp4_v1), (stem_f_v1, f_mp4_v1)]:
+        subprocess.run([
+            ffmpeg, "-y", "-v", "error", "-i", str(vid_src), "-i", str(wav_p),
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+            "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-t", "8.0", "-movflags", "+faststart", str(out_p),
+        ], check=True)
+    return m_mp4_v1, f_mp4_v1, stem_f_v1, mix_w_v1
+
+
+def run_suite(build_dir: Path, project_path: Path, suite_dir: Path) -> dict:
     tc = detect_toolchain.collect_report()
     ffmpeg = tc["ffmpeg"]["executable"]
     if not ffmpeg:
@@ -63,30 +128,48 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
 
     master_v2 = build_dir / "mp4" / "snowtuft_film_master.mp4"
     foley_v2 = build_dir / "mp4" / "snowtuft_film_foley_only.mp4"
-    v1_ab_dir = build_dir / "m3_tail_fix_ab"
-    master_v1 = v1_ab_dir / "snowtuft_film_master_v1_before.mp4"
-    foley_v1 = v1_ab_dir / "snowtuft_film_foley_only_v1_before.mp4"
-    stem_foley_v1 = v1_ab_dir / "stem_foley_v1_before.wav"
-    master_wav_v1 = v1_ab_dir / "master_mix_v1_before.wav"
 
+    # Use archived v1 if present, else synthesize identical v1 noisy tail standalone (works on clean worktree builds!)
+    v1_ab_dir = build_dir / "m3_tail_fix_ab"
+    if (v1_ab_dir / "snowtuft_film_master_v1_before.mp4").exists() and (v1_ab_dir / "stem_foley_v1_before.wav").exists():
+        master_v1 = v1_ab_dir / "snowtuft_film_master_v1_before.mp4"
+        foley_v1 = v1_ab_dir / "snowtuft_film_foley_only_v1_before.mp4"
+        stem_foley_v1 = v1_ab_dir / "stem_foley_v1_before.wav"
+        master_wav_v1 = v1_ab_dir / "master_mix_v1_before.wav"
+    else:
+        master_v1, foley_v1, stem_foley_v1, master_wav_v1 = _synthesize_noisy_tail_pair(
+            ffmpeg, build_dir, suite_dir / "synth_v1_noisy_tail"
+        )
+
+    base_clone_files = [
+        "edit-plan.json",
+        "edit/edit_frame_map.json",
+        "edit/snowtuft_film_video_only.cache_key",
+        "audio/mix_manifest.json",
+        "audio/stem_bgm.wav",
+        "audio/stem_foley.wav",
+        "audio/master_mix.wav",
+        "mp4/snowtuft_film_master.mp4",
+        "mp4/snowtuft_film_foley_only.mp4",
+        "overlays/bento_gears/overlay_manifest.json",
+        "overlays/title_behind_dual/overlay_manifest.json",
+    ]
     results = {}
 
-    # 1. Good Master (locked 8s v2) -> MUST PASS
+    # 1. Good Master (clean 8s v2) -> MUST PASS all 13 gates
     r_good = qa_mod.run_qa(
-        out_dir=build_dir,
-        project_path=project_path,
-        report_dir=reports_dir,
-        case_label="01_good_master_v2",
+        out_dir=build_dir, project_path=project_path,
+        report_dir=reports_dir, case_label="01_good_master_v2",
     )
     results["01_good_master_v2"] = {
         "expected": "PASS",
         "actual": r_good["overall_status"],
         "banner": r_good["banner"],
         "matched": r_good["overall_status"] == "PASS",
-        "non_pass_gates": [g["gate_id"] for g in r_good["gates"] if g["status"] != "PASS"],
+        "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_good["gates"] if g["status"] != "PASS"],
     }
 
-    # 2. Real Tail Noise Before-Fix (v1) -> MUST REVIEW on tail_airflow_vs_bgm_balance (and emit audition WAVs)
+    # 2. Tail Noise Before-Fix (v1) -> MUST REVIEW on tail_airflow_vs_bgm_balance + export audition WAVs
     v1_clone = suite_dir / "case_02_tail_v1_before"
     _make_sparse_clone(build_dir, v1_clone, [
         "edit-plan.json",
@@ -94,17 +177,15 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
         "edit/snowtuft_film_video_only.cache_key",
         "audio/mix_manifest.json",
         "audio/stem_bgm.wav",
+        "overlays/bento_gears/overlay_manifest.json",
+        "overlays/title_behind_dual/overlay_manifest.json",
     ])
-    # Deliberately omit human_listening_signoff.json in v1_clone because v1 was REJECTED by human listening!
     r_v1 = qa_mod.run_qa(
-        out_dir=v1_clone,
-        project_path=project_path,
-        master_mp4_override=master_v1,
-        foley_mp4_override=foley_v1,
-        stem_foley_override=stem_foley_v1,
-        master_wav_override=master_wav_v1,
-        report_dir=reports_dir,
-        case_label="02_tail_noise_v1_before",
+        out_dir=v1_clone, project_path=project_path,
+        master_mp4_override=master_v1, foley_mp4_override=foley_v1,
+        stem_foley_override=stem_foley_v1, master_wav_override=master_wav_v1,
+        report_dir=reports_dir, case_label="02_tail_noise_v1_before",
+        save_locating_frames=False,
     )
     tail_gate = next(g for g in r_v1["gates"] if g["gate_id"] == "tail_airflow_vs_bgm_balance")
     results["02_tail_noise_v1_before"] = {
@@ -126,7 +207,8 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
     ], check=True)
     r_fps = qa_mod.run_qa(
         out_dir=build_dir, project_path=project_path,
-        master_mp4_override=bad_fps_mp4, report_dir=reports_dir, case_label="03_bad_wrong_fps_30",
+        master_mp4_override=bad_fps_mp4, report_dir=reports_dir,
+        case_label="03_bad_wrong_fps_30", save_locating_frames=False,
     )
     results["03_bad_wrong_fps_30"] = {
         "expected": "FAIL",
@@ -139,28 +221,19 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
         "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_fps["gates"] if g["status"] != "PASS"],
     }
 
-    # 4. Counterexample: Wrong BGM -> MUST FAIL bgm_track_identity_and_alignment
+    # 4. Counterexample: Self-Contained Synthetic Wrong BGM (ZERO external path!) -> MUST FAIL bgm_track_identity_and_alignment
+    wrong_bgm_wav = suite_dir / "synth_wrong_bgm.wav"
+    _synth_wrong_bgm_wav(wrong_bgm_wav, total_sec=8.0, sr=48000)
     bad_bgm_mp4 = suite_dir / "bad_wrong_bgm.mp4"
-    wrong_audio = alt_bgm if (alt_bgm and alt_bgm.exists()) else None
-    if wrong_audio:
-        subprocess.run([
-            ffmpeg, "-y", "-v", "error", "-i", str(master_v2), "-i", str(wrong_audio),
-            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-            "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
-            "-af", "afade=t=out:st=7.6:d=0.4", "-t", "8.0", "-movflags", "+faststart", str(bad_bgm_mp4),
-        ], check=True)
-    else:
-        # Fallback: generate a completely unrelated 220Hz/330Hz chord track
-        subprocess.run([
-            ffmpeg, "-y", "-v", "error", "-i", str(master_v2),
-            "-f", "lavfi", "-i", "sine=f=220:r=48000:d=8.0",
-            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-            "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
-            "-af", "volume=-14dB,afade=t=out:st=7.6:d=0.4", "-t", "8.0", "-movflags", "+faststart", str(bad_bgm_mp4),
-        ], check=True)
+    subprocess.run([
+        ffmpeg, "-y", "-v", "error", "-i", str(master_v2), "-i", str(wrong_bgm_wav),
+        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+        "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-t", "8.0", "-movflags", "+faststart", str(bad_bgm_mp4),
+    ], check=True)
     r_bgm = qa_mod.run_qa(
         out_dir=build_dir, project_path=project_path,
-        master_mp4_override=bad_bgm_mp4, report_dir=reports_dir, case_label="04_bad_wrong_bgm",
+        master_mp4_override=bad_bgm_mp4, report_dir=reports_dir,
+        case_label="04_bad_wrong_bgm", save_locating_frames=False,
     )
     results["04_bad_wrong_bgm"] = {
         "expected": "FAIL",
@@ -173,7 +246,7 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
         "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_bgm["gates"] if g["status"] != "PASS"],
     }
 
-    # 5. Counterexample: Missing Key Foley (mute keycap_bottom_out @ 1.000s / edit f60) -> MUST FAIL key_foley_anchor_presence_and_sync
+    # 5. Counterexample: Missing Key Foley (mute keycap_bottom_out @ f60 / 1.000s) -> MUST FAIL key_foley_anchor_presence_and_sync
     sr = 48000
     f_arr = qa_mod.decode_audio_stereo(ffmpeg, build_dir / "audio" / "stem_foley.wav", sr=sr)
     f_arr[int(0.95 * sr) : int(1.10 * sr)] = 0.0
@@ -188,7 +261,7 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
     r_sfx = qa_mod.run_qa(
         out_dir=build_dir, project_path=project_path,
         foley_mp4_override=bad_foley_mp4, stem_foley_override=bad_foley_wav,
-        report_dir=reports_dir, case_label="05_bad_missing_key_foley",
+        report_dir=reports_dir, case_label="05_bad_missing_key_foley", save_locating_frames=False,
     )
     results["05_bad_missing_key_foley"] = {
         "expected": "FAIL",
@@ -201,7 +274,7 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
         "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_sfx["gates"] if g["status"] != "PASS"],
     }
 
-    # 6. Counterexample: Tail Flash Frame (white flash injected on edit f478 / 7.967s) -> MUST FAIL tail_flash_frame_detector
+    # 6. Counterexample: Tail Flash Frame (white flash on edit f478 / 7.967s) -> MUST FAIL tail_flash_frame_detector
     bad_flash_mp4 = suite_dir / "bad_tail_flash_frame.mp4"
     subprocess.run([
         ffmpeg, "-y", "-v", "error", "-i", str(master_v2),
@@ -212,7 +285,8 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
     ], check=True)
     r_flash = qa_mod.run_qa(
         out_dir=build_dir, project_path=project_path,
-        master_mp4_override=bad_flash_mp4, report_dir=reports_dir, case_label="06_bad_tail_flash_frame",
+        master_mp4_override=bad_flash_mp4, report_dir=reports_dir,
+        case_label="06_bad_tail_flash_frame", save_locating_frames=False,
     )
     results["06_bad_tail_flash_frame"] = {
         "expected": "FAIL",
@@ -227,25 +301,14 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
 
     # 7. Counterexample: Stale/Expired Cache -> MUST FAIL cache_freshness_and_manifest_integrity
     stale_dir = suite_dir / "case_07_stale_cache"
-    _make_sparse_clone(build_dir, stale_dir, [
-        "edit-plan.json",
-        "edit/edit_frame_map.json",
-        "edit/snowtuft_film_video_only.cache_key",
-        "audio/mix_manifest.json",
-        "audio/stem_bgm.wav",
-        "audio/stem_foley.wav",
-        "audio/master_mix.wav",
-        "audio/human_listening_signoff.json",
-        "mp4/snowtuft_film_master.mp4",
-        "mp4/snowtuft_film_foley_only.mp4",
-    ])
+    _make_sparse_clone(build_dir, stale_dir, base_clone_files)
     mm_p = stale_dir / "audio" / "mix_manifest.json"
     mm = json.loads(mm_p.read_text(encoding="utf-8"))
     mm["edit_cache_key"] = "deadbeef0000old1"
     mm_p.write_text(json.dumps(mm, indent=2), encoding="utf-8")
     r_stale = qa_mod.run_qa(
         out_dir=stale_dir, project_path=project_path,
-        report_dir=reports_dir, case_label="07_bad_stale_cache",
+        report_dir=reports_dir, case_label="07_bad_stale_cache", save_locating_frames=False,
     )
     results["07_bad_stale_cache"] = {
         "expected": "FAIL",
@@ -258,7 +321,7 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
         "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_stale["gates"] if g["status"] != "PASS"],
     }
 
-    # 8. Counterexample: Missing Required Evidence (no foley_only.mp4, no mix_manifest.json) -> MUST NOT show ALL GATES PASSED
+    # 8. Counterexample: Missing Required Evidence -> MUST FAIL & NEVER show ALL GATES PASSED
     miss_dir = suite_dir / "case_08_missing_evidence"
     _make_sparse_clone(build_dir, miss_dir, [
         "edit-plan.json",
@@ -270,7 +333,7 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
     ])
     r_miss = qa_mod.run_qa(
         out_dir=miss_dir, project_path=project_path,
-        report_dir=reports_dir, case_label="08_bad_missing_evidence",
+        report_dir=reports_dir, case_label="08_bad_missing_evidence", save_locating_frames=False,
     )
     results["08_bad_missing_evidence"] = {
         "expected": "FAIL",
@@ -284,12 +347,48 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
         "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_miss["gates"] if g["status"] != "PASS"],
     }
 
+    # 9. Sign-Off Invalidation Proof: Valid sign-off bound to v2 audio MUST invalidate after a remix!
+    so_dir = suite_dir / "case_09_signoff_invalidation"
+    _make_sparse_clone(build_dir, so_dir, base_clone_files)
+    plan_doc = json.loads((so_dir / "edit-plan.json").read_text(encoding="utf-8"))
+    old_signoff = {
+        "schema_version": "3.0",
+        "edit_cache_key": plan_doc["edit"]["edit_cache_key"],
+        "master_mix_sha256": qa_mod.sha256_file(so_dir / "audio" / "master_mix.wav"),
+        "stem_foley_sha256": qa_mod.sha256_file(so_dir / "audio" / "stem_foley.wav"),
+        "reviewed_by": "user_human_audition",
+        "reviewed_at": "2026-12-01T22:33:39+08:00",
+        "approved": True,
+    }
+    (so_dir / "audio" / "human_listening_signoff.json").write_text(json.dumps(old_signoff, indent=2), encoding="utf-8")
+    # Now simulate a remix (changing audio bytes by even 0.5 dB / swapping tail without re-signing!)
+    shutil.copy2(master_wav_v1, so_dir / "audio" / "master_mix.wav")
+    shutil.copy2(stem_foley_v1, so_dir / "audio" / "stem_foley.wav")
+    shutil.copy2(master_v1, so_dir / "mp4" / "snowtuft_film_master.mp4")
+    shutil.copy2(foley_v1, so_dir / "mp4" / "snowtuft_film_foley_only.mp4")
+    r_so = qa_mod.run_qa(
+        out_dir=so_dir, project_path=project_path,
+        report_dir=reports_dir, case_label="09_bad_signoff_invalidated_remix", save_locating_frames=False,
+    )
+    so_gate = next(g for g in r_so["gates"] if g["gate_id"] == "tail_airflow_vs_bgm_balance")
+    results["09_bad_signoff_invalidated_remix"] = {
+        "expected": "REVIEW",
+        "actual": r_so["overall_status"],
+        "banner": r_so["banner"],
+        "matched": (
+            r_so["overall_status"] == "REVIEW"
+            and so_gate["evidence"].get("signoff_status") == "INVALIDATED_AUDIO_CHANGED"
+        ),
+        "signoff_status": so_gate["evidence"].get("signoff_status"),
+        "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_so["gates"] if g["status"] != "PASS"],
+    }
+
     all_ok = all(v["matched"] for v in results.values())
     summary = {"all_cases_matched_expected": all_ok, "cases": results}
     (suite_dir / "qa_suite_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
-    print("\n=== QA SUITE SUMMARY ===")
+    print("\n=== 9-CASE SELF-CONTAINED QA SUITE SUMMARY ===")
     for k, v in results.items():
-        print(f"  {'OK  ' if v['matched'] else 'FAIL'} | {k:26s} | expected={v['expected']:6s} actual={v['actual']:6s} | non_pass={v['non_pass_gates']}")
+        print(f"  {'OK  ' if v['matched'] else 'FAIL'} | {k:34s} | expected={v['expected']:6s} actual={v['actual']:6s} | non_pass={v['non_pass_gates']}")
     print("ALL_CASES_MATCHED:", all_ok)
     if not all_ok:
         sys.exit(1)
@@ -297,13 +396,12 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path, alt_bgm: Pat
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Run Module 4 8-case positive/review/negative QA suite")
+    ap = argparse.ArgumentParser(description="Run Module 4 9-case self-contained QA suite")
     ap.add_argument("--build", type=Path, required=True)
     ap.add_argument("--project", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--alt-bgm", type=Path, default=None)
     args = ap.parse_args()
-    run_suite(args.build, args.project, args.out, args.alt_bgm)
+    run_suite(args.build, args.project, args.out)
 
 
 if __name__ == "__main__":

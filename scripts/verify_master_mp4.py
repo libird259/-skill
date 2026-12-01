@@ -1,25 +1,28 @@
 #!/usr/bin/env python3
 """apple-product-film v3.0 Automated QA Gate Engine (PASS / REVIEW / FAIL).
 
-Verifies an assembled Module 3 delivery against `edit-plan.json` and produces both
-structured JSON (`qa_report.json`) and readable Markdown (`qa_report.md`).
+Verifies an assembled Module 3 delivery against `edit-plan.json` and produces:
+  - Structured JSON (`qa_report_<label>.json`)
+  - Human-readable Markdown (`qa_report_<label>.md`)
+  - Locating frame PNGs (`locating_frames/<label>_*.png`, including 390px Chinese legibility strip)
+  - Matched-gain audition WAVs on tail balance REVIEW
 
-Design guarantees:
-- Strict tri-state verdict: PASS | REVIEW | FAIL.
-- NEVER prints `ALL GATES PASSED` when any required artifact is missing, or any gate
-  is `MISSING_EVIDENCE`, `REVIEW`, or `FAIL`.
-- Reports exact failing gate ID, timestamp/frame, and numeric evidence for:
-  1. Required evidence completeness
-  2. Video container (+faststart), CFR frame rate, frame count, H.264/yuv420p/BT.709, -xerror decode
-  3. Audio stream spec, decoded A/V duration alignment, WAV stem zero-point length, LUFS & true peak
-  4. BGM track identity & alignment (catches wrong music / shifted offset)
-  5. Hero Foley anchor presence & sub-frame sync (catches missing key SFX or drift)
-  6. Tail flash-frame detector (catches single-frame white/black/glitch flash near end)
-  7. Tail truncation & last SFX check (catches abrupt end-of-stream pop)
-  8. Cache freshness & manifest integrity (catches stale/expired cache after input edits)
-  9. Tail Foley-vs-BGM perceptual balance (marks REVIEW + exports matched-gain audition WAVs
-     when sustained Foley/airflow overpowers a fading BGM tail — general acoustic rule,
-     never hardcoding product-specific filter cutoffs).
+13 Gates (9 core engineering & audio gates + 4 blueprint editorial/visual gates):
+  1. required_evidence_completeness      (FAIL/MISSING_EVIDENCE — never ALL GATES PASSED if missing)
+  2. video_container_cfr_bt709           (moov<mdat, 60/1 CFR, exact frames, H.264/yuv420p/BT.709, -xerror)
+  3. audio_stream_loudness_and_duration  (48kHz stereo AAC, A/V dur sync, 3 zero-aligned WAVs, LUFS/dBTP)
+  4. bgm_track_identity_and_alignment    (waveform correlation + lag vs stem_bgm & source BGM)
+  5. key_foley_anchor_presence_and_sync  (isolated Foley-only MP4 hero cue presence & <=8.5ms onset sync)
+  6. tail_flash_frame_detector           (final 24 frames continuity & white/black flash detection)
+  7. tail_truncation_and_last_sfx        (WAV vs MP4 last 5ms/50ms zero taper & last audible Foley)
+  8. cache_freshness_and_manifest_integrity (plan, mix_manifest, frame_map, video cache key match)
+  9. tail_airflow_vs_bgm_balance         (general fade-out sliding-window check -> REVIEW + audition WAVs;
+                                          human_listening_signoff.json validated strictly by edit_cache_key
+                                          AND SHA-256 of master_mix.wav + stem_foley.wav)
+ 10. shot_duration_distribution          (clip length bounds, zero speed-up, midpoint locating frames)
+ 11. rhythm_stagnation_check             (15fps full-film motion check + lowest-motion locating frame)
+ 12. composition_whitespace_and_margins  (5% border margin clip guard + breathing space + locating frames)
+ 13. chinese_typography_legibility       (copy/telemetry checks + 390px phone-width locating strip)
 """
 from __future__ import annotations
 from pathlib import Path
@@ -27,12 +30,12 @@ import argparse
 import hashlib
 import json
 import math
-import re
 import struct
 import subprocess
 import sys
 import wave
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -140,6 +143,62 @@ def max_corr_with_lag(a: np.ndarray, b: np.ndarray, max_lag: int = 240, step: in
     return round(best_r, 4), best_lag
 
 
+def extract_frames_to_dict(ffmpeg: str, mp4: Path, frame_indices: list[int], out_dir: Path, prefix: str) -> dict[int, Path]:
+    uniq = sorted({f for f in frame_indices if f >= 0})
+    if not uniq:
+        return {}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sel = "+".join(f"eq(n\\,{f})" for f in uniq)
+    tmp_pat = out_dir / f"_tmp_{prefix}_%03d.png"
+    subprocess.run(
+        [ffmpeg, "-y", "-v", "error", "-i", str(mp4), "-vf", f"select={sel}", "-fps_mode", "passthrough", str(tmp_pat)],
+        check=True,
+    )
+    mapping: dict[int, Path] = {}
+    for idx, fnum in enumerate(uniq, start=1):
+        src = out_dir / f"_tmp_{prefix}_{idx:03d}.png"
+        dst = out_dir / f"{prefix}_f{fnum:04d}.png"
+        if src.exists():
+            src.replace(dst)
+            mapping[fnum] = dst
+    return mapping
+
+
+def validate_human_signoff(signoff_path: Path, edit_cache_key: str, master_wav: Path, stem_foley_wav: Path) -> tuple[str, dict | None, str]:
+    """Verify human listening sign-off is strictly bound to exact audited audio hashes.
+
+    Any change to film.json (edit_cache_key) OR audio DSP/mix (master_mix.wav / stem_foley.wav SHA-256)
+    immediately invalidates the old sign-off so an unheard remix can never inherit an old approval.
+    """
+    if not signoff_path.exists():
+        return "MISSING", None, "No human_listening_signoff.json recorded."
+    try:
+        so = json.loads(signoff_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return "INVALID_FORMAT", None, f"Could not parse signoff JSON: {exc}"
+    if so.get("approved") is not True:
+        return "NOT_APPROVED", so, "Signoff file has approved != true."
+
+    cur_m_sha = sha256_file(master_wav) if master_wav.exists() else None
+    cur_f_sha = sha256_file(stem_foley_wav) if stem_foley_wav.exists() else None
+
+    mismatches = []
+    if so.get("edit_cache_key") != edit_cache_key:
+        mismatches.append(f"edit_cache_key ({so.get('edit_cache_key')} != {edit_cache_key})")
+    if not so.get("master_mix_sha256") or so.get("master_mix_sha256") != cur_m_sha:
+        mismatches.append(
+            f"master_mix_sha256 ({str(so.get('master_mix_sha256'))[:12]} != {str(cur_m_sha)[:12]})"
+        )
+    if not so.get("stem_foley_sha256") or so.get("stem_foley_sha256") != cur_f_sha:
+        mismatches.append(
+            f"stem_foley_sha256 ({str(so.get('stem_foley_sha256'))[:12]} != {str(cur_f_sha)[:12]})"
+        )
+
+    if mismatches:
+        return "INVALIDATED_AUDIO_CHANGED", so, "Old human sign-off invalidated after audio change: " + "; ".join(mismatches)
+    return "VALID", so, f"Human listening sign-off verified for exact audio hashes ({so.get('reviewed_at')})."
+
+
 def run_qa(
     out_dir: Path,
     project_path: Path | None = None,
@@ -150,6 +209,7 @@ def run_qa(
     master_wav_override: Path | None = None,
     report_dir: Path | None = None,
     case_label: str = "delivery",
+    save_locating_frames: bool = True,
 ) -> dict:
     tc = _get_toolchain()
     ffmpeg = tc["ffmpeg"]["executable"]
@@ -160,6 +220,7 @@ def run_qa(
     out_dir = out_dir.resolve()
     rep_dir = (report_dir or (out_dir / "qa")).resolve()
     rep_dir.mkdir(parents=True, exist_ok=True)
+    loc_dir = rep_dir / "locating_frames"
 
     plan_path = out_dir / "edit-plan.json"
     gates: list[dict] = []
@@ -256,7 +317,6 @@ def run_qa(
         fs_ok, atoms = check_faststart(master_mp4)
         dec = subprocess.run([ffmpeg, "-v", "error", "-xerror", "-i", str(master_mp4), "-f", "null", "-"], capture_output=True, text=True)
         v = probe["video"]
-        # Also query avg_frame_rate directly
         avg_out = subprocess.check_output(
             [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "default=nw=1:nk=1", str(master_mp4)],
             text=True,
@@ -334,12 +394,11 @@ def run_qa(
             {"audio_stream": a, "decoded_audio_sec": dec_aud_sec, "loudness": loud, "stems": stem_info},
         )
 
-    # Gate 4: BGM track identity & alignment (catches wrong BGM or shifted track!)
+    # Gate 4: BGM track identity & alignment
     if master_st is None or not stem_bgm_wav.exists():
         add_gate("bgm_track_identity_and_alignment", "MISSING_EVIDENCE", "Need both master_mp4 and stem_bgm.wav to verify BGM identity", {})
     else:
         bgm_st = decode_audio_stereo(ffmpeg, stem_bgm_wav, sr=sr)
-        # Downsample 4x -> 12kHz for fast lag correlation over the main BGM groove (2.7s..7.4s)
         ds = 4
         m_12k = master_st.mean(axis=1)[::ds]
         b_12k = bgm_st.mean(axis=1)[::ds]
@@ -378,7 +437,7 @@ def run_qa(
             timestamp_sec=[2.7, 7.4] if b_errs else None,
         )
 
-    # Gate 5: Hero Foley anchor presence & sub-frame sync (catches missing key SFX or drift!)
+    # Gate 5: Hero Foley anchor presence & sub-frame sync
     if not foley_mp4.exists():
         add_gate(
             "key_foley_anchor_presence_and_sync",
@@ -405,7 +464,6 @@ def run_qa(
             seg = f_mono[i0:i1]
             pk_val = float(np.max(np.abs(seg))) if len(seg) else 0.0
             pk_db = round(20.0 * math.log10(max(pk_val, 1e-9)), 2)
-            pk_i = i0 + int(np.argmax(np.abs(seg))) if len(seg) else i0
             onset_i = i0 + int(np.argmax(np.abs(seg) >= 0.15 * pk_val)) if pk_val > 0 else i0
             onset_ms = round((onset_i / sr - anchor) * 1000.0, 2)
             res = {
@@ -453,7 +511,6 @@ def run_qa(
         mads = [float(np.abs(arr[i] - arr[i - 1]).mean()) for i in range(1, len(arr))]
 
         flash_hits = []
-        # Check last 14 frames for abrupt flash/glitch frames (white/black flash or single-frame jump)
         check_start = max(1, len(arr) - 14)
         for idx in range(check_start, len(arr)):
             ef = start_f + idx
@@ -524,7 +581,7 @@ def run_qa(
             timestamp_sec=round(exp_sec - 0.025, 3) if t_errs else None,
         )
 
-    # Gate 8: Cache freshness & manifest integrity (catches stale/expired cache!)
+    # Gate 8: Cache freshness & manifest integrity
     if not mix_manifest_path.exists() or not frame_map_path.exists():
         add_gate("cache_freshness_and_manifest_integrity", "MISSING_EVIDENCE", "Missing mix_manifest.json or edit_frame_map.json", {})
     else:
@@ -562,10 +619,7 @@ def run_qa(
             },
         )
 
-    # Gate 9: Perceptual Advisory Gate — Tail Foley/Airflow vs Fading BGM Balance
-    # General acoustic rule (NOT hardcoded product Hz filters!): when BGM fades out at tail,
-    # if audible Foley broadband/high-mid energy noticeably overpowers the fading music, mark REVIEW
-    # and export matched-gain audition clips for human ears.
+    # Gate 9: Tail Foley/Airflow vs Fading BGM Balance + Hash-Bound Human Listening Sign-Off
     if bgm_st is None or not stem_foley_wav.exists() or master_st is None:
         add_gate(
             "tail_airflow_vs_bgm_balance",
@@ -577,8 +631,6 @@ def run_qa(
     else:
         sf_st = decode_audio_stereo(ffmpeg, stem_foley_wav, sr=sr)
         fade_out = float(ed["audio"]["bgm"].get("fade_out_sec", 0.40))
-        # Slide 100ms windows (40ms hop) across the BGM fade-out tail [T - fade_out, T - 0.01]
-        # so an early loud BGM beat cannot mask late-fade exposed airflow/static!
         t_win_start = max(0.0, exp_sec - max(0.32, fade_out))
         t_win_end = max(t_win_start + 0.10, exp_sec - 0.01)
         f_mono_full = sf_st.mean(axis=1)
@@ -597,8 +649,6 @@ def run_qa(
             b_hm = band_rms_db(bl, sr, 1000.0, 6000.0)
             over_hm = round(f_hm - b_hm, 2)
             over_rms = round(f_rms - b_rms, 2)
-            # General perceptual trigger: during BGM fade-out, audible sustained Foley (> -38 dBFS)
-            # rising within 2 dB of (or louder than) fading BGM warrants human REVIEW audition.
             triggered = (f_rms > -38.0) and (over_hm > -2.0 or over_rms > -2.0)
             cand = {
                 "window_sec": [round(cur_t, 3), round(cur_t + 0.10, 3)],
@@ -619,19 +669,12 @@ def run_qa(
         assert worst_slice is not None
         needs_review = bool(worst_slice["triggered"])
 
-        # Check optional human listening sign-off bound to this exact edit_cache_key
         signoff_path = out_dir / "audio" / "human_listening_signoff.json"
-        signoff = None
-        if signoff_path.exists():
-            try:
-                so = json.loads(signoff_path.read_text(encoding="utf-8"))
-                if so.get("edit_cache_key") == ed["edit_cache_key"] and so.get("approved") is True:
-                    signoff = so
-            except Exception:
-                signoff = None
+        so_status, so_doc, so_msg = validate_human_signoff(signoff_path, ed["edit_cache_key"], master_wav, stem_foley_wav)
+        signoff_valid = (so_status == "VALID")
 
         audition_files = {}
-        if needs_review:
+        if needs_review or so_status == "INVALIDATED_AUDIO_CHANGED":
             a0 = max(0, int((exp_sec - 1.50) * sr))
             a1 = min(len(master_st), len(sf_st), int(exp_sec * sr))
             aud_m = rep_dir / f"{case_label}_audition_tail_master.wav"
@@ -645,7 +688,22 @@ def run_qa(
                 "gain_offset_db": 0.0,
             }
 
-        if needs_review and not signoff:
+        if so_status == "INVALIDATED_AUDIO_CHANGED":
+            add_gate(
+                "tail_airflow_vs_bgm_balance",
+                "REVIEW",
+                f"{so_msg} Re-audition required on exported matched-gain tail clips.",
+                {
+                    "fade_out_window_sec": [round(t_win_start, 3), round(t_win_end, 3)],
+                    "worst_slice": worst_slice,
+                    "signoff_status": so_status,
+                    "signoff_message": so_msg,
+                    "audition_clips": audition_files,
+                },
+                required=True,
+                timestamp_sec=worst_slice["window_sec"],
+            )
+        elif needs_review and not signoff_valid:
             add_gate(
                 "tail_airflow_vs_bgm_balance",
                 "REVIEW",
@@ -658,8 +716,8 @@ def run_qa(
                 {
                     "fade_out_window_sec": [round(t_win_start, 3), round(t_win_end, 3)],
                     "peak_exposure_slice": worst_slice,
+                    "signoff_status": so_status,
                     "audition_clips": audition_files,
-                    "human_signoff": None,
                 },
                 required=True,
                 timestamp_sec=worst_slice["window_sec"],
@@ -671,16 +729,242 @@ def run_qa(
                 (
                     f"Tail Foley recedes cleanly beneath fading BGM across {t_win_start:.2f}-{t_win_end:.2f}s "
                     f"(worst slice {worst_slice['window_sec'][0]:.2f}-{worst_slice['window_sec'][1]:.2f}s: "
-                    f"Foley RMS={worst_slice['foley_rms_db']} dBFS, 1-6kHz delta={worst_slice['foley_over_bgm_1k_6k_db']:+.1f} dB)"
-                    + (f" + human listening sign-off recorded ({signoff.get('reviewed_at')})." if signoff else ".")
+                    f"Foley RMS={worst_slice['foley_rms_db']} dBFS, 1-6kHz delta={worst_slice['foley_over_bgm_1k_6k_db']:+.1f} dB) | "
+                    f"signoff={so_status}"
                 ),
                 {
                     "fade_out_window_sec": [round(t_win_start, 3), round(t_win_end, 3)],
                     "worst_slice": worst_slice,
-                    "human_signoff": signoff,
+                    "signoff_status": so_status,
+                    "signoff_message": so_msg,
+                    "human_signoff": so_doc if signoff_valid else None,
                 },
                 required=True,
             )
+
+    # ---- Blueprint Editorial & Visual Gates (10..13) with Locating Frames ----
+    clips = ed.get("clips", [])
+    n_vid_actual = master_probe["video"]["nb_read_frames"] if master_probe else exp_frames
+
+    # Choose representative settled edit frame per clip for locating frames
+    clip_mids: dict[str, int] = {}
+    for cl in clips:
+        e0, e1 = int(cl["edit_range"][0]), int(cl["edit_range"][1])
+        # Use ~65% into each clip so entrances/presses/transitions have settled cleanly
+        ef = min(max(0, n_vid_actual - 1), e0 + int((e1 - e0) * 0.65))
+        clip_mids[cl["clip_id"]] = ef
+
+    loc_files: dict[int, Path] = {}
+    if master_mp4.exists() and n_vid_actual >= exp_frames:
+        loc_files = extract_frames_to_dict(ffmpeg, master_mp4, list(clip_mids.values()), loc_dir, f"{case_label}_clip")
+
+    # Gate 10: Shot Duration Distribution (镜头时长分布)
+    dur_errs = []
+    clip_stats = []
+    for cl in clips:
+        d_sec = float(cl["duration_sec"])
+        share = round(d_sec / max(exp_sec, 1e-6), 3)
+        sp = float(cl.get("speed_ratio", 1.0))
+        mf = clip_mids[cl["clip_id"]]
+        clip_stats.append({
+            "clip_id": cl["clip_id"],
+            "duration_sec": d_sec,
+            "share": share,
+            "speed_ratio": sp,
+            "locating_frame": mf,
+            "locating_png": str(loc_files[mf]) if mf in loc_files else None,
+        })
+        if d_sec < 1.0:
+            dur_errs.append(f"{cl['clip_id']} too short ({d_sec}s < 1.0s comprehension floor)")
+        if d_sec > 5.0:
+            dur_errs.append(f"{cl['clip_id']} too long ({d_sec}s > 5.0s single-shot ceiling)")
+        if abs(sp - 1.0) > 1e-3:
+            dur_errs.append(f"{cl['clip_id']} non-1:1 speed_ratio={sp}")
+        if len(clips) >= 2 and share > 0.65:
+            dur_errs.append(f"{cl['clip_id']} dominates timeline ({share*100:.1f}% > 65%)")
+    add_gate(
+        "shot_duration_distribution",
+        "PASS" if not dur_errs else "FAIL",
+        f"{len(clips)} clips well-distributed (1.0–5.0s, 1:1 native speed): " + ", ".join(f"{c['clip_id']}={c['duration_sec']}s" for c in clip_stats)
+        if not dur_errs else "; ".join(dur_errs),
+        {"clips": clip_stats},
+        frame=[c["locating_frame"] for c in clip_stats],
+    )
+
+    # Gate 11: Rhythm Stagnation Check (节奏停滞)
+    if not master_mp4.exists():
+        add_gate("rhythm_stagnation_check", "MISSING_EVIDENCE", "master_mp4 missing", {})
+    else:
+        raw15 = subprocess.check_output([
+            ffmpeg, "-v", "error", "-i", str(master_mp4),
+            "-vf", "fps=15,scale=320:180,format=rgb24", "-f", "rawvideo", "-",
+        ])
+        arr15 = np.frombuffer(raw15, dtype=np.uint8).reshape(-1, 180, 320, 3).astype(np.float32)
+        mads15 = [float(np.abs(arr15[i] - arr15[i - 1]).mean()) for i in range(1, len(arr15))]
+        # Detect longest continuous near-static streak (MAD < 0.08 at 15fps)
+        cur_streak, max_streak, max_streak_start_idx = 0, 0, 0
+        for idx, val in enumerate(mads15):
+            if val < 0.08:
+                cur_streak += 1
+                if cur_streak > max_streak:
+                    max_streak = cur_streak
+                    max_streak_start_idx = idx - cur_streak + 1
+            else:
+                cur_streak = 0
+        max_stag_sec = round(max_streak / 15.0, 3)
+        stag_mid_sec = round((max_streak_start_idx + max_streak / 2.0) / 15.0, 3) if max_streak else round(exp_sec * 0.5, 3)
+        stag_ef = min(max(0, n_vid_actual - 1), int(round(stag_mid_sec * fps)))
+        stag_png = None
+        if save_locating_frames and n_vid_actual >= exp_frames:
+            sm = extract_frames_to_dict(ffmpeg, master_mp4, [stag_ef], loc_dir, f"{case_label}_rhythm")
+            stag_png = str(sm[stag_ef]) if stag_ef in sm else None
+
+        stag_review = max_stag_sec >= 1.50
+        add_gate(
+            "rhythm_stagnation_check",
+            "REVIEW" if stag_review else "PASS",
+            f"Max static streak {max_stag_sec}s (< 1.50s ceiling; mean 15fps MAD={round(float(np.mean(mads15)) if mads15 else 0.0, 2)})."
+            if not stag_review
+            else f"Detected {max_stag_sec}s static stagnation window around t={stag_mid_sec}s (edit f{stag_ef}); human pacing review needed.",
+            {
+                "sample_fps": 15,
+                "mean_mad": round(float(np.mean(mads15)) if mads15 else 0.0, 3),
+                "max_static_streak_sec": max_stag_sec,
+                "locating_frame": stag_ef,
+                "locating_time_sec": stag_mid_sec,
+                "locating_png": stag_png,
+            },
+            timestamp_sec=stag_mid_sec,
+            frame=stag_ef,
+        )
+
+    # Gate 12: Composition Whitespace & Safe Margins (构图留白)
+    if not loc_files:
+        add_gate("composition_whitespace_and_margins", "MISSING_EVIDENCE", "Could not decode representative clip locating frames.", {})
+    else:
+        comp_rows = []
+        comp_issues = []
+        for cl in clips:
+            cid = cl["clip_id"]
+            mf = clip_mids[cid]
+            if mf not in loc_files:
+                continue
+            im = np.asarray(Image.open(loc_files[mf]).convert("RGB"), dtype=np.float32)
+            H_im, W_im, _ = im.shape
+            luma = 0.299 * im[..., 0] + 0.587 * im[..., 1] + 0.114 * im[..., 2]
+            # Outer 5% safe border
+            my, mx = int(H_im * 0.05), int(W_im * 0.05)
+            border_mask = np.zeros((H_im, W_im), dtype=bool)
+            border_mask[:my, :] = True
+            border_mask[H_im - my :, :] = True
+            border_mask[:, :mx] = True
+            border_mask[:, W_im - mx :] = True
+            # On dark-studio graphic/dual clips, bright clipped text/UI (>180 luma) must not bleed into outer 5%
+            is_overlay_clip = (cl["source_kind"] == "overlay")
+            edge_bright_pct = round(float(np.mean(luma[border_mask] > 180.0) * 100.0), 3)
+            # Low-gradient calm negative-space breathing ratio (Sobel-like quick grad < 6.0)
+            gx = np.abs(np.diff(luma, axis=1, prepend=luma[:, :1]))
+            gy = np.abs(np.diff(luma, axis=0, prepend=luma[:1, :]))
+            calm_pct = round(float(np.mean((gx + gy) < 6.0) * 100.0), 1)
+            comp_rows.append({
+                "clip_id": cid,
+                "locating_frame": mf,
+                "locating_png": str(loc_files[mf]),
+                "outer_5pct_bright_pct": edge_bright_pct,
+                "calm_whitespace_pct": calm_pct,
+            })
+            if is_overlay_clip and edge_bright_pct > 1.5:
+                comp_issues.append(f"{cid} has bright UI/text bleeding into 5% safe margin ({edge_bright_pct}%)")
+            if calm_pct < 35.0:
+                comp_issues.append(f"{cid} low breathing/whitespace ratio ({calm_pct}% < 35%)")
+
+        add_gate(
+            "composition_whitespace_and_margins",
+            "REVIEW" if comp_issues else "PASS",
+            f"All {len(comp_rows)} clip locating frames pass 5% safe-margin & breathing-space checks (calm whitespace "
+            + "/".join(f"{r['calm_whitespace_pct']}%" for r in comp_rows) + "); aesthetic balance remains human-verified."
+            if not comp_issues else "; ".join(comp_issues),
+            {
+                "clips": comp_rows,
+                "human_review_note": "Numeric border-margin and negative-space ratios verified; subjective framing & lighting taste still require human visual inspection on locating frames.",
+            },
+            frame=[r["locating_frame"] for r in comp_rows],
+        )
+
+    # Gate 13: Chinese Typography Legibility (中文可读性 + 390px 手机宽度定位图)
+    ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
+    text_clips = [cl for cl in clips if cl["source_kind"] == "overlay"]
+    if not text_clips or not loc_files:
+        add_gate("chinese_typography_legibility", "MISSING_EVIDENCE", "No decoded overlay locating frames available for Chinese legibility audit.", {})
+    else:
+        leg_rows = []
+        leg_issues = []
+        strip_imgs = []
+        for cl in text_clips:
+            sid = cl["source_id"]
+            ov = ov_by_id.get(sid, {})
+            mf = clip_mids[cl["clip_id"]]
+            ov_man_p = out_dir / ov.get("overlay_rel_dir", f"overlays/{sid}") / "overlay_manifest.json"
+            tel = None
+            if ov_man_p.exists():
+                try:
+                    tel = json.loads(ov_man_p.read_text(encoding="utf-8")).get("layout_telemetry")
+                except Exception:
+                    tel = None
+            copy_obj = ov.get("copy", {})
+            cjk_texts = [v for v in copy_obj.values() if isinstance(v, str) and any("\u4e00" <= ch <= "\u9fff" for ch in v)]
+            row = {
+                "clip_id": cl["clip_id"],
+                "overlay_id": sid,
+                "locating_frame": mf,
+                "locating_png": str(loc_files[mf]) if mf in loc_files else None,
+                "chinese_strings": cjk_texts,
+                "telemetry": tel,
+            }
+            if tel:
+                if tel.get("clears_phone_x684") is False:
+                    leg_issues.append(f"{sid} Chinese headline overlaps companion phone")
+                if tel.get("clears_oled_y370") is False:
+                    leg_issues.append(f"{sid} Chinese headline overlaps OLED readout")
+                if tel.get("no_top_clip") is False:
+                    leg_issues.append(f"{sid} Chinese headline clips top edge")
+                if tel.get("font_px"):
+                    phone_px = round(float(tel["font_px"]) * (390.0 / exp_w), 2)
+                    row["phone_390px_font_px"] = phone_px
+                    if phone_px < 9.0:
+                        leg_issues.append(f"{sid} headline too small at 390px width ({phone_px}px < 9px)")
+            if mf in loc_files:
+                strip_imgs.append((f"{sid} (f{mf})", Image.open(loc_files[mf]).convert("RGB")))
+            leg_rows.append(row)
+
+        strip_path = None
+        if save_locating_frames and strip_imgs:
+            pw, ph, pad, cap = 390, 219, 14, 30
+            st = Image.new("RGB", (pw * len(strip_imgs) + pad * (len(strip_imgs) + 1), ph + cap + pad * 2), (10, 12, 18))
+            dr = ImageDraw.Draw(st)
+            try:
+                fnt = ImageFont.truetype(r"C:\Windows\Fonts\msyhbd.ttc", 16)
+            except Exception:
+                fnt = ImageFont.load_default()
+            for idx, (lb, im) in enumerate(strip_imgs):
+                x = pad + idx * (pw + pad)
+                dr.text((x + 2, pad), f"390px 1:1 — {lb}", fill=(230, 240, 255), font=fnt)
+                st.paste(im.resize((pw, ph), Image.Resampling.LANCZOS), (x, pad + cap))
+            strip_path = loc_dir / f"{case_label}_chinese_legibility_390px.png"
+            st.save(strip_path)
+
+        add_gate(
+            "chinese_typography_legibility",
+            "REVIEW" if leg_issues else "PASS",
+            f"Checked {len(leg_rows)} Chinese overlay clip(s) (telemetry + 390px phone-width locating strip saved); visual occlusion readability remains human-verified."
+            if not leg_issues else "; ".join(leg_issues),
+            {
+                "overlays": leg_rows,
+                "phone_390px_strip_png": str(strip_path) if strip_path else None,
+                "human_review_note": "Inspect the saved 390px phone-width strip to confirm instant 1st-glance Chinese readability and natural occlusion overlap.",
+            },
+            frame=[r["locating_frame"] for r in leg_rows],
+        )
 
     return _finalize_report(rep_dir, case_label, tc, gates, plan)
 
@@ -693,7 +977,7 @@ def _finalize_report(rep_dir: Path, case_label: str, tc: dict, gates: list[dict]
         banner = "QA FAILED — REQUIRED GATE FAILED OR MISSING EVIDENCE"
     elif has_review:
         verdict = "REVIEW"
-        banner = "QA REVIEW REQUIRED — HUMAN AUDITION NEEDED BEFORE RELEASE"
+        banner = "QA REVIEW REQUIRED — HUMAN AUDITION/VISUAL REVIEW NEEDED BEFORE RELEASE"
     else:
         verdict = "PASS"
         banner = "ALL GATES PASSED"
@@ -718,10 +1002,10 @@ def _finalize_report(rep_dir: Path, case_label: str, tc: dict, gates: list[dict]
         },
         "gates": gates,
         "human_judgment_required": [
-            "Creative pacing & visual composition (camera sweep path, shadow legibility, focal separation).",
+            "Creative pacing & visual composition (camera sweep path, shadow legibility, focal separation on locating frames).",
             "Material authenticity (confirm real PLA/aluminum/glass look vs unintended synthetic gloss).",
             "Musical feel & Foley timbre taste (natural BGM ducking feel, mechanical vs capacitive contrast, tail clean fade).",
-            "Mobile-width typographic readability (390-480px visual glance check on Bento & behind-subject occlusion).",
+            "Mobile-width Chinese readability (inspect locating_frames/*_chinese_legibility_390px.png at 1:1 390px width).",
         ],
     }
 
@@ -765,7 +1049,7 @@ def main() -> None:
     ap.add_argument("--stem-foley", type=Path, default=None, help="Override stem_foley.wav path")
     ap.add_argument("--stem-bgm", type=Path, default=None, help="Override stem_bgm.wav path")
     ap.add_argument("--master-wav", type=Path, default=None, help="Override master_mix.wav path")
-    ap.add_argument("--report-dir", type=Path, default=None, help="Directory for QA JSON/MD reports and audition clips")
+    ap.add_argument("--report-dir", type=Path, default=None, help="Directory for QA JSON/MD reports and locating frames")
     ap.add_argument("--label", type=str, default="delivery", help="Case label for report filenames")
     ap.add_argument("--no-fail-exit", action="store_true", help="Exit 0 even on REVIEW/FAIL (useful for test harnesses)")
     args = ap.parse_args()
