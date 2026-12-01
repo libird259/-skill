@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Companion Web Control Panel Frame Renderer</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05070C; overflow: hidden; display: flex; align-items: center; justify-content: center;
+  }
+  canvas { width: 390px; height: 844px; display: block; }
+</style>
+</head>
+<body>
+<canvas id="phone" width="780" height="1688"></canvas>
+<img id="panelImg" src="assets/mobile_g2_top.png" style="display:none" />
+<script>
+const canvas = document.getElementById('phone');
+const ctx = canvas.getContext('2d');
+const panelImg = document.getElementById('panelImg');
+
+window.__FILM_SET_FRAME__ = async function(localFrame, tSec) {
+  ctx.fillStyle = '#070A12';
+  ctx.fillRect(0, 0, 780, 1688);
+
+  if (panelImg.naturalWidth > 0) {
+    // Cover-fit real captured web panel into 780x1688 display plane
+    const srcRatio = panelImg.naturalWidth / panelImg.naturalHeight;
+    const dstRatio = 780 / 1688;
+    let sx = 0, sy = 0, sw = panelImg.naturalWidth, sh = panelImg.naturalHeight;
+    if (srcRatio > dstRatio) {
+      sw = panelImg.naturalHeight * dstRatio;
+      sx = (panelImg.naturalWidth - sw) * 0.5;
+    } else {
+      sh = panelImg.naturalWidth / dstRatio;
+      sy = 0;
+    }
+    ctx.drawImage(panelImg, sx, sy, sw, sh, 0, 0, 780, 1688);
+  }
+
+  // Subtle live telemetry indicator pulse synced directly over the original cyan status dot
+  const pulse = 0.55 + 0.45 * Math.sin(tSec * Math.PI * 2.0);
+  ctx.save();
+  ctx.fillStyle = `rgba(110, 232, 255, ${0.25 + 0.40 * pulse})`;
+  ctx.beginPath();
+  ctx.arc(632, 78, 8 + 3.5 * pulse, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#92F2FF';
+  ctx.beginPath();
+  ctx.arc(632, 78, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  return canvas;
+};
+</script>
+</body>
+</html>

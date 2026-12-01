@@ -1,0 +1,10 @@
+{
+  "name": "apple-product-film",
+  "version": "3.0.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "description": "Apple-Keynote-grade real-3D Cycles studio hardware film pipeline (v3.0 Module 1)",
+  "scripts": {
+    "probe": "python scripts/detect_toolchain.py"
+  }
+}

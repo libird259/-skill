@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "apple-product-film v3.0 Film Specification Schema",
+  "type": "object",
+  "required": ["schema_version", "project_id", "fps", "resolution", "audio_sample_rate", "products", "shots"],
+  "properties": {
+    "schema_version": { "const": "3.0" },
+    "project_id": { "type": "string", "minLength": 1 },
+    "fps": { "const": 60 },
+    "resolution": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 64 },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "audio_sample_rate": { "const": 48000 },
+    "color_pipeline": {
+      "type": "object",
+      "properties": {
+        "view_transform": { "type": "string" },
+        "look": { "type": "string" },
+        "delivery_color_space": { "const": "bt709" }
+      }
+    },
+    "products": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "ui_sources": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["html_path", "width", "height", "dpr"],
+        "properties": {
+          "html_path": { "type": "string" },
+          "width": { "type": "integer", "minimum": 64 },
+          "height": { "type": "integer", "minimum": 64 },
+          "dpr": { "type": "number", "minimum": 1 },
+          "is_demo_ui": { "type": "boolean" },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "shots": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "duration_frames", "samples", "shutter_angle_deg", "camera", "studio", "instances"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["hardware_macro", "dual_device_studio"] },
+          "description": { "type": "string" },
+          "duration_frames": { "type": "integer", "minimum": 1 },
+          "motion_pad_before": { "type": "integer", "minimum": 0 },
+          "motion_pad_after": { "type": "integer", "minimum": 0 },
+          "samples": { "type": "integer", "minimum": 8 },
+          "shutter_angle_deg": { "type": "number", "minimum": 0, "maximum": 360 },
+          "instances": { "type": "array", "minItems": 1 },
+          "camera": { "type": "object" },
+          "studio": { "type": "object" },
+          "events": { "type": "array" },
+          "ui_bindings": { "type": "array" }
+        }
+      }
+    }
+  }
+}

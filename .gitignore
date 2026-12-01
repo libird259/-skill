@@ -3,5 +3,10 @@ __pycache__/
 *$py.class
 .DS_Store
 Thumbs.db
-.chrome_render_profile/
+.chrome_*/
+build/
+out/
+dist/
+*.blend1
 *.tmp
+node_modules/

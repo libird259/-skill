@@ -1,0 +1,61 @@
+{
+  "schema_version": "3.0",
+  "product_id": "companion_phone_demo",
+  "display_name": "Companion Smartphone (Demo Stand-In for Dual-Device Studio)",
+  "asset_kind": "demo_asset",
+  "model_path": "assets/companion_phone_demo.glb",
+  "units_to_meters": 1.0,
+  "ground_z_offset_m": 0.0,
+  "roles": {
+    "body": "PhoneFrame",
+    "back": "PhoneBack",
+    "dock": "PhoneDock",
+    "display": "PhoneDisplay",
+    "glass": "CoverGlass"
+  },
+  "display_spec": {
+    "bounds_m": {
+      "orientation": "front_y",
+      "x_min": -0.0331,
+      "x_max": 0.0331,
+      "z_min": 0.0058,
+      "z_max": 0.1470,
+      "y_surface": -0.00425
+    },
+    "emission_strength": 2.8,
+    "cover_glass": {
+      "thickness_m": 0.0006,
+      "ior": 1.5,
+      "coat_weight": 1.0,
+      "coat_roughness": 0.015,
+      "transmission_weight": 0.96,
+      "roughness": 0.016
+    }
+  },
+  "materials": {
+    "PhoneFrame": {
+      "material_class": "metal_bare",
+      "base_color": [0.22, 0.23, 0.26],
+      "metallic": 0.92,
+      "roughness": 0.30,
+      "grain_scale": 2000.0,
+      "grain_strength": 0.04
+    },
+    "PhoneBack": {
+      "material_class": "plastic_molded",
+      "base_color": [0.04, 0.045, 0.055],
+      "metallic": 0.0,
+      "roughness": 0.36,
+      "coat_weight": 0.18,
+      "coat_roughness": 0.20
+    },
+    "PhoneDock": {
+      "material_class": "plastic_pla",
+      "base_color": [0.03, 0.033, 0.038],
+      "metallic": 0.0,
+      "roughness": 0.52,
+      "grain_scale": 1000.0,
+      "grain_strength": 0.04
+    }
+  }
+}

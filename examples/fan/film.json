@@ -1,0 +1,222 @@
+{
+  "schema_version": "3.0",
+  "project_id": "snowtuft_module1_acceptance",
+  "fps": 60,
+  "resolution": [1920, 1080],
+  "audio_sample_rate": 48000,
+  "color_pipeline": {
+    "view_transform": "AgX",
+    "look": "AgX - Medium High Contrast",
+    "delivery_color_space": "bt709"
+  },
+  "products": {
+    "snowtuft_fan": "product_fan.json",
+    "companion_phone": "product_phone.json"
+  },
+  "ui_sources": {
+    "oled_firmware": {
+      "html_path": "ui/oled.html",
+      "width": 512,
+      "height": 256,
+      "dpr": 2,
+      "is_demo_ui": false,
+      "note": "Faithful 128x64 OLED firmware readout (24.1 C, Gear 1 15% -> Gear 2 40% with +2f debounce/refresh latency)."
+    },
+    "phone_web_panel": {
+      "html_path": "ui/phone.html",
+      "width": 390,
+      "height": 844,
+      "dpr": 2,
+      "is_demo_ui": false,
+      "note": "Real captured Aemeath Liquid Glass web control panel synced to Gear 2 40%."
+    }
+  },
+  "shots": [
+    {
+      "id": "macro_press",
+      "kind": "hardware_macro",
+      "description": "3.50s 1080p60 low-angle hardware macro gliding from the front-right housing chamfer to the tactile button & recessed OLED glass, showing narrow specular sweep along the chamfer, physical button press/bottom/rebound, OLED 15%->40% switch, and real accelerating rotor spin.",
+      "duration_frames": 210,
+      "motion_pad_before": 3,
+      "motion_pad_after": 3,
+      "samples": 72,
+      "shutter_angle_deg": 180,
+      "instances": [
+        { "instance_id": "fan_main", "product_id": "snowtuft_fan", "location_m": [0.0, 0.0, 0.0], "rotation_deg": [0.0, 0.0, 0.0] }
+      ],
+      "camera": {
+        "lens_mm": 52.0,
+        "sensor_width_mm": 36.0,
+        "fstop": 5.6,
+        "start_location": [0.156, -0.278, 0.210],
+        "mid_location": [0.106, -0.254, 0.205],
+        "end_location": [0.056, -0.238, 0.198],
+        "start_target": [0.064, -0.032, 0.118],
+        "mid_target": [0.050, -0.022, 0.123],
+        "end_target": [0.036, -0.012, 0.128]
+      },
+      "studio": {
+        "exposure": -1.05,
+        "floor_color": [0.014, 0.015, 0.020],
+        "floor_roughness": 0.44,
+        "key_light": {
+          "location": [-0.42, -0.06, 0.48],
+          "target": [0.03, -0.02, 0.10],
+          "size_x": 0.48,
+          "size_y": 0.28,
+          "watts": 1.05,
+          "color": [1.0, 0.97, 0.94],
+          "spread_deg": 105.0
+        },
+        "rim_light": {
+          "location": [0.38, 0.24, 0.24],
+          "target": [0.02, 0.00, 0.12],
+          "size_x": 0.12,
+          "size_y": 0.40,
+          "watts": 1.75,
+          "color": [0.80, 0.89, 1.0],
+          "spread_deg": 80.0
+        },
+        "fill_light": {
+          "location": [-0.18, -0.44, 0.10],
+          "target": [0.03, -0.04, 0.07],
+          "size_x": 0.36,
+          "size_y": 0.14,
+          "watts": 0.50,
+          "color": [0.88, 0.93, 1.0],
+          "spread_deg": 125.0
+        },
+        "sweep_light": {
+          "start_location": [0.36, 0.12, 0.29],
+          "end_location": [-0.20, 0.24, 0.31],
+          "start_target": [0.104, -0.066, 0.108],
+          "end_target": [-0.012, -0.022, 0.111],
+          "target": [0.056, -0.042, 0.110],
+          "size_x": 0.010,
+          "size_y": 0.40,
+          "watts": 0.85,
+          "color": [1.0, 0.99, 0.97],
+          "spread_deg": 18.0,
+          "phase_shift": 0.0
+        }
+      },
+      "events": [
+        {
+          "event_id": "btn_press_g1_to_g2",
+          "instance_id": "fan_main",
+          "role": "button",
+          "local_frame": 66,
+          "press_frames": 12,
+          "hold_bottom_frames": 5,
+          "rebound_frames": 14,
+          "note": "Press starts f66, bottoms out f78 (-1.2 mm), holds f78..f83, rebounds cleanly f83..f97."
+        },
+        {
+          "event_id": "oled_switch_g2",
+          "instance_id": "fan_main",
+          "role": "display",
+          "local_frame": 80,
+          "state": "gear_2_40pct",
+          "note": "OLED updates +2 frames (33.3 ms) after bottom-out, matching 35 ms firmware debounce."
+        },
+        {
+          "event_id": "rotor_accel_g2",
+          "instance_id": "fan_main",
+          "role": "rotor",
+          "local_frame": 80,
+          "target_rad_per_sec": 34.0,
+          "ramp_frames": 22,
+          "note": "Illustrative acceleration from 12 -> 34 rad/s producing visible Cycles 180-deg shutter blur."
+        }
+      ],
+      "ui_bindings": [
+        { "instance_id": "fan_main", "ui_source_id": "oled_firmware" }
+      ]
+    },
+    {
+      "id": "dual_studio",
+      "kind": "dual_device_studio",
+      "description": "2.00s 1080p60 dual-device studio orbit with real fan and companion smartphone sharing one floor, lighting rig, contact shadows, occlusion, and mutual reflections.",
+      "duration_frames": 120,
+      "motion_pad_before": 3,
+      "motion_pad_after": 3,
+      "samples": 72,
+      "shutter_angle_deg": 180,
+      "instances": [
+        { "instance_id": "fan_main", "product_id": "snowtuft_fan", "location_m": [0.056, 0.022, 0.0], "rotation_deg": [0.0, 0.0, -18.0] },
+        { "instance_id": "phone_companion", "product_id": "companion_phone", "location_m": [-0.118, -0.056, 0.0], "rotation_deg": [0.0, 0.0, 24.0] }
+      ],
+      "camera": {
+        "lens_mm": 50.0,
+        "sensor_width_mm": 36.0,
+        "fstop": 5.6,
+        "start_location": [-0.112, -0.525, 0.146],
+        "mid_location": [-0.035, -0.518, 0.142],
+        "end_location": [0.042, -0.508, 0.138],
+        "start_target": [-0.014, -0.008, 0.072],
+        "mid_target": [-0.010, -0.006, 0.072],
+        "end_target": [-0.006, -0.004, 0.072]
+      },
+      "studio": {
+        "exposure": -0.75,
+        "floor_color": [0.015, 0.017, 0.022],
+        "floor_roughness": 0.38,
+        "key_light": {
+          "location": [-0.36, -0.20, 0.54],
+          "target": [0.01, 0.00, 0.08],
+          "size_x": 0.52,
+          "size_y": 0.30,
+          "watts": 4.8,
+          "color": [1.0, 0.97, 0.94],
+          "spread_deg": 100.0
+        },
+        "rim_light": {
+          "location": [0.38, 0.28, 0.30],
+          "target": [0.01, 0.00, 0.09],
+          "size_x": 0.14,
+          "size_y": 0.52,
+          "watts": 5.2,
+          "color": [0.82, 0.90, 1.0],
+          "spread_deg": 75.0
+        },
+        "fill_light": {
+          "location": [-0.18, -0.54, 0.14],
+          "target": [0.02, -0.02, 0.07],
+          "size_x": 0.42,
+          "size_y": 0.16,
+          "watts": 1.35,
+          "color": [0.88, 0.93, 1.0],
+          "spread_deg": 125.0
+        },
+        "sweep_light": {
+          "start_location": [-0.26, 0.22, 0.34],
+          "end_location": [0.28, 0.20, 0.32],
+          "start_target": [-0.06, -0.02, 0.09],
+          "end_target": [0.10, 0.01, 0.09],
+          "target": [0.02, 0.00, 0.09],
+          "size_x": 0.024,
+          "size_y": 0.44,
+          "watts": 6.5,
+          "color": [1.0, 0.985, 0.96],
+          "spread_deg": 38.0,
+          "phase_shift": 0.0
+        }
+      },
+      "events": [
+        {
+          "event_id": "dual_rotor_run",
+          "instance_id": "fan_main",
+          "role": "rotor",
+          "local_frame": 0,
+          "target_rad_per_sec": 28.0,
+          "ramp_frames": 1,
+          "note": "Steady illustrative 40% PWM spin in dual-device studio."
+        }
+      ],
+      "ui_bindings": [
+        { "instance_id": "fan_main", "ui_source_id": "oled_firmware" },
+        { "instance_id": "phone_companion", "ui_source_id": "phone_web_panel" }
+      ]
+    }
+  ]
+}

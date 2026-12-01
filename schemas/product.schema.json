@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "apple-product-film v3.0 Product Binding Schema",
+  "type": "object",
+  "required": ["schema_version", "product_id", "display_name", "asset_kind", "model_path", "units_to_meters", "roles", "materials"],
+  "properties": {
+    "schema_version": { "const": "3.0" },
+    "product_id": { "type": "string", "minLength": 1 },
+    "display_name": { "type": "string", "minLength": 1 },
+    "asset_kind": { "enum": ["real_product", "demo_asset"] },
+    "model_path": { "type": "string" },
+    "units_to_meters": { "type": "number", "exclusiveMinimum": 0 },
+    "ground_z_offset_m": { "type": "number" },
+    "real_response_delay_frames": {
+      "type": "object",
+      "properties": {
+        "oled_after_button_bottom": { "type": "integer", "minimum": 0 },
+        "web_poll_interval_frames": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": { "type": ["string", "null"] }
+    },
+    "kinematics": {
+      "type": "object",
+      "properties": {
+        "button_axis_local": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "button_travel_m": { "type": "number" },
+        "rotor_pivot_m": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "rotor_axis_local": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "rotor_rpm_note": { "type": "string" }
+      }
+    },
+    "display_spec": {
+      "type": ["object", "null"],
+      "properties": {
+        "bounds_m": {
+          "type": "object",
+          "required": ["x_min", "x_max", "y_min", "y_max", "z_surface"],
+          "properties": {
+            "x_min": { "type": "number" },
+            "x_max": { "type": "number" },
+            "y_min": { "type": "number" },
+            "y_max": { "type": "number" },
+            "z_surface": { "type": "number" }
+          }
+        },
+        "emission_strength": { "type": "number", "minimum": 0 },
+        "cover_glass": {
+          "type": "object",
+          "required": ["thickness_m", "ior", "coat_weight"],
+          "properties": {
+            "thickness_m": { "type": "number", "exclusiveMinimum": 0 },
+            "ior": { "type": "number", "minimum": 1.0 },
+            "coat_weight": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+            "coat_roughness": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+            "transmission_weight": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+            "roughness": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+          }
+        }
+      }
+    },
+    "materials": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["material_class", "base_color", "metallic", "roughness"],
+        "properties": {
+          "material_class": { "enum": ["plastic_pla", "plastic_molded", "metal_bare", "glass", "display", "rubber"] },
+          "base_color": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+          "metallic": { "type": "number", "minimum": 0, "maximum": 1 },
+          "roughness": { "type": "number", "minimum": 0, "maximum": 1 },
+          "coat_weight": { "type": "number", "minimum": 0, "maximum": 1 },
+          "coat_roughness": { "type": "number", "minimum": 0, "maximum": 1 },
+          "grain_scale": { "type": "number", "minimum": 0 },
+          "grain_strength": { "type": "number", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

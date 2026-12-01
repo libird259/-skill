@@ -1,0 +1,120 @@
+{
+  "schema_version": "3.0",
+  "product_id": "snowtuft_fan",
+  "display_name": "Snowtuft Desktop Smart Fan (Real Hardware GLB)",
+  "asset_kind": "real_asset",
+  "model_path": "assets/snowtuft_fan_real.glb",
+  "units_to_meters": 0.1,
+  "ground_z_offset_m": 0.07904,
+  "dimensions_m": [0.210, 0.150, 0.15808],
+  "roles": {
+    "body": "ObsidianViolet",
+    "lid": "PearlSakura",
+    "mount": "LavenderMount",
+    "motor": "BrushedSteel",
+    "rotor": "SapphireBlade",
+    "display": "GlowingOLED",
+    "button": "SakuraButton"
+  },
+  "materials": {
+    "ObsidianViolet": {
+      "material_class": "plastic_pla",
+      "base_color": [0.045, 0.042, 0.058],
+      "metallic": 0.0,
+      "roughness": 0.42,
+      "specular_ior_level": 0.50,
+      "coat_weight": 0.10,
+      "coat_roughness": 0.24,
+      "grain_scale": 1600.0,
+      "grain_strength": 0.028,
+      "note": "Real 3D-printed dark obsidian-violet matte PLA enclosure (strictly plastic, zero fake metal)."
+    },
+    "PearlSakura": {
+      "material_class": "plastic_pla",
+      "base_color": [0.58, 0.56, 0.60],
+      "metallic": 0.0,
+      "roughness": 0.26,
+      "specular_ior_level": 0.58,
+      "coat_weight": 0.32,
+      "coat_roughness": 0.09,
+      "grain_scale": 1800.0,
+      "grain_strength": 0.016,
+      "note": "Real satin pearl-sakura PLA top lid (physically accurate albedo prevents clipping under AgX and reveals clean chamfer highlight sweeps)."
+    },
+    "LavenderMount": {
+      "material_class": "plastic_pla",
+      "base_color": [0.56, 0.54, 0.63],
+      "metallic": 0.0,
+      "roughness": 0.36,
+      "specular_ior_level": 0.50,
+      "coat_weight": 0.10,
+      "coat_roughness": 0.24,
+      "grain_scale": 1600.0,
+      "grain_strength": 0.022
+    },
+    "BrushedSteel": {
+      "material_class": "metal_bare",
+      "base_color": [0.76, 0.78, 0.81],
+      "metallic": 0.96,
+      "roughness": 0.24,
+      "specular_ior_level": 0.55,
+      "coat_weight": 0.0,
+      "note": "Real bare steel hollow-cup 716 motor barrel."
+    },
+    "SapphireBlade": {
+      "material_class": "plastic_abs",
+      "base_color": [0.22, 0.56, 0.86],
+      "metallic": 0.0,
+      "roughness": 0.26,
+      "specular_ior_level": 0.56,
+      "coat_weight": 0.18,
+      "coat_roughness": 0.16,
+      "grain_scale": 2000.0,
+      "grain_strength": 0.012,
+      "note": "Molded sapphire-blue ABS 3-blade rotor."
+    },
+    "SakuraButton": {
+      "material_class": "plastic_abs",
+      "base_color": [0.84, 0.44, 0.58],
+      "metallic": 0.0,
+      "roughness": 0.26,
+      "specular_ior_level": 0.58,
+      "coat_weight": 0.22,
+      "coat_roughness": 0.14,
+      "grain_scale": 2200.0,
+      "grain_strength": 0.014,
+      "note": "Tactile sakura-pink ABS keycap (+1.6 mm proud of lid, -1.2 mm travel)."
+    }
+  },
+  "internal_light_trap_m": {
+    "center": [0.0, 0.0, 0.052],
+    "dimensions": [0.194, 0.134, 0.092]
+  },
+  "kinematics": {
+    "button_travel_axis": [0.0, 0.0, -1.0],
+    "button_travel_m": 0.0012,
+    "rotor_pivot_m": [0.0150, 0.005986, 0.14283],
+    "rotor_axis_local": [0.0, -0.965926, 0.258819],
+    "rotor_base_rad_per_sec": 12.0,
+    "rotor_speed_note": "Illustrative angular velocity (12 -> 34 rad/s) tuned for legible blade rotation and true Cycles 180-deg shutter motion blur at 60 fps."
+  },
+  "display_spec": {
+    "emission_strength": 11.0,
+    "bounds_m": {
+      "orientation": "top_z",
+      "x_min": 0.0356,
+      "x_max": 0.0604,
+      "y_min": -0.0359,
+      "y_max": -0.0225,
+      "z_surface": 0.11062
+    },
+    "cover_glass": {
+      "thickness_m": 0.00052,
+      "ior": 1.5,
+      "coat_weight": 1.0,
+      "coat_roughness": 0.010,
+      "roughness": 0.008,
+      "transmission_weight": 0.98
+    }
+  }
+}
