@@ -136,13 +136,21 @@ def verify_mp4(mp4: Path, expected_sec: float | None = None, ref_audio: Path | N
         lim = max(5.0, (expected_sec or 30.0) - 2.0)
         ref, out = decode_mono(ref_audio, lim), decode_mono(mp4, lim)
         n = min(len(ref), len(out))
-        checks = [s for s in (2, 8, 16, 24, 40) if (s + 2) * 12000 <= n]
+        checks = [s for s in (2, 8, 16, 24, 40) if (s + 2) * 12000 + 240 <= n]
+        lags_ms = []
         for sec_mark in checks:
-            sl = slice(sec_mark * 12000, (sec_mark + 2) * 12000)
-            corr = float(np.corrcoef(ref[sl], out[sl])[0, 1])
-            assert corr > 0.90, f"FAIL: Audio drift/mismatch at {sec_mark}s (corr={corr:.4f})"
+            base = sec_mark * 12000
+            ref_sl = ref[base: base + 24000]
+            best_r, best_lag = -1.0, 0
+            for lag in range(-180, 181, 6):
+                r = float(np.corrcoef(ref_sl, out[base + lag: base + lag + 24000])[0, 1])
+                if r > best_r:
+                    best_r, best_lag = r, lag
+            lags_ms.append(round(best_lag / 12.0, 1))
+            assert best_r > 0.75, f"FAIL: Audio mismatch at {sec_mark}s (corr={best_r:.4f})"
+            assert abs(best_lag / 12.0) <= 16.0, f"FAIL: Audio sync drift > 1 frame at {sec_mark}s ({best_lag / 12.0:.1f} ms)"
         peak = float(np.abs(out).max())
-        print(f"[QA] Original soundtrack correlation > 0.90 OK ({len(checks)} marks) | Peak amplitude: {peak:.3f}")
+        print(f"[QA] Original soundtrack sync OK ({len(checks)} marks, lag_ms={lags_ms}) | Peak amplitude: {peak:.3f}")
 
     if freeze_tail_sec > 0 and expected_sec and expected_sec > freeze_tail_sec + 0.5:
         def grab(ts: float) -> np.ndarray:

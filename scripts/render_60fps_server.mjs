@@ -194,7 +194,7 @@ server.listen(0, '127.0.0.1', () => {
   const url = `http://127.0.0.1:${server.address().port}/?mode=${mode}${mode === 'plate' ? '&plate=1' : ''}`;
   browser = spawn(findChrome(), [
     '--headless=new', '--use-gl=angle', '--use-angle=d3d11', '--enable-webgl',
-    '--ignore-gpu-blocklist', '--disable-background-timer-throttling',
+    '--ignore-gpu-blocklist', '--no-sandbox', '--disable-dev-shm-usage', '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding', `--user-data-dir=${profile}`, url,
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
   browser.on('exit', (code) => {
