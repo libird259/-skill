@@ -51,6 +51,7 @@ Apply these rules to **every** hardware product (do **not** copy product-specifi
    - Data-driven Bento cards must read real values from `product_specs.json`, use discrete masked slot rolls (never showing fake intermediate integers between real discrete modes), and pass a **390–480px mobile-width legibility check**.
 5. **Narrative Continuity & Audio Discipline**:
    - Separate conflicting hardware states (e.g., different starting gear levels) with an overview/spec card so viewers always understand cause and feedback.
+   - 规格页若承接上一镜的操作，优先用观众刚看到的数值建立衔接。
    - Anchor every hero Foley sound by `(clip_id, source_local_frame)` so edits automatically remap sample offsets (`sample = edit_frame * 800`).
    - Duck BGM slightly *before* hero tactile transients and recover smoothly; differentiate physical switch clicks from capacitive glass touches by timbre.
    - Deliver **Full Mix MP4**, **Foley-only MP4** (bit-identical video via `-c:v copy`), and **3 zero-aligned 48 kHz WAV stems** (`stem_bgm.wav`, `stem_foley.wav`, `master_mix.wav`).

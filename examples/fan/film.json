@@ -271,7 +271,7 @@
     {
       "id": "bento_gears",
       "kind": "standalone_bento",
-      "description": "Data-driven 3-gear PWM Bento motion card driven directly by product_specs.json (15% / 40% / 80% PWM duty cycle), with tabular numerals, staggered cards, single border light sweep, and true duty-cycle SVG pulse waveform.",
+      "description": "Data-driven 3-gear PWM Bento motion card driven directly by product_specs.json (15% / 40% / 80% PWM duty cycle), entering seamlessly from Act 1 Gear 2 (40%) with all 3 gear values always clearly visible, rolling 40% -> 80% at src f96..f116, and triggering a single border light sweep at src f134..f194.",
       "html_path": "overlays/bento_gears.html",
       "duration_frames": 210,
       "background_color": "#07090E"
@@ -279,7 +279,7 @@
   ],
   "edit": {
     "master_id": "snowtuft_film",
-    "description": "8.00s (480f @ 60fps) Module 3 narrative assembly: Action 1 (physical sakura keycap press 15%->40%) -> 3-gear PWM Bento overview (15%/40%/80%, native 1:1 speed, separating the two hardware demos) -> Action 2 (remote phone tap 15%->80% with behind-subject headline and Cycles blade surge).",
+    "description": "8.00s (480f @ 60fps) Module 3 narrative assembly: Action 1 (physical sakura keycap press 15%->40%) -> 3-gear PWM Bento overview entering seamlessly from Gear 2 (40%) with all 3 gears (15%/40%/80%) always visible and rolling 40%->80% (native 1:1 speed) -> Action 2 (remote phone tap 15%->80% with behind-subject headline and Cycles blade surge).",
     "clips": [
       {
         "clip_id": "act1_macro_press",
@@ -295,7 +295,7 @@
         "source_id": "bento_gears",
         "src_start_frame": 4,
         "src_end_frame": 202,
-        "note": "198f (3.30s): native 1:1 60fps (no speed-up) 3-gear PWM overview starting cleanly mid-reveal on the 11.917s downbeat (avoiding blank opacity=0 cut frame) and completing the full border sweep through src f200."
+        "note": "198f (3.30s): native 1:1 60fps (no speed-up) 3-gear PWM overview entering directly from Act 1 Gear 2 (40%) with all 3 values (15%/40%/80%) always visible, rolling 40%->80% at src f96..f116 (4.23s..4.57s downbeat) and completing the border sweep at src f134..f194."
       },
       {
         "clip_id": "act3_dual_title",
