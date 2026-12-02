@@ -30,7 +30,7 @@ def ffprobe_streams(ffprobe: str, mp4_path: Path) -> dict:
     cmd = [
         ffprobe, "-v", "error", "-count_frames",
         "-show_entries",
-        "stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,nb_read_frames,pix_fmt,color_space,sample_rate,channels,duration:format=duration,size",
+        "stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,nb_read_frames,pix_fmt,color_space,color_primaries,color_transfer,color_range,sample_rate,channels,duration:format=duration,size",
         "-of", "json", str(mp4_path),
     ]
     data = json.loads(subprocess.check_output(cmd, text=True, encoding="utf-8"))
@@ -46,9 +46,13 @@ def ffprobe_streams(ffprobe: str, mp4_path: Path) -> dict:
             "width": int(v.get("width", 0)),
             "height": int(v.get("height", 0)),
             "r_frame_rate": v.get("r_frame_rate"),
+            "avg_frame_rate": v.get("avg_frame_rate"),
             "nb_read_frames": int(v.get("nb_read_frames", 0)),
             "pix_fmt": v.get("pix_fmt"),
             "color_space": v.get("color_space"),
+            "color_primaries": v.get("color_primaries"),
+            "color_transfer": v.get("color_transfer"),
+            "color_range": v.get("color_range"),
             "duration_sec": round(float(v.get("duration", 0.0)), 4),
         },
         "audio": {
@@ -121,6 +125,7 @@ def video_clips_cache_key(plan: dict) -> str:
         "clips": ed["clips"],
         "fps": int(plan["fps"]),
         "resolution": plan["resolution"],
+        "color_chain": "rgb_to_bt709_tv_vui4_v2",
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
@@ -226,7 +231,12 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
 
         concat_labels.append(f"[{out_lbl}]")
 
-    fc = ";".join(filter_parts) + f";{''.join(concat_labels)}concat=n={len(concat_labels)}:v=1:a=0,format=yuv420p[vout]"
+    fc = (
+        ";".join(filter_parts)
+        + f";{''.join(concat_labels)}concat=n={len(concat_labels)}:v=1:a=0,"
+        + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+        + "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]"
+    )
 
     tmp_vid = vid_only.with_suffix(".tmp.mp4")
 
@@ -234,9 +244,11 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
         "-filter_complex", fc,
         "-map", "[vout]",
         "-r", str(fps),
-        "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-profile:v", "high",
+        "-c:v", "libx264",
+        "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv",
+        "-preset", "slow", "-crf", "16", "-profile:v", "high", "-level:v", "4.2",
         "-pix_fmt", "yuv420p",
-        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
         "-movflags", "+faststart",
         str(tmp_vid),
     ])
@@ -372,11 +384,17 @@ def verify_assembled_edit(plan: dict, out_dir: Path, master_mp4: Path, foley_mp4
                 master_probe["video"]["nb_read_frames"] == expected_frames
                 and master_probe["video"]["r_frame_rate"] == f"{fps}/1"
                 and master_probe["video"]["color_space"] == "bt709"
+                and master_probe["video"]["color_primaries"] == "bt709"
+                and master_probe["video"]["color_transfer"] == "bt709"
+                and master_probe["video"]["color_range"] == "tv"
             ),
             "foley_video_exact_480f_60fps_bt709": (
                 foley_probe["video"]["nb_read_frames"] == expected_frames
                 and foley_probe["video"]["r_frame_rate"] == f"{fps}/1"
                 and foley_probe["video"]["color_space"] == "bt709"
+                and foley_probe["video"]["color_primaries"] == "bt709"
+                and foley_probe["video"]["color_transfer"] == "bt709"
+                and foley_probe["video"]["color_range"] == "tv"
             ),
             "all_wav_stems_exact_zero_aligned_length": all(v["matches_timeline"] for v in stem_checks.values()),
             "keycap_bottom_out_within_half_frame": abs(keycap_check["onset_delta_ms"]) <= 8.5,

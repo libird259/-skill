@@ -129,13 +129,21 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path) -> dict:
     master_v2 = build_dir / "mp4" / "snowtuft_film_master.mp4"
     foley_v2 = build_dir / "mp4" / "snowtuft_film_foley_only.mp4"
 
-    # Use archived v1 if present, else synthesize identical v1 noisy tail standalone (works on clean worktree builds!)
+    # Always mux v1 noisy audio onto the current fixed BT.709 master video (-c:v copy) so Case 2 & 9 isolate ONLY tail audio!
     v1_ab_dir = build_dir / "m3_tail_fix_ab"
-    if (v1_ab_dir / "snowtuft_film_master_v1_before.mp4").exists() and (v1_ab_dir / "stem_foley_v1_before.wav").exists():
-        master_v1 = v1_ab_dir / "snowtuft_film_master_v1_before.mp4"
-        foley_v1 = v1_ab_dir / "snowtuft_film_foley_only_v1_before.mp4"
+    if (v1_ab_dir / "stem_foley_v1_before.wav").exists() and (v1_ab_dir / "master_mix_v1_before.wav").exists():
         stem_foley_v1 = v1_ab_dir / "stem_foley_v1_before.wav"
         master_wav_v1 = v1_ab_dir / "master_mix_v1_before.wav"
+        synth_dir = suite_dir / "remux_v1_noisy_tail"
+        synth_dir.mkdir(parents=True, exist_ok=True)
+        master_v1 = synth_dir / "master_noisy_tail_bt709.mp4"
+        foley_v1 = synth_dir / "foley_noisy_tail_bt709.mp4"
+        for wav_p, out_p in [(master_wav_v1, master_v1), (stem_foley_v1, foley_v1)]:
+            subprocess.run([
+                ffmpeg, "-y", "-v", "error", "-i", str(master_v2), "-i", str(wav_p),
+                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-t", "8.0", "-movflags", "+faststart", str(out_p),
+            ], check=True)
     else:
         master_v1, foley_v1, stem_foley_v1, master_wav_v1 = _synthesize_noisy_tail_pair(
             ffmpeg, build_dir, suite_dir / "synth_v1_noisy_tail"
@@ -278,9 +286,10 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path) -> dict:
     bad_flash_mp4 = suite_dir / "bad_tail_flash_frame.mp4"
     subprocess.run([
         ffmpeg, "-y", "-v", "error", "-i", str(master_v2),
-        "-vf", "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='eq(n,478)'",
-        "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-vf", "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='eq(n,478)',scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        "-c:v", "libx264", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv",
+        "-crf", "18", "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
         "-c:a", "copy", "-movflags", "+faststart", str(bad_flash_mp4),
     ], check=True)
     r_flash = qa_mod.run_qa(
@@ -383,10 +392,106 @@ def run_suite(build_dir: Path, project_path: Path, suite_dir: Path) -> dict:
         "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_so["gates"] if g["status"] != "PASS"],
     }
 
+    # 10. Regression: Missing color_primaries / color_transfer (exact defect found by external audit!) -> MUST FAIL
+    bad_color_mp4 = suite_dir / "bad_missing_primaries_trc.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-v", "error", "-i", str(master_v2),
+        "-vf", "setparams=color_primaries=unknown:color_trc=unknown:colorspace=bt709:range=limited",
+        "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_range", "tv",
+        "-c:a", "copy", "-movflags", "+faststart", str(bad_color_mp4),
+    ], check=True)
+    r_col = qa_mod.run_qa(
+        out_dir=build_dir, project_path=project_path,
+        master_mp4_override=bad_color_mp4, report_dir=reports_dir,
+        case_label="10_bad_missing_primaries_trc", save_locating_frames=True,
+    )
+    col_gate = next(g for g in r_col["gates"] if g["gate_id"] == "video_container_cfr_bt709")
+    results["10_bad_missing_primaries_trc"] = {
+        "expected": "FAIL",
+        "actual": r_col["overall_status"],
+        "banner": r_col["banner"],
+        "matched": (
+            r_col["overall_status"] == "FAIL"
+            and col_gate["status"] == "FAIL"
+            and "color_primaries" in col_gate["summary"]
+            and "color_transfer" in col_gate["summary"]
+        ),
+        "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_col["gates"] if g["status"] != "PASS"],
+        "summary": col_gate["summary"],
+        "evidence_frame": next((g["evidence"]["clips"][0]["locating_png"] for g in r_col["gates"] if g["gate_id"] == "shot_duration_distribution"), None),
+    }
+
+    # 11. Regression: Climax Sustained Stagnation (2.0s frozen plateau at 5.5-7.5s) -> MUST REVIEW rhythm_stagnation_check
+    bad_stag_mp4 = suite_dir / "bad_climax_stagnation.mp4"
+    # Clone frame 329 for 120 frames (2.00s frozen plateau across 5.50s..7.50s) inside exact 480-frame 60fps BT.709 clip
+    subprocess.run([
+        ffmpeg, "-y", "-v", "error", "-i", str(master_v2),
+        "-filter_complex",
+        "[0:v]trim=start_frame=0:end_frame=330,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=120[v0];"
+        "[0:v]trim=start_frame=450:end_frame=480,setpts=PTS-STARTPTS[v1];"
+        "[v0][v1]concat=n=2:v=1:a=0,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+        "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]",
+        "-map", "[vout]", "-map", "0:a:0", "-r", "60",
+        "-c:v", "libx264", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv",
+        "-crf", "18", "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-c:a", "copy", "-movflags", "+faststart", str(bad_stag_mp4),
+    ], check=True)
+    r_stag = qa_mod.run_qa(
+        out_dir=build_dir, project_path=project_path,
+        master_mp4_override=bad_stag_mp4, report_dir=reports_dir,
+        case_label="11_bad_climax_stagnation", save_locating_frames=True,
+    )
+    stag_gate = next(g for g in r_stag["gates"] if g["gate_id"] == "rhythm_stagnation_check")
+    results["11_bad_climax_stagnation"] = {
+        "expected": "REVIEW",
+        "actual": r_stag["overall_status"],
+        "banner": r_stag["banner"],
+        "matched": (r_stag["overall_status"] == "REVIEW" and stag_gate["status"] == "REVIEW"),
+        "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_stag["gates"] if g["status"] != "PASS"],
+        "summary": stag_gate["summary"],
+        "evidence_frame": stag_gate["evidence"].get("locating_png"),
+    }
+
+    # 12. Regression: Chinese Subtitle Overflow (oversized Chinese text clipping top & right frame boundaries) -> MUST FAIL
+    bad_sub_mp4 = suite_dir / "bad_chinese_subtitle_overflow.mp4"
+    vf_overflow = (
+        "drawtext=fontfile='C\\:/Windows/Fonts/msyhbd.ttc':"
+        "text='超长失控中文主标题越界溢出顶端与右边缘测试':"
+        "x=420:y=-18:fontsize=118:fontcolor=white:enable='between(n,360,479)',"
+        "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+        "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+    )
+    subprocess.run([
+        ffmpeg, "-y", "-v", "error", "-i", str(master_v2),
+        "-vf", vf_overflow,
+        "-c:v", "libx264", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv",
+        "-crf", "18", "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-c:a", "copy", "-movflags", "+faststart", str(bad_sub_mp4),
+    ], check=True)
+    r_sub = qa_mod.run_qa(
+        out_dir=build_dir, project_path=project_path,
+        master_mp4_override=bad_sub_mp4, report_dir=reports_dir,
+        case_label="12_bad_chinese_subtitle_overflow", save_locating_frames=True,
+    )
+    sub_gate = next(g for g in r_sub["gates"] if g["gate_id"] == "chinese_typography_legibility")
+    results["12_bad_chinese_subtitle_overflow"] = {
+        "expected": "FAIL",
+        "actual": r_sub["overall_status"],
+        "banner": r_sub["banner"],
+        "matched": (r_sub["overall_status"] == "FAIL" and sub_gate["status"] == "FAIL"),
+        "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r_sub["gates"] if g["status"] != "PASS"],
+        "summary": sub_gate["summary"],
+        "evidence_frame": sub_gate["evidence"]["overlays"][-1].get("locating_png"),
+        "evidence_strip_390px": sub_gate["evidence"].get("phone_390px_strip_png"),
+    }
+
     all_ok = all(v["matched"] for v in results.values())
     summary = {"all_cases_matched_expected": all_ok, "cases": results}
     (suite_dir / "qa_suite_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
-    print("\n=== 9-CASE SELF-CONTAINED QA SUITE SUMMARY ===")
+    print("\n=== 12-CASE SELF-CONTAINED QA SUITE SUMMARY ===")
     for k, v in results.items():
         print(f"  {'OK  ' if v['matched'] else 'FAIL'} | {k:34s} | expected={v['expected']:6s} actual={v['actual']:6s} | non_pass={v['non_pass_gates']}")
     print("ALL_CASES_MATCHED:", all_ok)

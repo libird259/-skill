@@ -70,7 +70,7 @@ This document freezes the engineering contract shared across **Modules ①–④
 | Gate ID | Required | Pass Criterion | Failure / Review Condition |
 | --- | --- | --- | --- |
 | `required_evidence_completeness` | Yes | All 8 core artifacts exist | `MISSING_EVIDENCE` → overall `FAIL` (never `ALL GATES PASSED`) |
-| `video_container_cfr_bt709` | Yes | `moov < mdat`, exact `60/1` CFR, exact frame count, `h264/yuv420p/bt709`, `-xerror` rc=0 | `FAIL` citing exact mismatch |
+| `video_container_cfr_bt709` | Yes | `moov < mdat`, exact `60/1` CFR, exact frame count, `h264/yuv420p`, **all 4 color tags (`color_primaries=bt709`, `color_transfer=bt709`, `color_space=bt709`, `color_range=tv`)** on BOTH Full Mix & Foley-only MP4s, `-xerror` rc=0 | `FAIL` if any single color tag is missing/wrong |
 | `audio_stream_loudness_and_duration` | Yes | `aac/48000/2ch`, `\|Δdur\| <= 0.03s`, 3 exact WAV stems, `-24..-9 LUFS`, `<= -1.0 dBTP` | `FAIL` citing stream/stem/peak violation |
 | `bgm_track_identity_and_alignment` | Yes | `master↔stem_bgm r >= 0.72`, `\|lag\| <= 16.7ms`, `stem↔src r >= 0.85` | `FAIL` citing wrong track or offset slip |
 | `key_foley_anchor_presence_and_sync` | Yes | Hero cues present (`peak >= -14 dBFS`) and aligned (`\|onset_delta\| <= 8.5 ms`) in `foley_only.mp4` | `FAIL` citing cue ID, edit frame & timestamp |

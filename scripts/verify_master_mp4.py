@@ -307,8 +307,9 @@ def run_qa(
             {"checked_count": len(req_files)},
         )
 
-    # Gate 2: Video container (+faststart), CFR frame rate, frame count, BT.709, -xerror decode
+    # Gate 2: Video container (+faststart), CFR frame rate, frame count, strict 4-tag BT.709, -xerror decode
     master_probe = None
+    foley_probe = None
     if not master_mp4.exists():
         add_gate("video_container_cfr_bt709", "MISSING_EVIDENCE", "master_mp4 missing", {"path": str(master_mp4)})
     else:
@@ -317,7 +318,7 @@ def run_qa(
         fs_ok, atoms = check_faststart(master_mp4)
         dec = subprocess.run([ffmpeg, "-v", "error", "-xerror", "-i", str(master_mp4), "-f", "null", "-"], capture_output=True, text=True)
         v = probe["video"]
-        avg_out = subprocess.check_output(
+        avg_out = v.get("avg_frame_rate") or subprocess.check_output(
             [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "default=nw=1:nk=1", str(master_mp4)],
             text=True,
         ).strip()
@@ -330,18 +331,49 @@ def run_qa(
             errs.append(f"frame rate r={v['r_frame_rate']} avg={avg_out} != {fps}/1 CFR")
         if v["nb_read_frames"] != exp_frames:
             errs.append(f"frame count {v['nb_read_frames']} != expected {exp_frames}")
-        if v["codec"] != "h264" or v["pix_fmt"] != "yuv420p" or v["color_space"] != "bt709":
-            errs.append(f"codec/color {v['codec']}/{v['pix_fmt']}/{v['color_space']} != h264/yuv420p/bt709")
+        if v["codec"] != "h264" or v["pix_fmt"] != "yuv420p":
+            errs.append(f"codec/pix_fmt {v['codec']}/{v['pix_fmt']} != h264/yuv420p")
+        for tag_key, exp_val in (
+            ("color_primaries", "bt709"),
+            ("color_transfer", "bt709"),
+            ("color_space", "bt709"),
+            ("color_range", "tv"),
+        ):
+            if v.get(tag_key) != exp_val:
+                errs.append(f"master {tag_key}={v.get(tag_key)!r} != {exp_val!r}")
         if dec.returncode != 0:
             errs.append(f"ffmpeg -xerror decode failed: {dec.stderr.strip()[:200]}")
+
+        # Also strictly verify Foley-only MP4 video tags & faststart when present
+        foley_fs_ok = None
+        if foley_mp4.exists():
+            foley_probe = edit_mod.ffprobe_streams(ffprobe, foley_mp4)
+            fv = foley_probe["video"]
+            foley_fs_ok, _ = check_faststart(foley_mp4)
+            if not foley_fs_ok:
+                errs.append("foley_only_mp4 moov not before mdat")
+            if fv["nb_read_frames"] != exp_frames or fv["r_frame_rate"] != f"{fps}/1":
+                errs.append(f"foley_only_mp4 frames/fps {fv['nb_read_frames']}@{fv['r_frame_rate']} != {exp_frames}@{fps}/1")
+            for tag_key, exp_val in (
+                ("color_primaries", "bt709"),
+                ("color_transfer", "bt709"),
+                ("color_space", "bt709"),
+                ("color_range", "tv"),
+            ):
+                if fv.get(tag_key) != exp_val:
+                    errs.append(f"foley_only {tag_key}={fv.get(tag_key)!r} != {exp_val!r}")
 
         add_gate(
             "video_container_cfr_bt709",
             "PASS" if not errs else "FAIL",
-            "Video container, 60/1 CFR, BT.709, and strict decode OK." if not errs else "; ".join(errs),
+            "Video container, 60/1 CFR, strict 4-tag BT.709 (primaries/transfer/space/tv), and -xerror decode OK." if not errs else "; ".join(errs),
             {
+                "master_sha256": sha256_file(master_mp4),
+                "foley_only_sha256": sha256_file(foley_mp4) if foley_mp4.exists() else None,
                 "faststart": fs_ok,
+                "foley_only_faststart": foley_fs_ok,
                 "video": v,
+                "foley_only_video": foley_probe["video"] if foley_probe else None,
                 "avg_frame_rate": avg_out,
                 "expected_fps": f"{fps}/1",
                 "expected_frames": exp_frames,
@@ -791,7 +823,7 @@ def run_qa(
         frame=[c["locating_frame"] for c in clip_stats],
     )
 
-    # Gate 11: Rhythm Stagnation Check (节奏停滞)
+    # Gate 11: Rhythm Stagnation Check (节奏停滞 — 1.5s sliding-window mean MAD, immune to H.264 IDR keyframe refresh!)
     if not master_mp4.exists():
         add_gate("rhythm_stagnation_check", "MISSING_EVIDENCE", "master_mp4 missing", {})
     else:
@@ -801,40 +833,36 @@ def run_qa(
         ])
         arr15 = np.frombuffer(raw15, dtype=np.uint8).reshape(-1, 180, 320, 3).astype(np.float32)
         mads15 = [float(np.abs(arr15[i] - arr15[i - 1]).mean()) for i in range(1, len(arr15))]
-        # Detect longest continuous near-static streak (MAD < 0.08 at 15fps)
-        cur_streak, max_streak, max_streak_start_idx = 0, 0, 0
-        for idx, val in enumerate(mads15):
-            if val < 0.08:
-                cur_streak += 1
-                if cur_streak > max_streak:
-                    max_streak = cur_streak
-                    max_streak_start_idx = idx - cur_streak + 1
-            else:
-                cur_streak = 0
-        max_stag_sec = round(max_streak / 15.0, 3)
-        stag_mid_sec = round((max_streak_start_idx + max_streak / 2.0) / 15.0, 3) if max_streak else round(exp_sec * 0.5, 3)
+        win_len = min(22, len(mads15))  # ~1.47s window @ 15fps
+        win_means = [float(np.mean(mads15[i : i + win_len])) for i in range(max(1, len(mads15) - win_len + 1))]
+        min_idx = int(np.argmin(win_means)) if win_means else 0
+        min_win_mad = round(win_means[min_idx] if win_means else 0.0, 4)
+        stag_t0 = round(min_idx / 15.0, 3)
+        stag_t1 = round((min_idx + win_len) / 15.0, 3)
+        stag_mid_sec = round((stag_t0 + stag_t1) * 0.5, 3)
         stag_ef = min(max(0, n_vid_actual - 1), int(round(stag_mid_sec * fps)))
         stag_png = None
         if save_locating_frames and n_vid_actual >= exp_frames:
             sm = extract_frames_to_dict(ffmpeg, master_mp4, [stag_ef], loc_dir, f"{case_label}_rhythm")
             stag_png = str(sm[stag_ef]) if stag_ef in sm else None
 
-        stag_review = max_stag_sec >= 1.50
+        stag_review = (win_len >= 18 and min_win_mad < 0.18)
         add_gate(
             "rhythm_stagnation_check",
             "REVIEW" if stag_review else "PASS",
-            f"Max static streak {max_stag_sec}s (< 1.50s ceiling; mean 15fps MAD={round(float(np.mean(mads15)) if mads15 else 0.0, 2)})."
+            f"Lowest 1.5s motion window mean MAD={min_win_mad} (>= 0.18 floor; full-film mean={round(float(np.mean(mads15)) if mads15 else 0.0, 2)})."
             if not stag_review
-            else f"Detected {max_stag_sec}s static stagnation window around t={stag_mid_sec}s (edit f{stag_ef}); human pacing review needed.",
+            else f"Detected sustained stagnation plateau ({stag_t0:.2f}-{stag_t1:.2f}s, mean MAD={min_win_mad} < 0.18) at edit f{stag_ef}; human pacing review needed.",
             {
                 "sample_fps": 15,
-                "mean_mad": round(float(np.mean(mads15)) if mads15 else 0.0, 3),
-                "max_static_streak_sec": max_stag_sec,
+                "window_sec": [stag_t0, stag_t1],
+                "min_1.5s_window_mean_mad": min_win_mad,
+                "full_film_mean_mad": round(float(np.mean(mads15)) if mads15 else 0.0, 3),
                 "locating_frame": stag_ef,
                 "locating_time_sec": stag_mid_sec,
                 "locating_png": stag_png,
             },
-            timestamp_sec=stag_mid_sec,
+            timestamp_sec=[stag_t0, stag_t1] if stag_review else stag_mid_sec,
             frame=stag_ef,
         )
 
@@ -898,8 +926,11 @@ def run_qa(
         add_gate("chinese_typography_legibility", "MISSING_EVIDENCE", "No decoded overlay locating frames available for Chinese legibility audit.", {})
     else:
         leg_rows = []
-        leg_issues = []
+        leg_hard_fails = []
+        leg_reviews = []
         strip_imgs = []
+        fail_frames = []
+        fail_times = []
         for cl in text_clips:
             sid = cl["source_id"]
             ov = ov_by_id.get(sid, {})
@@ -917,28 +948,49 @@ def run_qa(
                 "clip_id": cl["clip_id"],
                 "overlay_id": sid,
                 "locating_frame": mf,
+                "locating_time_sec": round(mf / fps, 4),
                 "locating_png": str(loc_files[mf]) if mf in loc_files else None,
                 "chinese_strings": cjk_texts,
                 "telemetry": tel,
             }
             if tel:
                 if tel.get("clears_phone_x684") is False:
-                    leg_issues.append(f"{sid} Chinese headline overlaps companion phone")
+                    leg_hard_fails.append(f"{sid} Chinese headline overlaps companion phone (telemetry)")
                 if tel.get("clears_oled_y370") is False:
-                    leg_issues.append(f"{sid} Chinese headline overlaps OLED readout")
+                    leg_hard_fails.append(f"{sid} Chinese headline overlaps OLED readout (telemetry)")
                 if tel.get("no_top_clip") is False:
-                    leg_issues.append(f"{sid} Chinese headline clips top edge")
+                    leg_hard_fails.append(f"{sid} Chinese headline clips top edge (telemetry)")
                 if tel.get("font_px"):
                     phone_px = round(float(tel["font_px"]) * (390.0 / exp_w), 2)
                     row["phone_390px_font_px"] = phone_px
                     if phone_px < 9.0:
-                        leg_issues.append(f"{sid} headline too small at 390px width ({phone_px}px < 9px)")
+                        leg_reviews.append(f"{sid} headline small at 390px width ({phone_px}px < 9px)")
             if mf in loc_files:
-                strip_imgs.append((f"{sid} (f{mf})", Image.open(loc_files[mf]).convert("RGB")))
+                im_pil = Image.open(loc_files[mf]).convert("RGB")
+                strip_imgs.append((f"{sid} (f{mf})", im_pil))
+                # Direct decoded pixel check: detect bright Chinese glyph pixels (>200 luma) clipping outer 2.5% boundary!
+                arr_ov = np.asarray(im_pil, dtype=np.float32)
+                H_ov, W_ov, _ = arr_ov.shape
+                luma_ov = 0.299 * arr_ov[..., 0] + 0.587 * arr_ov[..., 1] + 0.114 * arr_ov[..., 2]
+                by, bx = int(H_ov * 0.025), int(W_ov * 0.025)
+                edge_bleeds = {
+                    "top_2.5pct": round(float(np.mean(luma_ov[:by, :] > 200.0) * 100.0), 3),
+                    "bottom_2.5pct": round(float(np.mean(luma_ov[H_ov - by :, :] > 200.0) * 100.0), 3),
+                    "left_2.5pct": round(float(np.mean(luma_ov[:, :bx] > 200.0) * 100.0), 3),
+                    "right_2.5pct": round(float(np.mean(luma_ov[:, W_ov - bx :] > 200.0) * 100.0), 3),
+                }
+                row["outer_2.5pct_glyph_bleed_pct"] = edge_bleeds
+                breached = [k for k, val in edge_bleeds.items() if val > 0.30]
+                if breached:
+                    leg_hard_fails.append(
+                        f"{sid} decoded Chinese text/graphic overflows frame edge ({', '.join(f'{k}={edge_bleeds[k]}%' for k in breached)}) at edit f{mf} ({mf/fps:.3f}s)"
+                    )
+                    fail_frames.append(mf)
+                    fail_times.append(round(mf / fps, 4))
             leg_rows.append(row)
 
         strip_path = None
-        if save_locating_frames and strip_imgs:
+        if strip_imgs:
             pw, ph, pad, cap = 390, 219, 14, 30
             st = Image.new("RGB", (pw * len(strip_imgs) + pad * (len(strip_imgs) + 1), ph + cap + pad * 2), (10, 12, 18))
             dr = ImageDraw.Draw(st)
@@ -953,17 +1005,23 @@ def run_qa(
             strip_path = loc_dir / f"{case_label}_chinese_legibility_390px.png"
             st.save(strip_path)
 
+        leg_status = "FAIL" if leg_hard_fails else ("REVIEW" if leg_reviews else "PASS")
+        leg_summary = (
+            "; ".join(leg_hard_fails + leg_reviews)
+            if (leg_hard_fails or leg_reviews)
+            else f"Checked {len(leg_rows)} Chinese overlay clip(s) (telemetry + 2.5% boundary overflow pixel guard + 390px locating strip saved); visual occlusion readability remains human-verified."
+        )
         add_gate(
             "chinese_typography_legibility",
-            "REVIEW" if leg_issues else "PASS",
-            f"Checked {len(leg_rows)} Chinese overlay clip(s) (telemetry + 390px phone-width locating strip saved); visual occlusion readability remains human-verified."
-            if not leg_issues else "; ".join(leg_issues),
+            leg_status,
+            leg_summary,
             {
                 "overlays": leg_rows,
                 "phone_390px_strip_png": str(strip_path) if strip_path else None,
                 "human_review_note": "Inspect the saved 390px phone-width strip to confirm instant 1st-glance Chinese readability and natural occlusion overlap.",
             },
-            frame=[r["locating_frame"] for r in leg_rows],
+            timestamp_sec=fail_times or None,
+            frame=fail_frames or [r["locating_frame"] for r in leg_rows],
         )
 
     return _finalize_report(rep_dir, case_label, tc, gates, plan)
@@ -1024,9 +1082,12 @@ def _finalize_report(rep_dir: Path, case_label: str, tc: dict, gates: list[dict]
         "| --- | --- | --- | --- |",
     ]
     for g in gates:
-        tf = "-"
-        if g["timestamp_sec"] is not None or g["frame"] is not None:
-            tf = f"t={g['timestamp_sec']}s / f={g['frame']}"
+        parts = []
+        if g["timestamp_sec"] is not None:
+            parts.append(f"t={g['timestamp_sec']}s")
+        if g["frame"] is not None:
+            parts.append(f"f={g['frame']}")
+        tf = " / ".join(parts) if parts else "-"
         lines.append(f"| `{g['gate_id']}` | **{g['status']}** | {tf} | {g['summary']} |")
     lines.extend(["", "## Still Requires Human Judgment", ""])
     for item in report["human_judgment_required"]:
