@@ -856,6 +856,7 @@
       const r = document.querySelector(sel).getBoundingClientRect();
       return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
     },
+    getPCM() { return { chL, sr, canvasRect: canvas.getBoundingClientRect(), RULER_H, PAD_X, MAX_VIEW_DUR }; },
     tick() { renderCanvas(); }
   };
 

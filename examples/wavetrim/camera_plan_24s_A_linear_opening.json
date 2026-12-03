@@ -1,0 +1,72 @@
+{
+  "schema_version": "3.1",
+  "plan_id": "wavetrim_24s_A_linear_opening",
+  "description": "Opening A/B Control (0-9s): Identical framing & audio to B, but uses constant linear lateral travel (0-5.20s) and linear-symmetric pullback (5.20-7.70s) to isolate the exact feel of the new speed curves.",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "capture_dpr": 2.0
+  },
+  "motion_blur": {
+    "camera_max_px": 2.0,
+    "camera_speed_deadzone_px_s": 280,
+    "cursor_max_px": 3.0,
+    "cursor_speed_deadzone_px_s": 420,
+    "ui_object_max_px": 2.2,
+    "ui_object_speed_deadzone_px_s": 360,
+    "suppress_on_readable": true
+  },
+  "segments": [
+    {
+      "id": "shot1_linear_macro_silence",
+      "mode": "follow_subject",
+      "motion_hero": "camera_linear_control",
+      "t_start": 0.00,
+      "t_end": 5.20,
+      "path_type": "linear",
+      "speed_profile": "linear",
+      "readable": false,
+      "three_questions": {
+        "start_focus": "Identical dark macro Phrase 1 start framing to B",
+        "motion_reveals": "Constant linear lateral speed across both peaks and silence (control baseline)",
+        "end_focus": "Identical Phrase 2 end framing to B"
+      },
+      "from": { "cx": 365, "cy": 626, "scale": 2.75 },
+      "to":   { "cx": 1465, "cy": 626, "scale": 2.75 }
+    },
+    {
+      "id": "shot2_pullback_linear_control",
+      "mode": "control_to_result",
+      "motion_hero": "camera_linear_control",
+      "t_start": 5.20,
+      "t_end": 7.70,
+      "path_type": "linear",
+      "speed_profile": "smooth",
+      "readable": false,
+      "three_questions": {
+        "start_focus": "Macro Phrase 2 framing",
+        "motion_reveals": "Symmetric smoothstep pullback to full workspace",
+        "end_focus": "Full WaveTrim workspace at 1.00x"
+      },
+      "from": { "cx": 1465, "cy": 626, "scale": 2.75 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    },
+    {
+      "id": "shot2_workspace_landing_hold",
+      "mode": "locked_closeup",
+      "motion_hero": "workspace_context",
+      "t_start": 7.70,
+      "t_end": 9.00,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Full workspace settled at 1.00x",
+        "motion_reveals": "1.30s breathing hold before selection",
+        "end_focus": "Ready for selection"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    }
+  ]
+}

@@ -1,0 +1,187 @@
+{
+  "schema_version": "3.1",
+  "plan_id": "wavetrim_24s_B_fluid_speed",
+  "description": "24.00s full-speed WaveTrim animatic with AE Speed-Graph / Apple Fluid deceleration curves, staggered pan/zoom, full 4.75s Before + full 3.04s After at 0.00 dB, and true real-PCM waveform-to-brand morph.",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "capture_dpr": 2.0
+  },
+  "motion_blur": {
+    "camera_max_px": 2.0,
+    "camera_speed_deadzone_px_s": 280,
+    "cursor_max_px": 3.0,
+    "cursor_speed_deadzone_px_s": 420,
+    "ui_object_max_px": 2.2,
+    "ui_object_speed_deadzone_px_s": 360,
+    "suppress_on_readable": true
+  },
+  "segments": [
+    {
+      "id": "shot1_fluid_macro_silence",
+      "mode": "follow_subject",
+      "motion_hero": "playhead_and_camera",
+      "t_start": 0.00,
+      "t_end": 5.20,
+      "path_type": "linear",
+      "speed_profile": "fluid_drift_chase_brake",
+      "readable": false,
+      "motion_contract": {
+        "follow_target": "Phrase 1 peaks -> 1.70s silence line -> Phrase 2 arrival peak",
+        "why_start_now": "Full raw take begins at 0.25s; gentle drift builds into Phrase 1 chase so silence feels palpably long",
+        "peak_speed_at_sec": 1.35,
+        "settle_before_read_sec": 4.95
+      },
+      "three_questions": {
+        "start_focus": "Giant luminous teal Phrase 1 peaks filling a dark macro frame (zero UI chrome)",
+        "motion_reveals": "Drift -> chase -> early brake into silence lets Phrase 1 exit left and lets Phrase 2 enter naturally from the right edge",
+        "end_focus": "Phrase 2 settles cleanly inside the macro frame as full 4.75s raw audio finishes"
+      },
+      "from": { "cx": 365, "cy": 626, "scale": 2.75 },
+      "to":   { "cx": 1465, "cy": 626, "scale": 2.75 }
+    },
+    {
+      "id": "shot2_pullback_reveal_workspace",
+      "mode": "control_to_result",
+      "motion_hero": "camera",
+      "t_start": 5.20,
+      "t_end": 7.70,
+      "path_type": "arc",
+      "arc_offset": [-22, -18],
+      "speed_profile": "fast_open_long_settle",
+      "zoom_window": [5.20, 7.50],
+      "pan_window": [5.32, 7.70],
+      "readable": false,
+      "motion_contract": {
+        "follow_target": "Distinctive tall Beat-5/Beat-8 right peaks anchored while revealing full WaveTrim workspace",
+        "why_start_now": "Raw playback just finished at 5.00s; viewer has felt the silence and is ready to discover the tool",
+        "peak_speed_at_sec": 5.55,
+        "settle_before_read_sec": 7.70
+      },
+      "three_questions": {
+        "start_focus": "Macro view of Phrase 2 right peaks on dark canvas",
+        "motion_reveals": "Crisp early zoom-out opens the daylight WaveTrim workspace, followed by a long graceful deceleration into 1.00x",
+        "end_focus": "Full desktop workspace settled cleanly with both boundaries of the 1.70s silence visible"
+      },
+      "from": { "cx": 1465, "cy": 626, "scale": 2.75 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    },
+    {
+      "id": "shot2_workspace_landing_hold",
+      "mode": "locked_closeup",
+      "motion_hero": "workspace_context",
+      "t_start": 7.70,
+      "t_end": 10.10,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Full daylight WaveTrim workspace settled at 0 px/s",
+        "motion_reveals": "1.30s breathing hold lets viewer recognize the editor and both pause boundaries BEFORE cursor enters (9.00s) and starts dragging (9.35s)",
+        "end_focus": "Cursor leads selection smoothly rightward across the silent valley"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    },
+    {
+      "id": "shot3_staggered_follow_push",
+      "mode": "push_in_target",
+      "motion_hero": "cursor",
+      "t_start": 10.10,
+      "t_end": 11.45,
+      "path_type": "arc",
+      "arc_offset": [10, -14],
+      "speed_profile": "fast_open_long_settle",
+      "pan_window": [10.10, 11.35],
+      "zoom_window": [10.22, 11.45],
+      "readable": false,
+      "motion_contract": {
+        "follow_target": "Active drag handle reaching 3.25s right pause boundary",
+        "why_start_now": "Cursor already led selection past mid-gap (9.35s->10.10s); camera joins smoothly and settles early",
+        "peak_speed_at_sec": 10.42,
+        "settle_before_read_sec": 11.45
+      },
+      "three_questions": {
+        "start_focus": "Full workspace as amber drag crosses mid-gap",
+        "motion_reveals": "Gentle push-in brings 1.55s anchor, 1.70s amber gap, and 3.25s right first cluster to command the frame",
+        "end_focus": "Camera reaches 0 px/s stillness so viewer reads both boundaries cleanly before delete"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 1045, "cy": 602, "scale": 1.32 }
+    },
+    {
+      "id": "shot4_locked_selection_and_splice",
+      "mode": "locked_closeup",
+      "motion_hero": "ui_object",
+      "t_start": 11.45,
+      "t_end": 15.55,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Rock-steady close-up showing 1.55s anchor, 1.70s amber selection, and highlighted right first cluster",
+        "motion_reveals": "Approved 0.50s solo right-waveform glide & zero-bounce dock onto 1.55s, followed by emerald splice confirmation",
+        "end_focus": "Docked 1.55s splice seam clearly confirmed before full After playback"
+      },
+      "from": { "cx": 1045, "cy": 602, "scale": 1.32 },
+      "to":   { "cx": 1045, "cy": 602, "scale": 1.32 }
+    },
+    {
+      "id": "shot5_reframe_for_full_after_playback",
+      "mode": "control_to_result",
+      "motion_hero": "playhead",
+      "t_start": 15.55,
+      "t_end": 16.20,
+      "path_type": "linear",
+      "speed_profile": "fast_open_long_settle",
+      "readable": false,
+      "motion_contract": {
+        "follow_target": "Playhead rewinding to 0.00s so full 0.00-3.04s tightened phrase fits in one steady frame",
+        "why_start_now": "Splice confirmation settled; reframe slightly left/wider before full After playback starts at 16.25s",
+        "peak_speed_at_sec": 15.72,
+        "settle_before_read_sec": 16.20
+      },
+      "three_questions": {
+        "start_focus": "Splice close-up at 1.55s",
+        "motion_reveals": "Clean shift frames the entire 0.00-3.04s tightened waveform from Beat 1 to Beat 8",
+        "end_focus": "Steady playback frame ready at 0 px/s before Beat 1 sounds at 16.25s"
+      },
+      "from": { "cx": 1045, "cy": 602, "scale": 1.32 },
+      "to":   { "cx": 860, "cy": 602, "scale": 1.12 }
+    },
+    {
+      "id": "shot5_full_after_playback_hold",
+      "mode": "locked_closeup",
+      "motion_hero": "playhead",
+      "t_start": 16.20,
+      "t_end": 20.60,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Full tightened 3.04s waveform steady on screen as Beat 1 begins at 16.25s",
+        "motion_reveals": "Linear playhead sweeps uninterrupted across the 1.55s seam (17.80s) through Beat 8 (19.29s) + acoustic tail hold",
+        "end_focus": "Viewer confirms by ear that the entire sentence now flows smoothly at identical 0.0 dB gain"
+      },
+      "from": { "cx": 860, "cy": 602, "scale": 1.12 },
+      "to":   { "cx": 860, "cy": 602, "scale": 1.12 }
+    },
+    {
+      "id": "shot6_waveform_morph_to_brand",
+      "mode": "locked_closeup",
+      "motion_hero": "waveform_emblem",
+      "t_start": 20.60,
+      "t_end": 24.00,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Real teal PCM cluster straddling the 1.55s emerald splice seam",
+        "motion_reveals": "Same real waveform contour physically condenses along an arc into the WaveTrim brand emblem as workspace recedes",
+        "end_focus": "WaveTrim · 剪掉多余的停顿。 settled with 1.55s clean reading hold"
+      },
+      "from": { "cx": 860, "cy": 602, "scale": 1.12 },
+      "to":   { "cx": 860, "cy": 602, "scale": 1.12 }
+    }
+  ]
+}

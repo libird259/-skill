@@ -75,6 +75,50 @@ export function evalCruiseToSettle(u) {
   return base + (1 - base) * (1 - Math.pow(1 - k, 2.4));
 }
 
+/**
+ * Fluid Drift -> Chase -> Early Brake (AE Speed Graph / WWDC Fluid Interfaces inspired).
+ * Gentle drift launch -> smooth acceleration peaking around u~0.26 -> long graceful deceleration
+ * so approaching content enters the frame naturally instead of being mechanically pinned at constant velocity.
+ */
+export function evalFluidDriftChaseBrake(u) {
+  const x = clamp01(u);
+  // Integrate a smooth non-negative speed profile v(t) analytically via piecewise Hermite / power blend
+  // Anchor checkpoints: u=0->0, u=0.12->0.075, u=0.35->0.44, u=0.68->0.83, u=1.0->1.0 (C1-smooth monotonic)
+  const pts = [
+    { u: 0.00, y: 0.000, m: 0.35 },
+    { u: 0.14, y: 0.105, m: 1.35 },
+    { u: 0.34, y: 0.445, m: 1.85 },
+    { u: 0.62, y: 0.805, m: 0.82 },
+    { u: 0.84, y: 0.948, m: 0.42 },
+    { u: 1.00, y: 1.000, m: 0.06 },
+  ];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    if (x <= b.u || i === pts.length - 2) {
+      const h = Math.max(1e-6, b.u - a.u);
+      const t = clamp01((x - a.u) / h);
+      const t2 = t * t, t3 = t2 * t;
+      const h00 = 2 * t3 - 3 * t2 + 1;
+      const h10 = t3 - 2 * t2 + t;
+      const h01 = -2 * t3 + 3 * t2;
+      const h11 = t3 - t2;
+      return clamp01(h00 * a.y + h10 * h * a.m + h01 * b.y + h11 * h * b.m);
+    }
+  }
+  return 1.0;
+}
+
+/**
+ * Fast-Open, Long-Settle (for pullback workspace reveals):
+ * First ~38% opens the framing crisply; final ~62% decelerates smoothly over a long runway into stillness.
+ */
+export function evalFastOpenLongSettle(u) {
+  const x = clamp01(u);
+  const s = x * x * (3 - 2 * x);
+  const longOut = 1 - Math.pow(1 - x, 3.8);
+  return clamp01(0.18 * s + 0.82 * longOut);
+}
+
 export function evalSpeedCurve(profile, u) {
   const x = clamp01(u);
   switch (profile) {
@@ -83,6 +127,8 @@ export function evalSpeedCurve(profile, u) {
     case 'continuous_through': return x;
     case 'ease_in_to_cruise': return clamp01(evalEaseInToCruise(x));
     case 'cruise_to_settle': return clamp01(evalCruiseToSettle(x));
+    case 'fluid_drift_chase_brake': return evalFluidDriftChaseBrake(x);
+    case 'fast_open_long_settle': return evalFastOpenLongSettle(x);
     case 'precision_dock': return evalPrecisionDock(x);
     case 'smooth': return evalSmooth(x);
     case 'asym_cruise':
@@ -164,9 +210,16 @@ export function evaluateCameraAt(plan, t) {
       if (t < s.t_start) { seg = s; break; }
     }
     const u = clamp01((t - seg.t_start) / Math.max(1e-6, seg.t_end - seg.t_start));
-    const p = seg.mode === 'locked_closeup' || seg.speed_profile === 'hold'
-      ? 0
-      : evalSpeedCurve(seg.speed_profile || 'asym_cruise', u);
+    const isHold = seg.mode === 'locked_closeup' || seg.speed_profile === 'hold';
+    const p = isHold ? 0 : evalSpeedCurve(seg.speed_profile || 'asym_cruise', u);
+
+    // Optional staggered channel timing (`pan_window`, `zoom_window`) so pan and zoom can start/settle independently!
+    const pPan = isHold ? 0 : (seg.pan_window
+      ? evalSpeedCurve(seg.pan_speed_profile || seg.speed_profile || 'asym_cruise', clamp01((t - seg.pan_window[0]) / Math.max(1e-6, seg.pan_window[1] - seg.pan_window[0])))
+      : p);
+    const pZoom = isHold ? 0 : (seg.zoom_window
+      ? evalSpeedCurve(seg.zoom_speed_profile || seg.speed_profile || 'asym_cruise', clamp01((t - seg.zoom_window[0]) / Math.max(1e-6, seg.zoom_window[1] - seg.zoom_window[0])))
+      : p);
 
     const a = seg.from;
     const b = seg.to || seg.from;
@@ -175,12 +228,12 @@ export function evaluateCameraAt(plan, t) {
       // Quadratic Bezier shallow arc through midpoint + perpendicular/explicit arc_offset
       const mx = (a.cx + b.cx) * 0.5 + Number(seg.arc_offset[0] || 0);
       const my = (a.cy + b.cy) * 0.5 + Number(seg.arc_offset[1] || 0);
-      const om = 1 - p;
-      cx = om * om * a.cx + 2 * om * p * mx + p * p * b.cx;
-      cy = om * om * a.cy + 2 * om * p * my + p * p * b.cy;
+      const om = 1 - pPan;
+      cx = om * om * a.cx + 2 * om * pPan * mx + pPan * pPan * b.cx;
+      cy = om * om * a.cy + 2 * om * pPan * my + pPan * pPan * b.cy;
     } else if (seg.path_type === 'catmull_rom' && Array.isArray(seg.via) && seg.via.length > 0) {
       const pts = [a, ...seg.via, b];
-      const scaled = p * (pts.length - 1);
+      const scaled = pPan * (pts.length - 1);
       const idx = Math.min(pts.length - 2, Math.floor(scaled));
       const localU = scaled - idx;
       const q0 = pts[Math.max(0, idx - 1)];
@@ -191,14 +244,14 @@ export function evaluateCameraAt(plan, t) {
       cy = catmullRom1D(q0.cy, q1.cy, q2.cy, q3.cy, localU);
       scale = Math.max(1.0, catmullRom1D(q0.scale ?? 1, q1.scale ?? 1, q2.scale ?? 1, q3.scale ?? 1, localU));
     } else {
-      cx = lerp(a.cx, b.cx, p);
-      cy = lerp(a.cy, b.cy, p);
+      cx = lerp(a.cx, b.cx, pPan);
+      cy = lerp(a.cy, b.cy, pPan);
     }
     if (seg.path_type !== 'catmull_rom' || !Array.isArray(seg.via) || seg.via.length === 0) {
-      scale = Math.max(1.0, lerp(a.scale ?? 1, b.scale ?? 1, p));
+      scale = Math.max(1.0, lerp(a.scale ?? 1, b.scale ?? 1, pZoom));
     }
-    tiltX = lerp(a.tilt_x || 0, b.tilt_x || 0, p);
-    tiltY = lerp(a.tilt_y || 0, b.tilt_y || 0, p);
+    tiltX = lerp(a.tilt_x || 0, b.tilt_x || 0, pZoom);
+    tiltY = lerp(a.tilt_y || 0, b.tilt_y || 0, pZoom);
     mode = seg.mode || 'locked_closeup';
     segmentId = seg.id || 'seg';
     readable = seg.readable !== undefined ? Boolean(seg.readable) : (mode === 'locked_closeup');
@@ -272,6 +325,15 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
     const q = s.three_questions || {};
     if (!q.start_focus || !q.motion_reveals || !q.end_focus) {
       warnings.push(`Segment '${s.id}' missing one or more 3-question storyboard fields (start_focus/motion_reveals/end_focus)`);
+    }
+    const isMovingSeg = s.mode !== 'locked_closeup' && s.speed_profile !== 'hold';
+    if (isMovingSeg && s.motion_contract) {
+      const mc = s.motion_contract;
+      for (const reqKey of ['follow_target', 'why_start_now', 'peak_speed_at_sec', 'settle_before_read_sec']) {
+        if (mc[reqKey] === undefined || mc[reqKey] === null || mc[reqKey] === '') {
+          warnings.push(`Segment '${s.id}' motion_contract missing '${reqKey}'`);
+        }
+      }
     }
     if ((s.readable || s.mode === 'locked_closeup') && (Math.abs(s.from?.tilt_x || 0) > 0.1 || Math.abs(s.from?.tilt_y || 0) > 0.1)) {
       issues.push(`Segment '${s.id}' starts a readable/locked beat while light_perspective tilt is non-zero!`);
