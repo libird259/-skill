@@ -1,0 +1,23 @@
+{
+  "schema_version": "3.1",
+  "description": "Hash-pinned public release asset allowlist for apple-product-film. Prevents accidental upload of full-mix MP4s containing unlicensed external BGM or unapproved media inside the Skill ZIP.",
+  "forbidden_sha256": {
+    "398e7346f65fc68b4895663531b30fea2f81a4f09375b43cafda194acdcadf3a": "8s fan full-mix MP4 containing external unlicensed BGM — NEVER publish publicly; use Foley-only 92576de7...a438135 instead."
+  },
+  "approved_public_samples": {
+    "wavetrim_24s_1080p60_bt709.mp4": {
+      "sha256": "483c7ed44645406862d7d885d5216b29d24a3138688612a8a3b64f3d022cf74b",
+      "audio_clearance": "original_synthesized_redistributable_mit"
+    },
+    "snowtuft_fan_8s_foley_only_1080p60_bt709.mp4": {
+      "sha256": "92576de7b5ef7ee642d54e74be3ce3d7fc5dc1fd90804038176b6d0e0a438135",
+      "audio_clearance": "foley_only_synthesized_no_external_bgm"
+    }
+  },
+  "allowed_zip_media_sha256": {
+    "apple-product-film/examples/wavetrim/sources/studio_take_raw.wav": "729453fc5b2de289",
+    "apple-product-film/examples/wavetrim/sources/studio_take_cut.wav": "e0323654993be5a2",
+    "apple-product-film/examples/wavetrim/sources/wavetrim_18s_audio.wav": "d93746f7624596d4",
+    "apple-product-film/examples/wavetrim/sources/wavetrim_24s_audio.wav": "2fb1b0f9f7dd4b9f"
+  }
+}
