@@ -1,0 +1,103 @@
+{
+  "schema_version": "3.1",
+  "plan_id": "wavetrim_B_directed_camera",
+  "description": "Sample B: Directed camera (push_in_target along shallow arc -> locked steady before drag ends & across entire ripple cut + seam crossing -> smooth pullback to full tightened waveform). Adapts video-shotcraft timeline-travel spatial travel with Figma push-lock-pull pacing.",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "capture_dpr": 2.0
+  },
+  "motion_blur": {
+    "camera_max_px": 2.4,
+    "camera_speed_deadzone_px_s": 240,
+    "cursor_max_px": 3.5,
+    "cursor_speed_deadzone_px_s": 420,
+    "ui_object_max_px": 2.2,
+    "ui_object_speed_deadzone_px_s": 360,
+    "suppress_on_readable": true
+  },
+  "segments": [
+    {
+      "id": "before_overview",
+      "mode": "locked_closeup",
+      "t_start": 0.00,
+      "t_end": 6.08,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Full 4.75s WaveTrim workspace showing both speech phrases and the dead pause",
+        "motion_reveals": "Linear playhead reveals the 1.70s silent gap between phrases",
+        "end_focus": "Both phrases visible before camera leads the eye into the pause"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    },
+    {
+      "id": "push_in_to_pause",
+      "mode": "push_in_target",
+      "t_start": 6.08,
+      "t_end": 7.30,
+      "path_type": "arc",
+      "arc_offset": [12, -18],
+      "speed_profile": "asym_cruise",
+      "readable": false,
+      "three_questions": {
+        "start_focus": "Wide view of both phrases with drag beginning at 1.55s",
+        "motion_reveals": "Gentle shallow-arc push brings left tail, 1.55s emerald target anchor, pause, and right first cluster into commanding close-up",
+        "end_focus": "Camera reaches 0 px/s stillness BEFORE drag completes so precision cut stays rock-steady"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 1045, "cy": 602, "scale": 1.32 }
+    },
+    {
+      "id": "locked_splice_and_seam_crossing",
+      "mode": "locked_closeup",
+      "t_start": 7.30,
+      "t_end": 11.78,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Identical locked close-up to Sample A framing 1.55s anchor and right first cluster at 3.25s",
+        "motion_reveals": "Staggered ripple delete (curtain clear -> solo right-waveform glide & dock -> emerald badge) followed by linear playhead crossing 1.55s seam",
+        "end_focus": "Viewer clearly sees & hears the right phrase flow seamlessly past 1.55s"
+      },
+      "from": { "cx": 1045, "cy": 602, "scale": 1.32 },
+      "to":   { "cx": 1045, "cy": 602, "scale": 1.32 }
+    },
+    {
+      "id": "pullback_after_seam",
+      "mode": "control_to_result",
+      "t_start": 11.78,
+      "t_end": 12.65,
+      "path_type": "arc",
+      "arc_offset": [-14, 14],
+      "speed_profile": "asym_cruise",
+      "readable": false,
+      "three_questions": {
+        "start_focus": "Close-up right after playhead clears the docked 1.55s splice seam",
+        "motion_reveals": "Smooth pull-back reveals how much shorter the entire clip became (4.75s -> 3.04s) on the fixed timeline ruler",
+        "end_focus": "Full desktop overview settled cleanly for the concluding beat and summary card"
+      },
+      "from": { "cx": 1045, "cy": 602, "scale": 1.32 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    },
+    {
+      "id": "final_overview_hold",
+      "mode": "locked_closeup",
+      "t_start": 12.65,
+      "t_end": 18.00,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Full overview as tightened 3.04s playback finishes",
+        "motion_reveals": "Editable summary card enters cleanly to the right of the 3.04s waveform tail",
+        "end_focus": "Crisp final comparison frame with zero overlap"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    }
+  ]
+}

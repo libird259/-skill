@@ -244,8 +244,16 @@
   let selEnd = null;
   let spliceAtSec = null;
   let splicePulse = 0.0;
+  let spliceBadgeAlpha = 1.0;
+  let targetAnchorSec = null;
+  let targetAnchorAlpha = 0.0;
+  let selCurtainAlpha = 1.0;
+  let selPillAlpha = 1.0;
+  let rightClusterFocus = 0.0;
+  let delKeyHint = { alpha: 0.0, pressed: false };
+  let rippleSlide = null; // { progress: 0..1, cut0, cut1, origL, origR, blurPx }
   let pauseHintAlpha = 0.0;
-  let cutAnim = null; // { startMs, durMs, cut0, cut1, origL, origR }
+  let cutAnim = null; // interactive fallback { startMs, durMs, cut0, cut1, origL, origR }
   let audioCtx = null;
   let playingSrc = null;
   let isPlaying = false;
@@ -420,9 +428,45 @@
     }
     ctx.setLineDash([]);
 
-    // Active clip region backdrop
+    // Active clip region backdrop (supports independent 4-layer rippleSlide OR interactive cutAnim!)
     let clipEndX = secToX(durSec(), W);
-    if (cutAnim) {
+    if (rippleSlide) {
+      const ease = Math.max(0, Math.min(1, rippleSlide.progress));
+      const curGap = (rippleSlide.cut1 - rippleSlide.cut0) * (1 - ease);
+      const xA0 = secToX(0, W);
+      const xA1 = secToX(rippleSlide.cut0, W);
+      const xB0 = secToX(rippleSlide.cut0 + curGap, W);
+      const xB1 = secToX(rippleSlide.cut0 + curGap + (rippleSlide.origL.length / sr - rippleSlide.cut1), W);
+      clipEndX = xB1;
+
+      // Layer 1: Left waveform (100% rock-steady visual anchor!)
+      ctx.fillStyle = 'rgba(20, 184, 166, 0.07)';
+      ctx.fillRect(xA0, waveTop, xA1 - xA0, waveH);
+      drawWaveSegment(rippleSlide.origL, 0, Math.round(rippleSlide.cut0 * sr), xA0, xA1, midY, halfH, 'rgba(20,184,166,0.42)', '#2dd4bf');
+
+      // Layer 2: Right waveform (solo moving hero with optional mid-glide horizontal blur that clears before dock!)
+      ctx.save();
+      if (rippleSlide.blurPx > 0.15) {
+        ctx.filter = `blur(${rippleSlide.blurPx.toFixed(2)}px)`;
+      }
+      ctx.fillStyle = 'rgba(20, 184, 166, 0.09)';
+      ctx.fillRect(xB0, waveTop, xB1 - xB0, waveH);
+      drawWaveSegment(rippleSlide.origL, Math.round(rippleSlide.cut1 * sr), rippleSlide.origL.length, xB0, xB1, midY, halfH, 'rgba(20,184,166,0.48)', '#5eead4');
+      ctx.restore();
+
+      // Subtle leading-edge accent on right waveform's first cluster so the eye tracks departure -> travel -> dock!
+      if (rightClusterFocus > 0.01) {
+        const firstClusterW = secToX(rippleSlide.cut1 + 0.37, W) - secToX(rippleSlide.cut1, W);
+        ctx.save();
+        ctx.globalAlpha = rightClusterFocus;
+        ctx.fillStyle = 'rgba(94, 234, 212, 0.12)';
+        ctx.fillRect(xB0, waveTop, firstClusterW, waveH);
+        ctx.strokeStyle = '#5eead4';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(xB0, waveTop); ctx.lineTo(xB0, waveBot); ctx.stroke();
+        ctx.restore();
+      }
+    } else if (cutAnim) {
       const p = Math.min(1, (performance.now() - cutAnim.startMs) / cutAnim.durMs);
       const ease = 1 - Math.pow(1 - p, 3);
       const curGap = (cutAnim.cut1 - cutAnim.cut0) * (1 - ease);
@@ -452,6 +496,20 @@
       ctx.lineWidth = 1.5;
       ctx.strokeRect(x0, waveTop, clipEndX - x0, waveH);
       drawWaveSegment(chL, 0, chL.length, x0, clipEndX, midY, halfH, 'rgba(20,184,166,0.42)', '#2dd4bf');
+
+      // Subtle leading-edge focus on right phrase first cluster (3.25s..3.62s) BEFORE cut starts
+      if (rightClusterFocus > 0.01 && spliceAtSec === null) {
+        const rx0 = secToX(3.25, W);
+        const rx1 = secToX(3.62, W);
+        ctx.save();
+        ctx.globalAlpha = rightClusterFocus;
+        ctx.fillStyle = 'rgba(94, 234, 212, 0.12)';
+        ctx.fillRect(rx0, waveTop, rx1 - rx0, waveH);
+        ctx.strokeStyle = '#5eead4';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(rx0, waveTop); ctx.lineTo(rx0, waveBot); ctx.stroke();
+        ctx.restore();
+      }
     }
 
     // Subtle dead-pause diagnostic callout during Before playback when playhead stalls in silence!
@@ -476,13 +534,14 @@
       ctx.restore();
     }
 
-    // Active Amber Drag Selection Curtain
-    if (selStart !== null && selEnd !== null && Math.abs(selEnd - selStart) > 0.01 && !cutAnim) {
+    // Active Amber Drag Selection Curtain (independently fadeable curtain & pill before waveform moves!)
+    if (selStart !== null && selEnd !== null && Math.abs(selEnd - selStart) > 0.01 && !cutAnim && !rippleSlide && selCurtainAlpha > 0.01) {
       const a = Math.min(selStart, selEnd), b = Math.max(selStart, selEnd);
       const sx0 = secToX(a, W), sx1 = secToX(b, W);
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.30)';
+      ctx.save();
+      ctx.fillStyle = `rgba(245, 158, 11, ${(0.28 * selCurtainAlpha).toFixed(3)})`;
       ctx.fillRect(sx0, waveTop, sx1 - sx0, waveH);
-      ctx.strokeStyle = '#f59e0b';
+      ctx.strokeStyle = `rgba(245, 158, 11, ${(0.95 * selCurtainAlpha).toFixed(3)})`;
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(sx0, waveTop); ctx.lineTo(sx0, waveBot);
@@ -490,12 +549,13 @@
       ctx.stroke();
 
       // Top & bottom amber handle bars
-      ctx.fillStyle = '#f59e0b';
+      ctx.fillStyle = `rgba(245, 158, 11, ${selCurtainAlpha.toFixed(3)})`;
       ctx.fillRect(sx0 - 4, waveTop, 8, 22);
       ctx.fillRect(sx1 - 4, waveTop, 8, 22);
 
-      // Bold selection duration callout pill right inside selection (readable at 390px!)
-      if (sx1 - sx0 > 70) {
+      // Bold selection duration callout pill right inside selection (fades BEFORE right waveform glides!)
+      if (sx1 - sx0 > 70 && selPillAlpha > 0.01) {
+        ctx.globalAlpha = selPillAlpha;
         const mx = (sx0 + sx1) / 2;
         const lbl = `已选停顿 ${(b - a).toFixed(2)} s`;
         ctx.font = '800 24px "PingFang SC", "Microsoft YaHei UI", sans-serif';
@@ -506,10 +566,52 @@
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(lbl, mx, waveTop + 52);
       }
+      ctx.restore();
     }
 
-    // Emerald Splice Seam Marker after Ripple Cut
-    if (spliceAtSec !== null && !cutAnim) {
+    // Persistent Pre-Cut Target Splice Anchor (stays rock-steady at 1.55s BEFORE and DURING right-waveform glide!)
+    if (targetAnchorSec !== null && targetAnchorAlpha > 0.01 && (spliceAtSec === null || rippleSlide)) {
+      const tx = secToX(targetAnchorSec, W);
+      ctx.save();
+      ctx.globalAlpha = targetAnchorAlpha;
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath(); ctx.moveTo(tx, waveTop); ctx.lineTo(tx, waveBot); ctx.stroke();
+      ctx.setLineDash([]);
+      const lbl = `拼接点 · ${targetAnchorSec.toFixed(2)}s`;
+      ctx.font = '800 18px "PingFang SC", "Microsoft YaHei UI", sans-serif';
+      const tw = ctx.measureText(lbl).width;
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.18)';
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect(tx - tw/2 - 14, waveBot - 46, tw + 28, 34, 17); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#a7f3d0';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, tx, waveBot - 29);
+      ctx.restore();
+    }
+
+    // Subtle in-canvas Del trigger pill (visible inside locked close-up without yanking camera to toolbar!)
+    if (delKeyHint.alpha > 0.01) {
+      const mx = (secToX(1.55, W) + secToX(3.25, W)) / 2;
+      const my = waveBot - 52;
+      const sc = delKeyHint.pressed ? 0.94 : 1.0;
+      ctx.save();
+      ctx.globalAlpha = delKeyHint.alpha;
+      ctx.translate(mx, my);
+      ctx.scale(sc, sc);
+      ctx.fillStyle = delKeyHint.pressed ? '#d97706' : '#f59e0b';
+      ctx.beginPath(); ctx.roundRect(-116, -24, 232, 48, 12); ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '800 21px "PingFang SC", "Microsoft YaHei UI", sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('Del  剪除选区', 0, 1);
+      ctx.restore();
+    }
+
+    // Emerald Splice Seam Marker (appears ONLY AFTER right waveform has docked!)
+    if (spliceAtSec !== null && !cutAnim && !rippleSlide) {
       const sx = secToX(spliceAtSec, W);
       ctx.save();
       if (splicePulse > 0.01) {
@@ -521,14 +623,17 @@
       ctx.setLineDash([7, 5]);
       ctx.beginPath(); ctx.moveTo(sx, waveTop); ctx.lineTo(sx, waveBot); ctx.stroke();
       ctx.setLineDash([]);
-      const lbl = `已拼合剪点 · ${spliceAtSec.toFixed(2)}s`;
-      ctx.font = '800 20px "PingFang SC", "Microsoft YaHei UI", sans-serif';
-      const tw = ctx.measureText(lbl).width;
-      ctx.fillStyle = '#10b981';
-      ctx.beginPath(); ctx.roundRect(sx - tw/2 - 18, waveTop + 24, tw + 36, 42, 21); ctx.fill();
-      ctx.fillStyle = '#052e16';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(lbl, sx, waveTop + 45);
+      if (spliceBadgeAlpha > 0.01) {
+        ctx.globalAlpha = spliceBadgeAlpha;
+        const lbl = `已拼合剪点 · ${spliceAtSec.toFixed(2)}s`;
+        ctx.font = '800 20px "PingFang SC", "Microsoft YaHei UI", sans-serif';
+        const tw = ctx.measureText(lbl).width;
+        ctx.fillStyle = '#10b981';
+        ctx.beginPath(); ctx.roundRect(sx - tw/2 - 18, waveTop + 24, tw + 36, 42, 21); ctx.fill();
+        ctx.fillStyle = '#052e16';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, sx, waveTop + 45);
+      }
       ctx.restore();
     }
 
@@ -655,9 +760,53 @@
       window.__wtShowMeter = meterOn;
       renderCanvas();
     },
-    setSelection(a, b) {
+    setSelection(a, b, curtainAlpha = 1.0, pillAlpha = 1.0) {
       selStart = a; selEnd = b;
+      selCurtainAlpha = curtainAlpha;
+      selPillAlpha = pillAlpha;
       renderCanvas();
+    },
+    setTargetAnchor(sec, alpha = 1.0) {
+      targetAnchorSec = sec;
+      targetAnchorAlpha = alpha;
+      renderCanvas();
+    },
+    setRightClusterFocus(alpha = 0.0) {
+      rightClusterFocus = alpha;
+      renderCanvas();
+    },
+    setDelKeyHint(alpha = 0.0, pressed = false) {
+      delKeyHint = { alpha, pressed };
+      btnCut.dataset.pressed = pressed ? 'true' : 'false';
+      renderCanvas();
+    },
+    beginChoreographedCut() {
+      if (selStart === null || selEnd === null) return false;
+      const a = Math.min(selStart, selEnd), b = Math.max(selStart, selEnd);
+      const origL = chL.slice(), origR = chR.slice();
+      performRippleCut(false);
+      spliceBadgeAlpha = 0.0;
+      rippleSlide = { progress: 0.0, cut0: a, cut1: b, origL, origR, blurPx: 0.0 };
+      renderCanvas();
+      return true;
+    },
+    setRippleSlideProgress(progress, blurPx = 0.0) {
+      if (!rippleSlide) return;
+      if (progress >= 0.9999) {
+        rippleSlide = null;
+      } else {
+        rippleSlide.progress = progress;
+        rippleSlide.blurPx = blurPx;
+      }
+      renderCanvas();
+    },
+    setSpliceBadge(alpha, pulse = 0.0) {
+      spliceBadgeAlpha = alpha;
+      splicePulse = pulse;
+      renderCanvas();
+    },
+    setCameraMotionBlur(blurPx = 0.0) {
+      document.querySelector('.app-shell').style.filter = blurPx > 0.15 ? `blur(${blurPx.toFixed(2)}px)` : 'none';
     },
     setPauseHint(alpha) {
       pauseHintAlpha = alpha;
@@ -677,10 +826,13 @@
       statusPill.textContent = text;
       statusPill.dataset.tone = tone;
     },
-    setCursor(x, y, mode = 'pointer') {
+    setCursor(x, y, mode = 'pointer', blurPx = 0.0) {
       if (x === null) { cursorEl.style.display = 'none'; return; }
       cursorEl.style.display = 'block';
       cursorEl.innerHTML = mode === 'ibeam' ? SVG_IBEAM : SVG_POINTER;
+      cursorEl.style.filter = blurPx > 0.15
+        ? `drop-shadow(0 3px 5px rgba(0,0,0,0.35)) blur(${blurPx.toFixed(2)}px)`
+        : 'drop-shadow(0 3px 5px rgba(0,0,0,0.35))';
       cursorEl.style.transform = `translate(${x - (mode === 'ibeam' ? 13 : 5)}px, ${y - (mode === 'ibeam' ? 16 : 3)}px)`;
     },
     secToClientPoint(sec, yFrac = 0.52) {

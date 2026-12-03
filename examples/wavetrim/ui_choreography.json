@@ -1,0 +1,46 @@
+{
+  "schema_version": "3.1",
+  "description": "WaveTrim 4-layer staggered UI choreography (edit timestamps here to adjust pacing without touching core code).",
+  "audio_timeline": {
+    "before_start_sec": 0.85,
+    "before_end_sec": 5.60,
+    "pause_start_sec": 1.55,
+    "pause_end_sec": 3.25,
+    "after_start_sec": 10.00,
+    "after_end_sec": 13.042,
+    "splice_crossing_sec": 11.55
+  },
+  "layers": {
+    "cursor": {
+      "enter_start_sec": 5.75,
+      "enter_end_sec": 6.22,
+      "drag_start_sec": 6.25,
+      "drag_end_sec": 7.50,
+      "fade_out_sec": 8.45
+    },
+    "selection_and_anchor": {
+      "anchor_reveal_start_sec": 6.18,
+      "anchor_reveal_end_sec": 6.45,
+      "target_hold_end_sec": 8.15,
+      "del_key_press_sec": 8.18,
+      "del_key_release_sec": 8.38,
+      "curtain_clear_start_sec": 8.18,
+      "curtain_clear_end_sec": 8.36
+    },
+    "right_waveform_hero": {
+      "focus_highlight_start_sec": 7.45,
+      "focus_highlight_end_sec": 8.95,
+      "glide_start_sec": 8.36,
+      "glide_end_sec": 8.86,
+      "glide_frames_at_60fps": 30,
+      "curve": "precision_dock"
+    },
+    "splice_confirmation": {
+      "dock_settle_sec": 8.86,
+      "badge_fade_start_sec": 8.95,
+      "badge_fade_end_sec": 9.22,
+      "rewind_start_sec": 9.52,
+      "rewind_end_sec": 9.94
+    }
+  }
+}

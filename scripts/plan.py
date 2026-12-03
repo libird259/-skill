@@ -215,6 +215,10 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             uid = shot.get("ui_source_id")
             cap_script_rel = None
             cap_script_sha = None
+            cam_plan_rel = None
+            cam_plan_sha = None
+            ui_choreo_rel = None
+            ui_choreo_sha = None
             if uid:
                 if uid not in ui_compiled:
                     raise KeyError(f"web_capture shot '{sid}' references unknown ui_source_id '{uid}'")
@@ -224,6 +228,18 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                     raise FileNotFoundError(f"web_capture shot '{sid}' capture_script missing: {cs}")
                 cap_script_rel = rel_posix(cs, project_root)
                 cap_script_sha = sha256_file(cs)
+            if shot.get("camera_plan"):
+                cp = (project_root / shot["camera_plan"]).resolve()
+                if not cp.exists():
+                    raise FileNotFoundError(f"web_capture shot '{sid}' camera_plan missing: {cp}")
+                cam_plan_rel = rel_posix(cp, project_root)
+                cam_plan_sha = sha256_file(cp)
+            if shot.get("ui_choreography"):
+                uc = (project_root / shot["ui_choreography"]).resolve()
+                if not uc.exists():
+                    raise FileNotFoundError(f"web_capture shot '{sid}' ui_choreography missing: {uc}")
+                ui_choreo_rel = rel_posix(uc, project_root)
+                ui_choreo_sha = sha256_file(uc)
             if not uid and not cap_script_rel:
                 raise ValueError(f"web_capture shot '{sid}' must specify 'ui_source_id' and/or 'capture_script'")
 
@@ -243,6 +259,8 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "shot": shot,
                 "ui_source": ui_compiled[uid] if uid else None,
                 "capture_script_sha256": cap_script_sha,
+                "camera_plan_sha256": cam_plan_sha,
+                "ui_choreography_sha256": ui_choreo_sha,
                 "resolution": film["resolution"],
                 "fps": fps,
             }
@@ -262,6 +280,10 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "ui_source_id": uid,
                 "capture_script_rel": cap_script_rel,
                 "capture_script_sha256": cap_script_sha,
+                "camera_plan_rel": cam_plan_rel,
+                "camera_plan_sha256": cam_plan_sha,
+                "ui_choreography_rel": ui_choreo_rel,
+                "ui_choreography_sha256": ui_choreo_sha,
                 "camera": shot.get("camera", {}),
                 "events": compiled_events,
                 "ui_bindings": [],

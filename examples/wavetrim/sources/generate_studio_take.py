@@ -149,12 +149,12 @@ def main():
     film[b0 : b0 + len(raw)] += raw
 
     # Subtle tactile UI feedback clicks ONLY during quiet edit window (never masking playback!)
-    add_mono_to_stereo(film, 6.45, synth_ui_click(960.0, 0.024, 0.14), pan=0.0)   # Drag start
-    add_mono_to_stereo(film, 7.65, synth_ui_click(1180.0, 0.022, 0.11), pan=0.0)  # Drag release
-    add_mono_to_stereo(film, 9.55, synth_ui_click(1520.0, 0.042, 0.24), pan=0.0)  # Delete ripple-cut snap!
+    add_mono_to_stereo(film, 6.25, synth_ui_click(960.0, 0.024, 0.14), pan=0.0)   # Drag start
+    add_mono_to_stereo(film, 7.50, synth_ui_click(1180.0, 0.022, 0.11), pan=0.0)  # Drag release
+    add_mono_to_stereo(film, 8.20, synth_ui_click(1520.0, 0.042, 0.22), pan=0.0)  # Delete ripple-cut trigger!
 
-    # After playback: 12.100s .. 15.150s (100% cut unmasked, IDENTICAL 0.0 dB gain!)
-    a0 = int(round(12.100 * SR))
+    # After playback: 10.000s .. 13.042s (100% cut unmasked, IDENTICAL 0.0 dB gain! Crosses 1.55s seam at 11.55s!)
+    a0 = int(round(10.000 * SR))
     film[a0 : a0 + len(cut)] += cut
 
     save_wav(SRC / "wavetrim_18s_audio.wav", film)
@@ -170,8 +170,8 @@ def main():
         "cut_peak_dbfs": round(20 * math.log10(float(np.max(np.abs(cut)))), 2),
         "gain_delta_db": round(20 * math.log10(float(np.max(np.abs(cut))) / float(np.max(np.abs(raw)))), 3),
         "before_play_window": [0.850, round(0.850 + len(raw) / SR, 4)],
-        "after_play_window": [12.100, round(12.100 + len(cut) / SR, 4)],
-        "splice_play_hit_sec": round(12.100 + 1.550, 4),
+        "after_play_window": [10.000, round(10.000 + len(cut) / SR, 4)],
+        "splice_play_hit_sec": round(10.000 + 1.550, 4),
     }
     (SRC / "audio_manifest.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     print("[OK] Generated redistributable studio audio + exact same-gain 18s film track:")

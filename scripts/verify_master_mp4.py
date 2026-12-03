@@ -719,10 +719,11 @@ def run_qa(
         if mp4_tail["last_50ms_max_jump"] > 0.025 or wav_tail["last_50ms_max_jump"] > 0.025:
             t_errs.append(f"end-of-stream pop/click jump detected (mp4={mp4_tail['last_50ms_max_jump']}, wav={wav_tail['last_50ms_max_jump']})")
 
+        foley_lbl = f"{last_foley_sec}s" if last_foley_sec is not None else "n/a (passthrough)"
         add_gate(
             "tail_truncation_and_last_sfx",
             "PASS" if not t_errs else "FAIL",
-            f"Clean zero tail taper (mp4 last5ms={mp4_tail['last_5ms_max']}, last audible Foley={last_foley_sec}s)." if not t_errs else "; ".join(t_errs),
+            f"Clean zero tail taper (mp4 last5ms={mp4_tail['last_5ms_max']}, last audible Foley={foley_lbl})." if not t_errs else "; ".join(t_errs),
             {"mp4_tail": mp4_tail, "wav_tail": wav_tail, "last_audible_foley_sec": last_foley_sec},
             timestamp_sec=round(exp_sec - 0.025, 3) if t_errs else None,
         )

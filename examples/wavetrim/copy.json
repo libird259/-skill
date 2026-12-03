@@ -1,7 +1,7 @@
 {
   "overlays": {
     "wavetrim_summary_card": {
-      "start_frame": 933,
+      "start_frame": 816,
       "kicker": "WaveTrim · 波纹剪辑",
       "headline": "04.75s → 03.04s",
       "sub": "已剪除 1.70 s 多余停顿\n8 ms 过零拼合 · 节奏无缝衔接",

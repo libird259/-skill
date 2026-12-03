@@ -1,0 +1,68 @@
+{
+  "schema_version": "3.1",
+  "plan_id": "wavetrim_A_locked_closeup",
+  "description": "Sample A: 100% locked close-up across the 6.5s selection + ripple-cut + seam-crossing test window so UI choreography can be evaluated cleanly in isolation.",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "capture_dpr": 2.0
+  },
+  "motion_blur": {
+    "camera_max_px": 0.0,
+    "cursor_max_px": 3.5,
+    "cursor_speed_deadzone_px_s": 420,
+    "ui_object_max_px": 2.2,
+    "ui_object_speed_deadzone_px_s": 360,
+    "suppress_on_readable": true
+  },
+  "segments": [
+    {
+      "id": "before_overview",
+      "mode": "locked_closeup",
+      "t_start": 0.00,
+      "t_end": 5.95,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Full 4.75s WaveTrim workspace showing left phrase, middle pause, and right phrase",
+        "motion_reveals": "Steady canvas lets linear red playhead and live VU meters reveal the 1.70s dead pause",
+        "end_focus": "Viewer hears and spots the silent valley between 1.55s and 3.25s"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    },
+    {
+      "id": "locked_splice_closeup",
+      "mode": "locked_closeup",
+      "t_start": 5.95,
+      "t_end": 12.45,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Locked close-up framing left last cluster (1.16s), 1.55s emerald target anchor, 1.70s gap, and right first cluster (3.25s)",
+        "motion_reveals": "Zero camera drift lets the eye track ONLY the drag handle and then ONLY the right first cluster gliding flush onto 1.55s",
+        "end_focus": "Docked seam at 1.55s with playhead crossing smoothly at matched 0.0 dB gain"
+      },
+      "from": { "cx": 1045, "cy": 602, "scale": 1.32 },
+      "to":   { "cx": 1045, "cy": 602, "scale": 1.32 }
+    },
+    {
+      "id": "after_overview_result",
+      "mode": "locked_closeup",
+      "t_start": 12.45,
+      "t_end": 18.00,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Full 3.04s tightened waveform with editable summary card on right",
+        "motion_reveals": "Visual shortening from 4.75s to 3.04s at fixed timeline scale",
+        "end_focus": "Shortened waveform + summary card clearly separated on screen"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    }
+  ]
+}

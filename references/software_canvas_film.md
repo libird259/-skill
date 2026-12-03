@@ -1,43 +1,84 @@
-# Pure-Software Product Film Guide (Zero-Blender Track)
+# Pure-Software Product Film & Motion Direction Guide (Zero-Blender Track)
 
-Use this guide when `track = software` (desktop apps, audio/video editors, code/design tools, SaaS web apps) where there is **no physical 3D hardware**. Never launch Blender or force a hardware dark-studio / phone-bezel wrapper onto a native desktop or web software tool.
+Use this guide when `track = software` (desktop apps, audio/video editors, code/design tools, SaaS web apps) or when directing the UI layer of a `hybrid` film. Never launch Blender or force an obsidian hardware studio / phone-bezel wrapper onto a native desktop or web software tool.
 
 ---
 
-## 1. Visual Identity & Canvas-First Staging
-- **Lead with the real software canvas**: Respect the app's own color system (daylight studio, paper light, IDE slate, etc.) and let real UI artifacts — waveforms, selections, playheads, timelines, cursors, status pills, dialogs — guide the viewer's eye.
-- **No synthetic templates**: Do not wrap a desktop audio/design editor inside a dark obsidian studio, floating phone frame, or rigid 3-act hardware structure.
-- **Keep reading moments rock-steady**: When buttons, shortcuts, toolbar labels, or small readouts must be read, **hold camera zoom and pan still** (`velocity = 0`) long enough to read cleanly (`>= 0.8–1.2s`).
+## 1. Visual Identity & 4-Layer Independent Choreography
 
-## 2. Continuous Camera Moves Over a Real Software Canvas
-Follow `R7` before choreographing any pan/zoom:
-1. **Start gaze**: Establish the whole workspace or problem state clearly (e.g., waveform overview + playhead encountering an awkward dead pause).
-2. **Mid-motion reveal**: Glide smoothly along the timeline (`evalLinearDolly`), push smoothly into the exact edit seam / active control so the manipulation (drag selection, delete/ripple cut, filter toggle) is unmistakable even with sound muted, then pull back cleanly to the overview.
-3. **Landing readability**: Settle cleanly so the viewer verifies the result both visually (tightened waveform / updated duration / unbroken playhead sweep) and at `390px` mobile width (lift critical labels or before/after markers into crisp, unobtrusive corner HUD chips if tiny UI text shrinks below legibility at `390px`).
+Break every software canvas scene into **four independently controllable motion layers** (inspired by Mass FX's Adobe Frame.io breakdown and Screen Studio's separate blur/zoom controls) instead of animating everything together on one curve:
 
-## 3. Authentic Real-App State & Same-Gain Audio Discipline
-- **Real data, real edit**: Load a real redistributable media file into the real running application; capture the real waveform/UI at exact monotonic **60.000fps** via `capture_ui_60fps_template.mjs` (`mobile: false`, `staticRoot` pointing at the app directory, `deviceScaleFactor: 1` or `2` for crisp zoom-ins).
-- **Same-gain Before/After audio**: When demonstrating an audio/media edit:
-  - Keep Before and After takes at the **exact same gain (`0.0 dB` delta)** so loudness tricks never fake quality.
-  - **Leave the critical edit seam 100% unmasked** (duck or completely mute any background bed before and across the splice point) so the viewer hears the raw original audio improve directly as the playhead crosses the cut.
+1. **Camera Track (`camera_plan.json` -> `scripts/software_camera.mjs`)**: Frames macro context, pushes toward the action, locks steady during precision work, and pulls back to reveal macro outcome.
+2. **Cursor / Gesture Layer**: Approaches cleanly, couples `1:1` to direct drags without rubber-band lag, and never yanks the camera away to a distant toolbar when the viewer's eyes belong on the canvas result.
+3. **UI Object Layer (`ui_choreography.json`)**: Separate left/right waveforms, panels, cards, or thumbnails so **only one hero object carries the primary motion** at the decisive beat while an anchor landmark stays motionless.
+4. **Status & Copy Callouts (`foreground_overlay` / `copy.json`)**: Confirm outcomes *after* the UI object lands; keep text layers decoupled from the clean plate for post-delivery Workbench / JianYing editing.
 
-## 4. Pure-Software 5-Step Pipeline (Zero Blender)
-1. **Toolchain check (no Blender)**:
-   ```bash
-   python <skill>/scripts/apf_cli.py check --track software --root <project_dir>
-   ```
-2. **Real-App 60Hz Capture**:
-   Capture the real app via `capture_ui_60fps_template.mjs` (`runCaptureSession({ htmlSource, staticRoot, windowSize: '1920,1080', ... })`) with `setViewport(1920, 1080, 2, false)` (or `1` when no deep zoom is needed) so zoomed-in regions remain sharp.
-3. **Canvas2D 60fps Compositor**:
-   Load captured 60Hz frames through a bounded LRU cache (`MAX_LRU = 24`), apply smooth `evalLinearDolly` camera pan/zoom onto the 1920×1080 `<canvas>`, and overlay clean native-styled status pills / before-after markers that never obscure active controls.
-4. **Exact-Packet 4-Tag BT.709 Encode + Same-Gain Audio Mux**:
-   ```bash
-   python <skill>/scripts/apf_cli.py render full --root <project_dir> --duration <sec> --fps 60 --audio <mixed.wav> --out <output.mp4>
-   ```
-5. **Decoded MP4 QA (Playhead/Selection Motion + 390px Mobile Check)**:
-   ```bash
-   python <skill>/scripts/apf_cli.py verify --mp4 <output.mp4> --duration <sec> --fps 60 --motion-windows <motion_windows.json> --sheet <contact.jpg> --mobile-strip <390px.jpg>
-   ```
-   Confirm two intuitive acceptance questions directly on the finished MP4:
-   - **Muted**: Can a viewer immediately tell *what* was edited/removed?
-   - **With sound**: Can a viewer immediately *hear* the improvement across the cut?
+---
+
+## 2. Five Software Camera Modes & When to Use Each
+
+Every software camera segment in `camera_plan.json` MUST declare one of these five modes in `scripts/software_camera.mjs` and answer the **Three Continuous-Shot Questions** (`start_focus`, `motion_reveals`, `end_focus`):
+
+| Mode | When to Use | Non-Negotiable Guardrail |
+| --- | --- | --- |
+| **`push_in_target`** *(推近目标)* | Transitioning from full workspace overview into an active operation area so the trigger and upcoming result share the same frame. | **Arrive and settle (`0 px/s`) BEFORE precision input finishes**; leave readable hold time at arrival. |
+| **`follow_subject`** *(沿对象跟拍)* | A card, thumbnail, file, or waveform moves across distant containers/regions. | Keep **at least one fixed boundary or time ruler** visible so the viewer judges real travel distance. |
+| **`control_to_result`** *(操作端移向结果端)* | Left sidebar/control changes a setting while right canvas renders the result, or pulling out after a local edit to show global change. | Pan/recompose inside the **same continuous canvas** so the previous focus hands off to the next—never jump-reset camera position. |
+| **`locked_closeup`** *(固定近景看变化)* | Fine deletion, ripple splice, snapping, sorting, or layout reflow (e.g., WaveTrim's `7.30–11.78s` splice window). | **Lock critical boundary (`0 px/s`)** so the UI object itself owns 100% of the motion. *If a moving camera makes the target harder to track, always choose `locked_closeup`.* |
+| **`light_perspective`** *(轻透视展示空间)* | Multi-window stacks, layered cards, or spatial hierarchy where front/back depth must read. | **Return strictly to `0°` orthographic clarity** before reading small text, dragging handles, or comparing numbers. |
+
+- **Flat UI vs. 3D Hardware Rule**: For flat software UI, capture the real running app at high DPI (`capture_dpr: 2.0`, `3840×2160` internal Retina store) and reframe cleanly with `software_camera.mjs`. Only launch Blender Cycles (`cycles_scene`) when physical 3D parallax, chamfer specular sweeps, or real depth occlusion are required.
+
+---
+
+## 3. Solving "Keyframe Braking" and "Everything Moving at Once"
+
+1. **Decouple Spatial Path from Speed Curve**:
+   - Paths: `linear`, `arc` (shallow lateral curve via `arc_offset`), or `catmull_rom` (C1-continuous multi-waypoint spline).
+   - Speeds: `asym_cruise` (gentle launch -> fluent mid-cruise -> deliberate settle), `precision_dock` (critically damped, **0 overshoot**), `linear` (constant audio/playhead clock), `hold` (`0 px/s`).
+   - Run `node scripts/software_camera.mjs --plan <camera_plan.json> --audit` to verify **zero unintended brake-to-zero junctions** (`braking_junctions: []`) across chained waypoints—only brake to zero when the viewer needs to read or land.
+2. **Object-Appropriate Physics**:
+   - **Playhead**: Strict `1.0×` linear audio clock.
+   - **Drag handle**: Direct `1:1` input tracking (no artificial spring lag).
+   - **Precision splice / snap / numeric lock**: `precision_dock` with **zero bounce/overshoot**; reserve spring/overshoot strictly for playful feedback where rebound carries meaning.
+3. **Staggered Temporal Choreography (Never Collide 3 Changes on 1 Frame)**:
+   - Follow: **Target Recognition (fixed landmark visible) -> Input -> Solo Hero Object Motion -> Post-Dock Confirmation Badge**.
+   - Never teleport a playhead, dismiss a label, and launch a waveform slide on the exact same frame. If real software resets the playhead on delete, anchor it at the splice target *before* the cut or pre-mark the destination with a steady guide.
+4. **Spatial Continuity Across Cuts**:
+   - When cutting into a close-up mid-action, preserve the subject's screen neighborhood, travel direction, or recognizable adjacent landmark. Reserve clean hard cuts for transitions after an action is complete.
+5. **Separate Motion Blur Budgets (`motion_blur` in `camera_plan.json`)**:
+   - Tune `camera_max_px`, `cursor_max_px`, and `ui_object_max_px` independently with speed deadzones.
+   - Keep `suppress_on_readable: true` and clamp `ui_object_blur` to `0.0 px` during the final ~28% of landing so small text, waveform teeth, and selection edges are razor-sharp when judged. **Never raise blur to mask frame jumps.**
+
+---
+
+## 4. Empirical A/B Lesson (WaveTrim 6.5s Controlled Test)
+
+When deciding whether camera movement helps a software operation, render two controlled 6-second samples (`same size`, `same original audio`, `same 1.0× speed`):
+- **A (`locked_closeup`)**: Isolates UI choreography alone.
+- **B (`push_in_target` -> `locked_closeup` -> `control_to_result`)**: Isolates what camera framing adds.
+
+Ask one silent first-watch question: **Can your eyes stay locked on the moving hero (e.g., the right waveform's first cluster) from departure -> travel -> final dock?**
+- On WaveTrim, **A proved** that `0 px/s` camera stillness across the splice (`7.30–11.78s`) is what makes tracking effortless.
+- **B won** because it preserved 100% of A's locked close-up across the entire cut and seam crossing, while adding macro context *before* (wide view of both phrases pushing in and settling before drag ends) and *after* (smooth pullback after the playhead crosses `1.55s` to reveal `4.75s -> 3.04s` shortening).
+- **Rule**: Only ship directed camera movement when it preserves locked stillness during the fine edit; whenever camera motion competes with tracking clarity, pick `locked_closeup`.
+
+---
+
+## 5. Pure-Software Unified CLI Workflow (`scripts/film.py`, Zero Blender)
+
+```powershell
+$env:APF_DISABLE_BLENDER='1'
+python scripts/film.py check --track software
+node   scripts/software_camera.mjs --plan examples/wavetrim/camera_plan_B.json --fps 60 --frames 1080 --audit
+python scripts/film.py build         --project examples/wavetrim/film.json --out build/wavetrim_rc1
+python scripts/film.py build-overlay --project examples/wavetrim/film.json --out build/wavetrim_rc1
+python scripts/film.py build-edit    --project examples/wavetrim/film.json --out build/wavetrim_rc1
+python scripts/film.py qa            --project examples/wavetrim/film.json --out build/wavetrim_rc1 --label delivery
+python scripts/film.py export-workbench --project examples/wavetrim/film.json --out build/wavetrim_rc1 --export-out build/wavetrim_rc1/workbench_project
+python scripts/film.py export-jianying  --project examples/wavetrim/film.json --out build/wavetrim_rc1 --export-out build/wavetrim_rc1/jianying_draft --draft-name WaveTrim_18s_60fps
+```
+
+Confirm two intuitive acceptance questions directly on the finished 1080p60 MP4 (and at `390px` mobile width):
+- **Muted**: Can a viewer immediately tell *what* moved, where it started, how it docked, and where it stopped?
+- **With sound**: Can a viewer hear genuine improvement across the seam at exact `0.0 dB` matched gain?

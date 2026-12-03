@@ -116,13 +116,22 @@ if (planPathArg) {
   bakedNote = [
     plan.requires_blender
       ? '3D Cycles hardware geometry, lighting sweeps, contact shadows, and in-device screen textures are baked into the clean plate MP4.'
-      : 'Real captured software UI chrome, live decoded PCM waveform, drag selection curtain, cursor path, playhead, and ripple-cut animation are baked into the clean plate MP4.',
+      : 'Real captured software UI chrome, live decoded PCM waveform, drag selection curtain, cursor path, playhead, and staggered ripple-cut animation are baked into the clean plate MP4 (re-renderable anytime by editing camera_plan.json / ui_choreography.json and running film.py build / build-overlay / build-edit).',
   ];
   editableNote = [
     'All editorial title/summary cards (`captions` track in Workbench / `主标题`/`副标题` in JianYing) are separate live editable layers (text, color, font size, x/y position, timing).',
-    'Shot segments (`shots` track) can be trimmed, reordered, scaled, or replaced.',
+    'Shot segments (`shots` track) can be trimmed, reordered, scaled, or reframed.',
     'Audio tracks (`bgm` / `sfx` / passthrough master WAV) are separate sample-aligned 48 kHz WAV tracks.',
   ];
+  const editableMotionPlans = [];
+  for (const sh of plan.shots || []) {
+    if (sh.camera_plan_rel) editableMotionPlans.push({ shot_id: sh.id, kind: 'camera_plan', src: path.join(plan.project_root, sh.camera_plan_rel), rel: sh.camera_plan_rel });
+    if (sh.ui_choreography_rel) editableMotionPlans.push({ shot_id: sh.id, kind: 'ui_choreography', src: path.join(plan.project_root, sh.ui_choreography_rel), rel: sh.ui_choreography_rel });
+  }
+  if (editableMotionPlans.length) {
+    editableNote.push('Pre-render software camera tracks (`motion_plans/camera_plan*.json`) and UI timing scripts (`motion_plans/ui_choreography*.json`) are bundled alongside this handoff for full camera/timing re-direction.');
+  }
+  tl.motion_plans = editableMotionPlans;
 } else {
   const tlPath = path.resolve(tlPathArg || 'timeline.json');
   tl = JSON.parse(fs.readFileSync(tlPath, 'utf-8'));
@@ -162,7 +171,19 @@ for (const s of tl.sfx || []) {
   });
 }
 
-// 0. Write handoff_manifest.json documenting baked vs editable boundaries
+// 0. Copy editable motion plans (if present) & write handoff_manifest.json documenting baked vs editable boundaries
+const stagedMotionPlans = [];
+if (tl.motion_plans?.length) {
+  const mpDir = path.join(outDir, 'motion_plans');
+  fs.mkdirSync(mpDir, { recursive: true });
+  for (const mp of tl.motion_plans) {
+    if (fs.existsSync(mp.src)) {
+      const bn = path.basename(mp.src);
+      fs.copyFileSync(mp.src, path.join(mpDir, bn));
+      stagedMotionPlans.push({ shot_id: mp.shot_id, kind: mp.kind, file: `motion_plans/${bn}` });
+    }
+  }
+}
 fs.writeFileSync(path.join(outDir, 'handoff_manifest.json'), JSON.stringify({
   schema_version: '3.1',
   name: tl.name,
@@ -175,6 +196,7 @@ fs.writeFileSync(path.join(outDir, 'handoff_manifest.json'), JSON.stringify({
     ...sfxList.map(s => `public/${s.src}`),
   ],
   editable_caption_count: (tl.captions || []).length,
+  editable_motion_plans: stagedMotionPlans,
   baked_in_plate: bakedNote,
   editable_layers: editableNote,
 }, null, 2), 'utf-8');

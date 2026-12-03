@@ -17,7 +17,7 @@
       "static_root": ".",
       "width": 1920,
       "height": 1080,
-      "dpr": 1.5,
+      "dpr": 2.0,
       "clock_mode": "virtual_60hz",
       "is_demo_ui": false,
       "note": "Real locally runnable WaveTrim browser/desktop WAV editor (classified as web_capture)."
@@ -27,17 +27,19 @@
     {
       "id": "wavetrim_canvas",
       "kind": "web_capture",
-      "description": "18.00s real WaveTrim browser audio editor clean-plate capture at monotonic 60.000fps (ZERO Blender). Adapts video-shotcraft timeline-travel curve onto real PCM waveform; holds rock-steady during amber selection & ripple-cut.",
+      "description": "18.00s real WaveTrim browser audio editor clean-plate capture at monotonic 60.000fps (ZERO Blender). Driven by editable camera_plan + 4-layer staggered ui_choreography (zero simultaneous 9.55s collision).",
       "duration_frames": 1080,
       "ui_source_id": "wavetrim_app",
-      "capture_script": "capture_wavetrim_clean_plate.mjs"
+      "capture_script": "capture_wavetrim_clean_plate.mjs",
+      "camera_plan": "camera_plan_B.json",
+      "ui_choreography": "ui_choreography.json"
     }
   ],
   "overlays": [
     {
       "id": "wavetrim_summary_card",
       "kind": "foreground_overlay",
-      "description": "Decoupled editable 32-bit transparent RGBA summary card placed in the empty waveform lane freed by ripple-cutting 1.70s of silence (15.55-18.00s). Separable for copy.json, Workbench, and JianYing editing.",
+      "description": "Decoupled editable 32-bit transparent RGBA summary card placed in the empty waveform lane freed by ripple-cutting 1.70s of silence (13.60-18.00s). Separable for copy.json, Workbench, and JianYing editing.",
       "html_path": "overlays/summary_card.html",
       "plate_shot_id": "wavetrim_canvas",
       "duration_frames": 1080
@@ -45,7 +47,7 @@
   ],
   "edit": {
     "master_id": "wavetrim_18s",
-    "description": "18.00s (1080f @ 60fps) pure-software workflow: hear awkward 1.70s pause -> select along real PCM waveform -> steady-frame ripple-cut -> cross 1.55s splice seam at exact 0.0 dB same gain -> pull back with editable summary card.",
+    "description": "18.00s (1080f @ 60fps) pure-software workflow: hear awkward 1.70s pause -> push-in & lock before drag ends -> staggered 4-layer ripple-cut -> cross 1.55s splice seam at exact 0.0 dB same gain -> pull back with editable summary card.",
     "clips": [
       {
         "clip_id": "wavetrim_full_workflow",
@@ -55,7 +57,7 @@
         "src_end_frame": 1080,
         "intent": "software_workflow",
         "max_duration_sec": 20.0,
-        "note": "Continuous single-take pure-software canvas workflow with editable foreground summary card at 15.55-18.00s."
+        "note": "Continuous single-take pure-software canvas workflow with editable camera_plan, ui_choreography, and foreground summary card."
       }
     ],
     "audio": {
@@ -67,19 +69,20 @@
         "deleted_range_sec": [1.55, 3.25],
         "crossfade_sec": 0.008,
         "before_play_window": [0.85, 5.60],
-        "after_play_window": [12.10, 15.142],
-        "splice_edit_sec": 13.65,
+        "after_play_window": [10.00, 13.042],
+        "splice_edit_sec": 11.55,
         "gain_delta_db": 0.0
       }
     }
   },
   "qa_declarations": {
     "theme": "light",
-    "composition_probe_frames": [444, 1032],
+    "composition_probe_frames": [430, 960],
     "intentional_hold_ranges_sec": [
       [0.0, 0.90],
-      [7.65, 8.40],
-      [16.30, 18.00]
+      [7.48, 8.20],
+      [9.20, 10.75],
+      [13.05, 18.00]
     ],
     "motion_windows": [
       {
@@ -94,19 +97,19 @@
       },
       {
         "label": "Amber pause drag selection (60Hz)",
-        "start_sec": 6.80,
+        "start_sec": 6.60,
         "frames": 20,
-        "roi": [500, 260, 900, 600],
+        "roi": [340, 220, 1100, 660],
         "align_roi": false,
         "cadence": "continuous_60hz",
         "min_diff": 0.12,
         "min_active_ratio": 0.85
       },
       {
-        "label": "Ripple cut slide-closed animation (60Hz)",
-        "start_sec": 9.56,
-        "frames": 14,
-        "roi": [420, 260, 1100, 620],
+        "label": "Staggered solo right-waveform glide (60Hz)",
+        "start_sec": 8.40,
+        "frames": 22,
+        "roi": [340, 220, 1380, 680],
         "align_roi": false,
         "cadence": "continuous_60hz",
         "min_diff": 0.25,
@@ -114,12 +117,12 @@
       },
       {
         "label": "After playhead crossing splice seam (60Hz)",
-        "start_sec": 13.45,
+        "start_sec": 11.35,
         "frames": 20,
-        "roi": [260, 260, 760, 600],
+        "roi": [260, 220, 920, 660],
         "align_roi": false,
         "cadence": "continuous_60hz",
-        "min_diff": 0.12,
+        "min_diff": 0.10,
         "min_active_ratio": 0.85
       }
     ],
@@ -130,17 +133,17 @@
       "deleted_range_sec": [1.55, 3.25],
       "crossfade_sec": 0.008,
       "before_voiced_sec": [0.89, 2.35],
-      "after_voiced_sec": [12.14, 13.60],
+      "after_voiced_sec": [10.04, 11.50],
       "before_voiced_sec_2": [4.13, 5.55],
-      "after_voiced_sec_2": [13.68, 15.10],
-      "splice_edit_sec": 13.65,
+      "after_voiced_sec_2": [11.58, 13.00],
+      "splice_edit_sec": 11.55,
       "wav_peak_tol_db": 0.10,
       "wav_rms_tol_db": 0.10,
       "aac_peak_tol_db": 0.45,
       "aac_rms_tol_db": 0.45
     },
     "legibility_checks": {
-      "stamps_sec": [0.40, 2.50, 4.20, 7.40, 9.50, 9.70, 13.65, 17.20],
+      "stamps_sec": [0.40, 2.50, 6.20, 7.60, 8.28, 8.60, 11.55, 16.20],
       "min_font_px_390": 9.0,
       "check_outer_bleed": false,
       "telemetry_assertions": [

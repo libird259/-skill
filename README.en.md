@@ -61,6 +61,9 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 4. **Two High-Value Integrations with [`video-shotcraft`](https://github.com/Vincentwei1021/video-shotcraft) (Apache-2.0)**
    - **Storyboarding**: Borrow shot-card motion grammar on demand (e.g., `timeline-travel.md`) while keeping the target product's own design tokens and zero copied TSX code.
    - **Post-Delivery Layer Editing**: `film.py export-workbench` and `film.py export-jianying` generate a title-free clean plate, live editable title/card layers, separate sample-aligned audio tracks, and `handoff_manifest.json` directly from `edit-plan.json`. Standard production and QA remain 100% standalone when neither tool is installed.
+5. **Independent Software Camera Track & 4-Layer Motion Choreography (`scripts/software_camera.mjs`)**
+   - Separates **camera (`camera_plan.json`)**, **cursor/gesture**, **UI objects (`ui_choreography.json`)**, and **status/copy overlays** across 5 software director modes (`push_in_target`, `follow_subject`, `control_to_result`, `locked_closeup`, and `light_perspective` returning to `0°` before reading/dragging).
+   - Decouples spatial paths (`linear`/`arc`/`catmull_rom`) from speed curves (`asym_cruise`/`precision_dock`/`linear`/`hold`) with `--audit` catching unintended brake-to-zero waypoint stops; controls camera, cursor, and UI motion blur independently (`0 px` on readable/landing beats); validated by WaveTrim's 6.5s controlled A/B comparison.
 
 ---
 

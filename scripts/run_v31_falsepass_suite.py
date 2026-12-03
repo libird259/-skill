@@ -275,11 +275,15 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
                 dp.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(sp, dp)
 
-        # Boost ONLY the After-cut playback segment (11.90s..15.30s) by +3.0 dB!
+        # Boost ONLY the After-cut playback segment (read dynamically from edit-plan.json) by +3.0 dB!
         sr = 48000
+        wt_plan = json.loads((c3_dir / "edit-plan.json").read_text(encoding="utf-8"))
+        sga3 = (wt_plan.get("qa_declarations") or {}).get("same_gain_audit") or {}
+        aft_t0 = float((sga3.get("after_voiced_sec") or [10.00])[0]) - 0.15
+        aft_t1 = float((sga3.get("after_voiced_sec_2") or sga3.get("after_voiced_sec") or [13.05])[1]) + 0.25
         st = qa_mod.decode_audio_stereo(ffmpeg, c3_dir / "audio" / "master_mix.wav", sr=sr)
         boost = 10.0 ** (3.0 / 20.0)
-        s0, s1 = int(11.90 * sr), min(len(st), int(15.30 * sr))
+        s0, s1 = max(0, int(aft_t0 * sr)), min(len(st), int(aft_t1 * sr))
         st_boosted = st.copy()
         st_boosted[s0:s1] = np.clip(st_boosted[s0:s1] * boost, -0.99, 0.99)
         bad_wav = c3_dir / "audio" / "master_mix.wav"

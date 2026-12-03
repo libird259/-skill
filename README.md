@@ -63,6 +63,9 @@
 4. **与 [`video-shotcraft`](https://github.com/Vincentwei1021/video-shotcraft)（Apache-2.0）的两处高价值衔接**
    - **分镜时按需借镜头语法**：不搬运上游 TSX 代码，按“起点看哪里 → 途中揭示什么 → 落点看清什么”参考卡片（如 `timeline-travel.md`）并用产品自身设计 token 适配。
    - **交付后可视化改图层**：`film.py export-workbench` 与 `film.py export-jianying` 直接从 `edit-plan.json` 输出**无字底片 + 可编辑标题层 + 独立音轨 + 烘焙/可编辑边界清单**；未安装工作台或剪映时标准流程完全独立可用。
+5. **纯软件独立相机轨道与四层分离编排（`scripts/software_camera.mjs`）**
+   - 将**相机（`camera_plan.json`）**、**光标/手势**、**UI 对象（`ui_choreography.json`）**与**状态/文案层**拆开独立导演，内置 5 种软件运镜模式（推近目标 `push_in_target`、沿对象跟拍 `follow_subject`、操作端移向结果端 `control_to_result`、固定近景看变化 `locked_closeup`、轻透视展示空间 `light_perspective`）。
+   - 空间路径（`linear`/`arc`/`catmull_rom`）与速度曲线（`asym_cruise`/`precision_dock`/`linear`/`hold`）解耦并支持 `--audit` 拦截“过关键帧就刹车”；相机/光标/UI 运动模糊分别控制并在读字、波形峰值与落位时强制归零；WaveTrim 通过 6.5s A/B 同速同原声对照验证了“推近收稳 → 精剪绝对锁镜 → 过缝后拉回”的实战法则。
 
 ---
 

@@ -24,11 +24,12 @@ Produce **1080p 60fps BT.709 keynote-caliber product films** through **one unifi
 2. **Collaboration Mode**:
    - **Autonomous Mode** (when the user gives a full brief or asks to run end-to-end): Record key creative decisions, render a low-cost preview/animatic of the hero beat first, self-inspect frames, then complete full production and QA.
    - **Co-Creation Mode** (when direction is open): Confirm brief, visual direction (grown from the product's own design tokens—never forcing an obsidian dark studio onto a daylight desktop app), shot list, and low-cost preview before full renders.
-3. **Three-Question Continuous-Shot Brief** *(required for every continuous shot)*:
+3. **Three-Question Continuous-Shot Brief & 4-Layer Motion Choreography** *(required for every continuous shot)*:
    - **Start**: Where does the viewer look first?
    - **Mid-move**: What form, surface, or state transition does the motion reveal?
    - **Landing**: What must settle clearly readable (including at `390px` mobile width)?
    - **Visual Anchoring Principle**: *When revealing hardware form, let perspective shift reveal shape (`shallow_arc` / `linear_dolly`); when demonstrating consecutive operations on the same interface, let a steady device silhouette or steady software canvas help the viewer track state.*
+   - **Software Camera Track & 4-Layer Choreography (`scripts/software_camera.mjs`)**: Separate **camera (`camera_plan.json`)**, **cursor/gesture**, **UI objects (`ui_choreography.json`)**, and **status/copy overlays (`copy.json`)**. Choose among 5 modes—`push_in_target`, `follow_subject`, `control_to_result`, `locked_closeup`, and `light_perspective` (always returning to `0°` before reading/dragging). Decouple spatial path (`linear`/`arc`/`catmull_rom`) from speed (`asym_cruise`/`precision_dock`/`linear`/`hold`) so multi-waypoint moves never mechanically brake to zero; stagger **Target -> Input -> Solo Hero Motion -> Post-Dock Confirmation**; tune camera, cursor, and UI motion blur separately with `0 px` blur on text, waveform peaks, and landing beats. **A/B Rule**: If a moving camera makes fine UI tracking less clear than a locked close-up, lock the frame (`locked_closeup`) and let the UI object carry the sole motion. See [`references/software_canvas_film.md`](./references/software_canvas_film.md).
 
 ---
 
@@ -49,7 +50,7 @@ Produce **1080p 60fps BT.709 keynote-caliber product films** through **one unifi
 We do **not** vendor `video-shotcraft`'s Remotion shot-card codebase (Apache-2.0, Copyright 2026 Wei Yihao). Standard production and QA in `apple-product-film` run 100% standalone when `video-shotcraft` or JianYing is not installed. When present, connect at two exact points:
 
 1. **Storyboarding — Borrow Shot Grammar On Demand**:
-   - After answering the 3 continuous-shot questions, consult relevant upstream recipe cards (e.g., `references/shots/data/timeline-travel.md`) as motion-grammar references. Record the card path, license, why it fits, and how it was adapted to the target product's own design tokens in `ASSETS.md`.
+   - After answering the 3 continuous-shot questions, consult relevant upstream recipe cards (e.g., `references/shots/data/timeline-travel.md`) as motion-grammar references. Record the card path, license, **which motion relationship was borrowed** (e.g., horizontal timeline spatial push-travel-settle), and how it was adapted to the target product's own design tokens and camera modes in `ASSETS.md`.
 2. **Post-Delivery — Editable Layer Handoff**:
    - `assemble_edit.py` automatically publishes a title-free **clean plate** (`edit/<master_id>_clean_plate.mp4`) whenever foreground or behind-subject overlays are used.
    - Run `film.py export-workbench` (`bridge_to_workbench.mjs`) or `film.py export-jianying` (`export_jianying_win.py`) directly from `edit-plan.json` to deliver separate **clean plate + editable title/card layers + sample-aligned audio tracks + `handoff_manifest.json`** (documenting what is baked into the plate vs. what remains editable).
@@ -108,5 +109,5 @@ See [`references/render_contract.md`](./references/render_contract.md), [`refere
 ## 6. Bundled Reference Examples & Regression Suites
 
 - `examples/fan/`: 8s Hardware+Software linkage benchmark (Cycles OptiX + 32-bit Cryptomatte behind-subject title + data-driven Gear 2 40%→80% Bento + 48 kHz Foley/BGM ducking) + 12-case regression suite (`scripts/run_qa_suite.py`).
-- `examples/wavetrim/`: 18s Pure-Software desktop WAV editor (`web_capture`, zero Blender, `timeline-travel` adaptation, `foreground_overlay` editable summary card, `0.0 dB` passthrough audio, Workbench & JianYing handoff).
-- `scripts/run_v31_falsepass_suite.py`: 6-case regression suite verifying 20Hz-in-60fps moving-phone detection, 60Hz+1Hz pass, WaveTrim `+3 dB` catch, `5.96s` C1 intent pass vs undeclared `REVIEW`, and `native_capture` MP4 import.
+- `examples/wavetrim/`: 18s Pure-Software desktop WAV editor (`web_capture`, zero Blender, editable `camera_plan_A/B.json` + 4-layer `ui_choreography.json`, `timeline-travel` spatial adaptation, `foreground_overlay` editable summary card, `0.0 dB` passthrough audio, Workbench & JianYing handoff).
+- `scripts/run_v31_falsepass_suite.py`: 8-case regression suite verifying 20Hz & 30Hz-in-60fps moving-phone detection, 60Hz+1.0Hz pass, WaveTrim `+3 dB` catch, `5.96s` C1 intent pass vs undeclared `REVIEW`, and `native_capture` MP4 good import + 30fps/A-V drift rejection.
