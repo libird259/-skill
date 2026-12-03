@@ -169,7 +169,7 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
     # ------------------------------------------------------------------
     c2_proj = out_root / "case02_proj"
     c2_build = out_root / "case02_build"
-    dur2 = 150  # 2.5s @ 60fps
+    dur2 = 210  # 3.5s @ 60fps (allows 3.0s window crossing 1.0s, 2.0s, 3.0s = exact 1.0Hz!)
 
     def make_60hz_playhead_plus_1hz_num(f: int, _n: int) -> Image.Image:
         im = Image.new("RGB", (1920, 1080), (243, 245, 248))
@@ -180,15 +180,14 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
         for x in range(140, 1780, 16):
             amp = int(80 + 140 * abs(math.sin(x * 0.015)))
             dr.rectangle((x, 590 - amp, x + 8, 590 + amp), fill=(20, 184, 166))
-        # Smooth 60Hz playhead moving +10px EVERY frame
-        px = 140 + f * 10
+        # Smooth 60Hz playhead moving +7px EVERY frame
+        px = 140 + f * 7
         dr.rectangle((px - 3, 240, px + 3, 940), fill=(239, 68, 68))
-        # 1Hz numeric readout box (top-right, updates ONLY at f=0, 60, 120!)
+        # 1Hz numeric readout box (top-right, updates ONLY at f=0, 60, 120, 180!)
         sec_val = f // 60
-        dr.rounded_rectangle((1480, 50, 1840, 170), radius=14, fill=(255, 255, 255), outline=(203, 213, 225), width=2)
-        # Draw bold geometric block digits so 1Hz transitions are unmistakably crisp even without TTF font
+        dr.rounded_rectangle((1440, 50, 1840, 170), radius=14, fill=(255, 255, 255), outline=(203, 213, 225), width=2)
         for d in range(sec_val + 1):
-            bx = 1520 + d * 85
+            bx = 1470 + d * 82
             dr.rectangle((bx, 80, bx + 55, 140), fill=(15, 118, 110))
         return im
 
@@ -226,13 +225,13 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
                 },
                 {
                     "label": "1Hz periodic numeric sensor readout",
-                    "start_sec": 0.50,
-                    "frames": 90,
-                    "roi": [1480, 50, 360, 120],
+                    "start_sec": 0.40,
+                    "frames": 180,
+                    "roi": [1440, 50, 400, 120],
                     "align_roi": False,
                     "cadence": "periodic_1hz",
                     "min_diff": 0.50,
-                    "min_transitions": 1,
+                    "min_transitions": 2,
                     "max_transitions": 4,
                 },
             ],
@@ -438,6 +437,129 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
         "actual": r6["overall_status"],
         "matched": (r6["overall_status"] == "PASS" and cap_man6["source_audit"]["monotonic_pts"] and cap_man6["source_audit"]["is_cfr"]),
         "source_audit": cap_man6["source_audit"],
+    }
+
+    # ------------------------------------------------------------------
+    # Case 7: 60fps moving phone with 2x-repeated 30Hz inner screen -> MUST FAIL
+    # ------------------------------------------------------------------
+    c7_proj = out_root / "case07_proj"
+    c7_build = out_root / "case07_build"
+    dur7 = 120
+
+    def make_moving_phone_30hz(f: int, _n: int) -> Image.Image:
+        im = Image.new("RGB", (1920, 1080), (14, 17, 24))
+        dr = ImageDraw.Draw(im)
+        px0 = 640 + f * 2
+        py0 = 160
+        pw, ph = 360, 760
+        dr.rounded_rectangle((px0 - 14, py0 - 14, px0 + pw + 14, py0 + ph + 14), radius=38, fill=(38, 44, 58), outline=(180, 195, 220), width=4)
+        dr.rounded_rectangle((px0, py0, px0 + pw, py0 + ph), radius=24, fill=(10, 14, 22))
+        # Inner screen ONLY updates every 2nd frame (30Hz staircase inside 60fps video!)
+        ui_tick = (f // 2) * 2
+        radius = 28 + int((ui_tick / 120.0) * 140)
+        cx, cy = px0 + pw // 2, py0 + ph // 2
+        dr.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), fill=(94, 234, 212), outline=(255, 255, 255), width=4)
+        bar_w = int((ui_tick / 120.0) * (pw - 60))
+        dr.rectangle((px0 + 30, py0 + ph - 90, px0 + 30 + bar_w, py0 + ph - 60), fill=(245, 158, 11))
+        return im
+
+    c7_film = {
+        "schema_version": "3.1",
+        "project_id": "case07_moving_phone_30hz",
+        "track": "software",
+        "fps": 60,
+        "resolution": [1920, 1080],
+        "audio_sample_rate": 48000,
+        "shots": [{
+            "id": "phone_30hz",
+            "kind": "native_capture",
+            "duration_frames": dur7,
+            "source_sequence_dir": "src_frames",
+            "source_pattern": "frame_%04d.png",
+        }],
+        "edit": {
+            "master_id": "case07",
+            "clips": [{"clip_id": "c7", "source_kind": "shot", "source_id": "phone_30hz", "src_start_frame": 0, "src_end_frame": dur7}],
+            "audio": {"mode": "passthrough", "source_path": "audio_bed.wav"},
+        },
+        "qa_declarations": {
+            "theme": "dark",
+            "motion_windows": [{
+                "label": "Moving phone inner screen (30Hz trap)",
+                "start_sec": 0.30,
+                "frames": 24,
+                "roi": [680, 220, 320, 640],
+                "align_roi": True,
+                "cadence": "continuous_60hz",
+                "min_diff": 0.40,
+                "min_active_ratio": 0.65,
+                "max_hold_run": 1,
+            }],
+            "legibility_checks": {"stamps_sec": [0.5, 1.5], "check_outer_bleed": False},
+        },
+    }
+    _build_minimal_project(c7_proj, c7_build, c7_film, make_moving_phone_30hz, dur7)
+    r7 = qa_mod.run_qa(out_dir=c7_build, project_path=c7_proj / "film.json", report_dir=reports_dir, case_label="v31_07_bad_30hz_moving_phone")
+    g14_7 = next(g for g in r7["gates"] if g["gate_id"] == "screen_motion_cadence_audit")
+    results["07_bad_60fps_video_30hz_moving_phone"] = {
+        "expected": "FAIL",
+        "actual": r7["overall_status"],
+        "matched": (r7["overall_status"] == "FAIL" and g14_7["status"] == "FAIL"),
+        "cadence_summary": g14_7["summary"],
+        "cadence_window": g14_7["evidence"]["windows"][0],
+    }
+
+    # ------------------------------------------------------------------
+    # Case 8: BAD native_capture MP4 (30fps mismatch + 700ms A/V duration drift) -> MUST REJECT
+    # ------------------------------------------------------------------
+    c8_proj = out_root / "case08_bad_native_mp4_proj"
+    c8_build = out_root / "case08_bad_native_mp4_build"
+    c8_proj.mkdir(parents=True, exist_ok=True)
+    bad_wav8 = c8_proj / "short_audio.wav"
+    _synth_clean_bed_wav(bad_wav8, 1.8)  # 1.8s audio vs 3.5s video -> 1700ms A/V mismatch!
+    bad_mp48 = c8_proj / "bad_30fps_av_drift.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-v", "error",
+        "-i", str(native_src_mp4), "-i", str(bad_wav8),
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-vf", "fps=30", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "24",
+        "-c:a", "aac", "-b:a", "192k",
+        str(bad_mp48),
+    ], check=True)
+    c8_film = {
+        "schema_version": "3.1",
+        "project_id": "case08_bad_native_mp4",
+        "track": "software",
+        "fps": 60,
+        "resolution": [1920, 1080],
+        "audio_sample_rate": 48000,
+        "shots": [{
+            "id": "bad_native_rec",
+            "kind": "native_capture",
+            "duration_frames": 120,
+            "source_video": "bad_30fps_av_drift.mp4",
+            "source_start_sec": 0.0,
+            "expected_source_fps": 60,
+        }],
+        "edit": {
+            "master_id": "bad_native",
+            "clips": [{"clip_id": "c8", "source_kind": "shot", "source_id": "bad_native_rec", "src_start_frame": 0, "src_end_frame": 120}],
+            "audio": {"mode": "passthrough", "source_path": "short_audio.wav"},
+        },
+    }
+    c8_film_p = c8_proj / "film.json"
+    c8_film_p.write_text(json.dumps(c8_film, indent=2, ensure_ascii=False), encoding="utf-8")
+    p8 = plan_mod.compile_plan(c8_film_p, c8_build)
+    caught_err = None
+    try:
+        film_mod.run_capture(p8, c8_build, None)
+    except ValueError as exc:
+        caught_err = str(exc)
+    results["08_bad_native_capture_fps_av_drift"] = {
+        "expected": "REJECT",
+        "actual": "REJECT" if caught_err else "PASS",
+        "matched": bool(caught_err),
+        "error_message": caught_err,
     }
 
     all_ok = all(v["matched"] for v in results.values())

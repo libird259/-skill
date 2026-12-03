@@ -75,6 +75,7 @@
   },
   "qa_declarations": {
     "theme": "light",
+    "composition_probe_frames": [444, 1032],
     "intentional_hold_ranges_sec": [
       [0.0, 0.90],
       [7.65, 8.40],

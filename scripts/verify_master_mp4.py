@@ -577,7 +577,14 @@ def run_qa(
         )
 
     # Gate 5: Hero Foley anchor presence & sub-frame sync
-    if not foley_mp4.exists():
+    if audio_mode == "passthrough" and not ed["audio"].get("foley_cues"):
+        add_gate(
+            "key_foley_anchor_presence_and_sync",
+            "PASS",
+            "Audio passthrough mode (no discrete Foley cues; continuous source-to-master A/V sync verified in Gate 3 & Gate 15).",
+            {"audio_mode": "passthrough", "hero_cues": []},
+        )
+    elif not foley_mp4.exists():
         add_gate(
             "key_foley_anchor_presence_and_sync",
             "MISSING_EVIDENCE",
@@ -902,9 +909,12 @@ def run_qa(
         ef = min(max(0, n_vid_actual - 1), e0 + int((e1 - e0) * 0.65))
         clip_mids[cl["clip_id"]] = ef
 
+    comp_probe_frames = [int(x) for x in (qa_decl.get("composition_probe_frames") or [])]
+    extract_targets = sorted(set(list(clip_mids.values()) + [min(max(0, n_vid_actual - 1), f) for f in comp_probe_frames]))
+
     loc_files: dict[int, Path] = {}
     if master_mp4.exists() and n_vid_actual >= exp_frames:
-        loc_files = extract_frames_to_dict(ffmpeg, master_mp4, list(clip_mids.values()), loc_dir, f"{case_label}_clip")
+        loc_files = extract_frames_to_dict(ffmpeg, master_mp4, extract_targets, loc_dir, f"{case_label}_clip")
 
     # Gate 10: Shot Duration Distribution (intent-aware — hard FAIL on non-1:1 speed or <0.5s, REVIEW on undeclared long shots)
     dur_hard_fails = []
@@ -1021,15 +1031,23 @@ def run_qa(
             frame=stag_ef,
         )
 
-    # Gate 12: Composition Whitespace & Safe Margins (theme-aware: dark studio vs light desktop canvas)
+    # Gate 12: Composition Negative Space & Safe Margins (theme-aware: dark studio vs light desktop canvas)
     if not loc_files:
         add_gate("composition_whitespace_and_margins", "MISSING_EVIDENCE", "Could not decode representative clip locating frames.", {})
     else:
         comp_rows = []
         comp_issues = []
-        for cl in clips:
-            cid = cl["clip_id"]
-            mf = clip_mids[cid]
+        comp_targets: list[tuple[str, int, bool]] = []
+        if comp_probe_frames:
+            for pf in comp_probe_frames:
+                ef = min(max(0, n_vid_actual - 1), pf)
+                comp_targets.append((f"probe_f{ef}", ef, False))
+        else:
+            for cl in clips:
+                cid = cl["clip_id"]
+                comp_targets.append((cid, clip_mids[cid], cl["source_kind"] == "overlay"))
+
+        for cid, mf, is_overlay_clip in comp_targets:
             if mf not in loc_files:
                 continue
             im = np.asarray(Image.open(loc_files[mf]).convert("RGB"), dtype=np.float32)
@@ -1041,7 +1059,6 @@ def run_qa(
             border_mask[H_im - my :, :] = True
             border_mask[:, :mx] = True
             border_mask[:, W_im - mx :] = True
-            is_overlay_clip = (cl["source_kind"] == "overlay")
             edge_bright_pct = round(float(np.mean(luma[border_mask] > 180.0) * 100.0), 3)
             edge_dark_pct = round(float(np.mean(luma[border_mask] < 35.0) * 100.0), 3)
             gx = np.abs(np.diff(luma, axis=1, prepend=luma[:, :1]))
@@ -1055,22 +1072,24 @@ def run_qa(
                 "outer_5pct_bright_pct": edge_bright_pct,
                 "outer_5pct_dark_pct": edge_dark_pct,
                 "calm_whitespace_pct": calm_pct,
+                "calm_negative_space_pct": calm_pct,
             })
             if theme == "dark" and is_overlay_clip and edge_bright_pct > 1.5:
                 comp_issues.append(f"{cid} has bright UI/text bleeding into 5% safe margin ({edge_bright_pct}%)")
             if calm_pct < 35.0:
-                comp_issues.append(f"{cid} low breathing/whitespace ratio ({calm_pct}% < 35%)")
+                comp_issues.append(f"{cid} low visual breathing-space ratio ({calm_pct}% < 35%)")
 
+        space_lbl = "calm negative-space" if theme == "light" else "calm dark-canvas space"
         add_gate(
             "composition_whitespace_and_margins",
             "REVIEW" if comp_issues else "PASS",
-            f"All {len(comp_rows)} clip locating frame(s) pass {theme}-theme safe-margin & breathing-space checks (calm whitespace "
-            + "/".join(f"{r['calm_whitespace_pct']}%" for r in comp_rows) + "); aesthetic balance remains human-verified."
+            f"All {len(comp_rows)} locating frame(s) pass {theme}-theme safe-margin & breathing-space checks ({space_lbl} "
+            + "/".join(f"{r['calm_negative_space_pct']}%" for r in comp_rows) + "); aesthetic balance remains human-verified."
             if not comp_issues else "; ".join(comp_issues),
             {
                 "theme": theme,
                 "clips": comp_rows,
-                "human_review_note": "Numeric border-margin and negative-space ratios verified; subjective framing & lighting taste still require human visual inspection on locating frames.",
+                "human_review_note": "Numeric border-margin and negative-space ratios verified; subjective framing, card clearance, and visual taste still require human visual inspection on locating frames.",
             },
             frame=[r["locating_frame"] for r in comp_rows],
         )
@@ -1445,8 +1464,27 @@ def _finalize_report(rep_dir: Path, case_label: str, tc: dict, gates: list[dict]
         verdict = "PASS"
         banner = "ALL GATES PASSED"
 
+    is_pure_sw = bool(plan and plan.get("track") == "software" and not plan.get("requires_blender"))
+    is_passthrough = bool(plan and (plan.get("edit") or {}).get("audio", {}).get("mode") == "passthrough")
+    if is_pure_sw:
+        human_notes = [
+            "Silent comprehension & visual hierarchy (confirm viewers immediately see the UI state, selection/focus, and result without audio).",
+            "Canvas framing & card clearance (confirm overlay cards never occlude the active playhead, waveform tail, or primary controls on locating frames).",
+            "Audio truthfulness (listen to before/after segments to confirm genuine acoustic improvement at matched gain with clean splice continuity)."
+            if is_passthrough else "Audio balance & feel (confirm natural pacing, clean cues, and tail fade).",
+            "Mobile-width readability (inspect locating_frames/*_chinese_legibility_390px.png at 1:1 390px width).",
+        ]
+    else:
+        human_notes = [
+            "Creative pacing & visual composition (camera sweep path, shadow legibility, focal separation on locating frames).",
+            "Material authenticity (confirm realistic industrial surface finish vs unintended synthetic gloss).",
+            "Audio balance & feel (confirm natural musical/voice/Foley balance and clean tail fade)."
+            if is_passthrough else "Musical feel & Foley timbre taste (natural BGM ducking feel, mechanical vs capacitive contrast, tail clean fade).",
+            "Mobile-width readability (inspect locating_frames/*_chinese_legibility_390px.png at 1:1 390px width).",
+        ]
+
     report = {
-        "schema_version": "3.0",
+        "schema_version": "3.1",
         "case_label": case_label,
         "overall_status": verdict,
         "banner": banner,
@@ -1464,12 +1502,7 @@ def _finalize_report(rep_dir: Path, case_label: str, tc: dict, gates: list[dict]
             "MISSING_EVIDENCE": sum(1 for g in gates if g["status"] == "MISSING_EVIDENCE"),
         },
         "gates": gates,
-        "human_judgment_required": [
-            "Creative pacing & visual composition (camera sweep path, shadow legibility, focal separation on locating frames).",
-            "Material authenticity (confirm real PLA/aluminum/glass look vs unintended synthetic gloss).",
-            "Musical feel & Foley timbre taste (natural BGM ducking feel, mechanical vs capacitive contrast, tail clean fade).",
-            "Mobile-width Chinese readability (inspect locating_frames/*_chinese_legibility_390px.png at 1:1 390px width).",
-        ],
+        "human_judgment_required": human_notes,
     }
 
     json_p = rep_dir / f"qa_report_{case_label}.json"

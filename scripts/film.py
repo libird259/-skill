@@ -169,6 +169,27 @@ def import_native_capture(plan: dict, out_dir: Path, shot: dict) -> dict:
         })
         if not monotonic_pts:
             raise ValueError(f"native_capture '{shot['id']}' has non-monotonic video PTS timestamps!")
+        if not shot.get("allow_vfr", False) and (not is_cfr or max_pts_jitter_ms > 8.0):
+            raise ValueError(
+                f"native_capture '{shot['id']}' failed CFR/PTS stability check "
+                f"(is_cfr={is_cfr}, r_frame_rate={v.get('r_frame_rate')}, avg_frame_rate={v.get('avg_frame_rate')}, "
+                f"max_pts_jitter_ms={max_pts_jitter_ms}ms > 8.0ms)."
+            )
+        exp_src_fps = float(shot.get("expected_source_fps", fps))
+        if not shot.get("allow_fps_resample", False) and abs(avg_fps - exp_src_fps) > 1.0:
+            raise ValueError(
+                f"native_capture '{shot['id']}' source fps mismatch "
+                f"(actual_fps={round(avg_fps, 3)} vs expected={exp_src_fps})."
+            )
+        if not shot.get("allow_av_drift", False) and a:
+            if av_start_delta_ms is not None and abs(av_start_delta_ms) > 40.0:
+                raise ValueError(
+                    f"native_capture '{shot['id']}' audio/video start offset {av_start_delta_ms}ms exceeds 40ms!"
+                )
+            if av_dur_delta_ms is not None and abs(av_dur_delta_ms) > 100.0:
+                raise ValueError(
+                    f"native_capture '{shot['id']}' audio/video duration mismatch {av_dur_delta_ms}ms exceeds 100ms!"
+                )
 
         ss = float(shot.get("source_start_sec", 0.0))
         cmd = [
