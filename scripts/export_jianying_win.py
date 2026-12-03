@@ -28,6 +28,10 @@ def find_ffmpeg() -> str:
     hit = shutil.which("ffmpeg")
     if hit:
         return hit
+    local_app = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "Microsoft" / "WinGet" / "Packages"
+    if local_app.exists():
+        for cand in sorted(local_app.rglob("ffmpeg.exe"), reverse=True):
+            return str(cand)
     import imageio_ffmpeg
     return imageio_ffmpeg.get_ffmpeg_exe()
 
@@ -255,15 +259,69 @@ def default_win_jianying_root() -> Path | None:
     return None
 
 
+def timeline_from_edit_plan(plan_path: Path, build_dir: Path) -> dict:
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    ed = plan["edit"]
+    mid = ed["master_id"]
+    clean_plate = build_dir / "edit" / f"{mid}_clean_plate.mp4"
+    vid_only = build_dir / "edit" / f"{mid}_video_only.mp4"
+    plate_mp4 = clean_plate if clean_plate.exists() else vid_only
+    if not plate_mp4.exists():
+        raise FileNotFoundError(f"Missing clean plate or video_only MP4 under {build_dir / 'edit'}")
+
+    audio_mode = ed.get("audio", {}).get("mode", "bgm_foley")
+    master_wav = build_dir / "audio" / "master_mix.wav"
+    stem_bgm = build_dir / "audio" / "stem_bgm.wav"
+    stem_foley = build_dir / "audio" / "stem_foley.wav"
+    bgm_src = master_wav if audio_mode == "passthrough" else (stem_bgm if stem_bgm.exists() else master_wav)
+    sfx = []
+    if audio_mode != "passthrough" and stem_foley.exists():
+        sfx.append({"src": str(stem_foley), "target_frame": 0, "peak_sec": 0.0, "volume": 1.0})
+
+    captions = list(ed.get("workbench_captions") or [])
+    if not captions and plan.get("overlays"):
+        ov_by_id = {o["id"]: o for o in plan["overlays"]}
+        for cl in ed["clips"]:
+            if cl["source_kind"] == "overlay":
+                cp = ov_by_id.get(cl["source_id"], {}).get("copy", {})
+                if cp.get("headline") or cp.get("title"):
+                    captions.append({
+                        "from": cl["edit_range"][0] + int(cp.get("start_frame", 0)),
+                        "to": cl["edit_range"][1],
+                        "title": cp.get("headline") or cp.get("title"),
+                        "sub": cp.get("sub") or cp.get("subline") or "",
+                        "light_bg": plan.get("qa_declarations", {}).get("theme") == "light",
+                    })
+
+    return {
+        "fps": int(plan["fps"]),
+        "width": int(plan["resolution"][0]),
+        "height": int(plan["resolution"][1]),
+        "total_frames": int(ed["total_frames"]),
+        "plate_mp4": str(plate_mp4),
+        "shots": [{"id": cl["clip_id"], "from": cl["edit_range"][0], "to": cl["edit_range"][1]} for cl in ed["clips"]],
+        "captions": captions,
+        "bgm": {"src": str(bgm_src), "volume": 1.0} if bgm_src.exists() else None,
+        "sfx": sfx,
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--timeline", type=Path, required=True)
+    ap.add_argument("--timeline", type=Path, default=None)
+    ap.add_argument("--plan", type=Path, default=None, help="Formal edit-plan.json from film.py")
+    ap.add_argument("--build", type=Path, default=None, help="Build output dir containing edit/ and audio/")
     ap.add_argument("--out", type=Path, required=True, help="Staging output folder for the draft")
     ap.add_argument("--name", type=str, required=True, help="JianYing draft folder name")
     ap.add_argument("--install", action="store_true", help="Install directly into Windows JianYingPro draft root if detected")
     args = ap.parse_args()
 
-    tl = json.loads(args.timeline.read_text(encoding="utf-8"))
+    if args.plan:
+        tl = timeline_from_edit_plan(args.plan.resolve(), (args.build or args.plan.parent).resolve())
+    elif args.timeline:
+        tl = json.loads(args.timeline.read_text(encoding="utf-8"))
+    else:
+        ap.error("Provide either --plan <edit-plan.json> or --timeline <timeline.json>")
     draft_dir = (args.out / args.name).resolve()
     draft_dir.mkdir(parents=True, exist_ok=True)
 

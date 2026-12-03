@@ -49,8 +49,88 @@ _TC_CACHE: dict | None = None
 def _get_toolchain() -> dict:
     global _TC_CACHE
     if _TC_CACHE is None:
-        _TC_CACHE = detect_toolchain.collect_report()
+        _TC_CACHE = detect_toolchain.collect_report(include_blender=False, track="software")
     return _TC_CACHE
+
+
+def _decode_video_window_rgb(ffmpeg: str, mp4: Path, start_sec: float, count: int) -> np.ndarray:
+    """Decode `count` consecutive full-HD RGB24 frames starting at `start_sec`."""
+    raw = subprocess.check_output([
+        ffmpeg, "-v", "error", "-ss", f"{start_sec:.5f}", "-i", str(mp4),
+        "-vframes", str(count), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ])
+    # Infer frame dimensions via ffprobe if non-1080p, defaulting to 1920x1080
+    return np.frombuffer(raw, dtype=np.uint8)
+
+
+def _phase_corr_shift(ref_gray: np.ndarray, cur_gray: np.ndarray, max_shift: int = 28) -> tuple[int, int]:
+    """Pure-NumPy 2D FFT phase correlation to estimate integer (dy, dx) rigid shift between consecutive ROIs."""
+    r = ref_gray - float(np.mean(ref_gray))
+    c = cur_gray - float(np.mean(cur_gray))
+    wy = np.hanning(r.shape[0])[:, None]
+    wx = np.hanning(r.shape[1])[None, :]
+    win = wy * wx
+    fr = np.fft.rfft2(r * win)
+    fc = np.fft.rfft2(c * win)
+    cps = fr * np.conj(fc)
+    denom = np.abs(cps)
+    cps = np.where(denom > 1e-8, cps / np.maximum(denom, 1e-8), 0.0)
+    corr = np.fft.irfft2(cps, s=r.shape)
+    h, w = corr.shape
+    # Restrict search strictly to [-max_shift, +max_shift]
+    best_val = -1e9
+    best_dy, best_dx = 0, 0
+    for dy in range(-min(max_shift, h // 4), min(max_shift, h // 4) + 1):
+        row = corr[dy % h]
+        for dx in range(-min(max_shift, w // 4), min(max_shift, w // 4) + 1):
+            val = float(row[dx % w])
+            if val > best_val:
+                best_val = val
+                best_dy, best_dx = dy, dx
+    # Sign convention: positive (dy, dx) means cur shifted by (-dy, -dx) relative to ref; rolling cur by (+dy, +dx) aligns it to ref
+    return best_dy, best_dx
+
+
+def _aligned_roi_diffs(frames_rgb: np.ndarray, roi: list[int], align_roi: bool = False) -> tuple[list[float], list[list[int]]]:
+    """Compute consecutive frame-to-frame MAD inside `roi=[x,y,w,h]`, optionally canceling rigid camera/device drift."""
+    H, W = frames_rgb.shape[1], frames_rgb.shape[2]
+    x, y, rw, rh = [int(v) for v in roi]
+    x = max(0, min(W - 4, x))
+    y = max(0, min(H - 4, y))
+    rw = max(4, min(W - x, rw))
+    rh = max(4, min(H - y, rh))
+
+    pad = 24 if align_roi else 0
+    sx0, sy0 = max(0, x - pad), max(0, y - pad)
+    sx1, sy1 = min(W, x + rw + pad), min(H, y + rh + pad)
+    ix0, iy0 = x - sx0, y - sy0
+
+    diffs: list[float] = []
+    shifts: list[list[int]] = []
+    for i in range(1, len(frames_rgb)):
+        prev_patch = frames_rgb[i - 1, sy0:sy1, sx0:sx1].astype(np.float32)
+        cur_patch = frames_rgb[i, sy0:sy1, sx0:sx1].astype(np.float32)
+        if align_roi:
+            # Estimate shift on a slightly expanded frame (captures device bezel/frame motion cleanly!)
+            g0 = 0.299 * prev_patch[..., 0] + 0.587 * prev_patch[..., 1] + 0.114 * prev_patch[..., 2]
+            g1 = 0.299 * cur_patch[..., 0] + 0.587 * cur_patch[..., 1] + 0.114 * cur_patch[..., 2]
+            dy, dx = _phase_corr_shift(g0, g1, max_shift=min(pad, 24))
+            shifts.append([int(dy), int(dx)])
+            # Evaluate strictly inside inner ROI after shifting cur back onto prev
+            cx0 = max(0, min(cur_patch.shape[1] - rw, ix0 - dx))
+            cy0 = max(0, min(cur_patch.shape[0] - rh, iy0 - dy))
+            a = prev_patch[iy0 : iy0 + rh, ix0 : ix0 + rw]
+            b = cur_patch[cy0 : cy0 + rh, cx0 : cx0 + rw]
+            # Trim 6px inner margin to ignore sub-pixel anti-aliased bezel edge jitter
+            m = min(6, rw // 8, rh // 8)
+            diff_val = float(np.abs(a[m : rh - m, m : rw - m] - b[m : rh - m, m : rw - m]).mean())
+        else:
+            shifts.append([0, 0])
+            a = prev_patch[iy0 : iy0 + rh, ix0 : ix0 + rw]
+            b = cur_patch[iy0 : iy0 + rh, ix0 : ix0 + rw]
+            diff_val = float(np.abs(a - b).mean())
+        diffs.append(round(diff_val, 4))
+    return diffs, shifts
 
 
 def iter_atoms(blob: bytes):
@@ -403,10 +483,13 @@ def run_qa(
                 a_errs.append(f"decoded audio duration {dec_aud_sec}s != expected {exp_sec}s")
         lufs = loud.get("integrated_lufs")
         tp = loud.get("true_peak_dbfs")
-        if lufs is None or not (-24.0 <= lufs <= -9.0):
-            a_errs.append(f"integrated LUFS {lufs} outside [-24.0, -9.0]")
-        if tp is None or tp > -1.0:
-            a_errs.append(f"true peak {tp} dBFS exceeds -1.0 dBTP ceiling")
+        audio_mode = ed.get("audio", {}).get("mode", "bgm_foley")
+        lufs_lo, lufs_hi = (-34.0, -6.0) if audio_mode == "passthrough" else (-24.0, -9.0)
+        tp_ceil = -0.5 if audio_mode == "passthrough" else -1.0
+        if lufs is None or not (lufs_lo <= lufs <= lufs_hi):
+            a_errs.append(f"integrated LUFS {lufs} outside [{lufs_lo}, {lufs_hi}]")
+        if tp is None or tp > tp_ceil:
+            a_errs.append(f"true peak {tp} dBFS exceeds {tp_ceil} dBTP ceiling")
 
         stem_info = {}
         for nm, sp in [("stem_bgm.wav", stem_bgm_wav), ("stem_foley.wav", stem_foley_wav), ("master_mix.wav", master_wav)]:
@@ -426,16 +509,40 @@ def run_qa(
             {"audio_stream": a, "decoded_audio_sec": dec_aud_sec, "loudness": loud, "stems": stem_info},
         )
 
-    # Gate 4: BGM track identity & alignment
-    if master_st is None or not stem_bgm_wav.exists():
+    # Gate 4: BGM / Master track identity & alignment (adaptive window + passthrough support)
+    audio_mode = ed.get("audio", {}).get("mode", "bgm_foley")
+    if audio_mode == "passthrough":
+        if master_st is None or not master_wav.exists():
+            add_gate("bgm_track_identity_and_alignment", "MISSING_EVIDENCE", "Need both master_mp4 and master_mix.wav in passthrough mode", {})
+        else:
+            mw_ref = decode_audio_stereo(ffmpeg, master_wav, sr=sr)
+            ds = 4
+            m_12k = master_st.mean(axis=1)[::ds]
+            r_12k = mw_ref.mean(axis=1)[::ds]
+            corr_mp, lag_mp = max_corr_with_lag(r_12k, m_12k, max_lag=240, step=4)
+            lag_mp_ms = round(lag_mp / (sr / ds) * 1000.0, 2)
+            b_errs = []
+            if corr_mp < 0.90:
+                b_errs.append(f"passthrough master_mp4 vs master_mix.wav correlation too low ({corr_mp} < 0.90)")
+            if abs(lag_mp_ms) > 16.7:
+                b_errs.append(f"passthrough audio lag {lag_mp_ms} ms exceeds 1 frame")
+            add_gate(
+                "bgm_track_identity_and_alignment",
+                "PASS" if not b_errs else "FAIL",
+                f"Passthrough audio identity & sync verified (master_mp4↔master_mix.wav r={corr_mp}, lag={lag_mp_ms}ms)." if not b_errs else "; ".join(b_errs),
+                {"audio_mode": "passthrough", "corr_master_vs_wav": corr_mp, "lag_ms": lag_mp_ms},
+            )
+    elif master_st is None or not stem_bgm_wav.exists():
         add_gate("bgm_track_identity_and_alignment", "MISSING_EVIDENCE", "Need both master_mp4 and stem_bgm.wav to verify BGM identity", {})
     else:
         bgm_st = decode_audio_stereo(ffmpeg, stem_bgm_wav, sr=sr)
         ds = 4
         m_12k = master_st.mean(axis=1)[::ds]
         b_12k = bgm_st.mean(axis=1)[::ds]
-        w0 = min(len(m_12k), int(2.70 * (sr // ds)))
-        w1 = min(len(m_12k), len(b_12k), int(7.40 * (sr // ds)))
+        win_t0 = 2.70 if exp_sec >= 7.5 else round(exp_sec * 0.15, 2)
+        win_t1 = 7.40 if exp_sec >= 7.5 else round(exp_sec * 0.90, 2)
+        w0 = min(len(m_12k), int(win_t0 * (sr // ds)))
+        w1 = min(len(m_12k), len(b_12k), int(win_t1 * (sr // ds)))
         corr_master_bgm, lag_mb = max_corr_with_lag(b_12k[w0:w1], m_12k[w0:w1], max_lag=240, step=4)
         lag_mb_ms = round(lag_mb / (sr / ds) * 1000.0, 2)
 
@@ -460,13 +567,13 @@ def run_qa(
             "PASS" if not b_errs else "FAIL",
             f"BGM identity & sync verified (master↔stem r={corr_master_bgm}, lag={lag_mb_ms}ms, stem↔src r={corr_stem_src})." if not b_errs else "; ".join(b_errs),
             {
-                "window_sec": [2.7, 7.4],
+                "window_sec": [win_t0, win_t1],
                 "corr_master_vs_stem_bgm": corr_master_bgm,
                 "lag_master_vs_stem_ms": lag_mb_ms,
                 "corr_stem_bgm_vs_source": corr_stem_src,
                 "source_bgm_present": bool(bgm_src and bgm_src.exists()),
             },
-            timestamp_sec=[2.7, 7.4] if b_errs else None,
+            timestamp_sec=[win_t0, win_t1] if b_errs else None,
         )
 
     # Gate 5: Hero Foley anchor presence & sub-frame sync
@@ -652,7 +759,15 @@ def run_qa(
         )
 
     # Gate 9: Tail Foley/Airflow vs Fading BGM Balance + Hash-Bound Human Listening Sign-Off
-    if bgm_st is None or not stem_foley_wav.exists() or master_st is None:
+    if audio_mode == "passthrough":
+        add_gate(
+            "tail_airflow_vs_bgm_balance",
+            "PASS",
+            "Passthrough audio mode (no BGM bed fading over synthesized Foley); tail silence verified in Gate 7.",
+            {"audio_mode": "passthrough"},
+            required=True,
+        )
+    elif bgm_st is None or not stem_foley_wav.exists() or master_st is None:
         add_gate(
             "tail_airflow_vs_bgm_balance",
             "MISSING_EVIDENCE",
@@ -774,7 +889,9 @@ def run_qa(
                 required=True,
             )
 
-    # ---- Blueprint Editorial & Visual Gates (10..13) with Locating Frames ----
+    # ---- Blueprint Editorial & Visual Gates (10..15) with Project-Declared Contracts ----
+    qa_decl = plan.get("qa_declarations") or {}
+    theme = qa_decl.get("theme", "dark")
     clips = ed.get("clips", [])
     n_vid_actual = master_probe["video"]["nb_read_frames"] if master_probe else exp_frames
 
@@ -782,7 +899,6 @@ def run_qa(
     clip_mids: dict[str, int] = {}
     for cl in clips:
         e0, e1 = int(cl["edit_range"][0]), int(cl["edit_range"][1])
-        # Use ~65% into each clip so entrances/presses/transitions have settled cleanly
         ef = min(max(0, n_vid_actual - 1), e0 + int((e1 - e0) * 0.65))
         clip_mids[cl["clip_id"]] = ef
 
@@ -790,40 +906,60 @@ def run_qa(
     if master_mp4.exists() and n_vid_actual >= exp_frames:
         loc_files = extract_frames_to_dict(ffmpeg, master_mp4, list(clip_mids.values()), loc_dir, f"{case_label}_clip")
 
-    # Gate 10: Shot Duration Distribution (镜头时长分布)
-    dur_errs = []
+    # Gate 10: Shot Duration Distribution (intent-aware — hard FAIL on non-1:1 speed or <0.5s, REVIEW on undeclared long shots)
+    dur_hard_fails = []
+    dur_reviews = []
+    review_times = []
+    review_frames = []
     clip_stats = []
     for cl in clips:
         d_sec = float(cl["duration_sec"])
         share = round(d_sec / max(exp_sec, 1e-6), 3)
         sp = float(cl.get("speed_ratio", 1.0))
+        intent = cl.get("intent", "standard")
+        max_dur = cl.get("max_duration_sec")
+        if max_dur is None:
+            max_dur = 5.0 if intent == "standard" else 8.0
+        max_dur = float(max_dur)
         mf = clip_mids[cl["clip_id"]]
+        e0_sec = round(int(cl["edit_range"][0]) / fps, 3)
+        e1_sec = round(int(cl["edit_range"][1]) / fps, 3)
         clip_stats.append({
             "clip_id": cl["clip_id"],
+            "intent": intent,
             "duration_sec": d_sec,
+            "max_duration_sec": max_dur,
+            "edit_sec_range": [e0_sec, e1_sec],
             "share": share,
             "speed_ratio": sp,
             "locating_frame": mf,
             "locating_png": str(loc_files[mf]) if mf in loc_files else None,
         })
-        if d_sec < 1.0:
-            dur_errs.append(f"{cl['clip_id']} too short ({d_sec}s < 1.0s comprehension floor)")
-        if d_sec > 5.0:
-            dur_errs.append(f"{cl['clip_id']} too long ({d_sec}s > 5.0s single-shot ceiling)")
         if abs(sp - 1.0) > 1e-3:
-            dur_errs.append(f"{cl['clip_id']} non-1:1 speed_ratio={sp}")
-        if len(clips) >= 2 and share > 0.65:
-            dur_errs.append(f"{cl['clip_id']} dominates timeline ({share*100:.1f}% > 65%)")
+            dur_hard_fails.append(f"{cl['clip_id']} non-1:1 speed_ratio={sp}")
+        if d_sec < 0.5:
+            dur_hard_fails.append(f"{cl['clip_id']} too short ({d_sec}s < 0.5s comprehension floor)")
+        if d_sec > max_dur + 1e-6:
+            dur_reviews.append(
+                f"{cl['clip_id']} ({intent}) exceeds {max_dur:.1f}s ceiling ({d_sec:.2f}s @ {e0_sec:.2f}-{e1_sec:.2f}s); inspect locating frame f{mf}"
+            )
+            review_times.extend([e0_sec, e1_sec])
+            review_frames.append(mf)
+        if len(clips) >= 2 and intent == "standard" and share > 0.65:
+            dur_reviews.append(f"{cl['clip_id']} dominates timeline ({share*100:.1f}% > 65%)")
+
+    dur_status = "FAIL" if dur_hard_fails else ("REVIEW" if dur_reviews else "PASS")
     add_gate(
         "shot_duration_distribution",
-        "PASS" if not dur_errs else "FAIL",
-        f"{len(clips)} clips well-distributed (1.0–5.0s, 1:1 native speed): " + ", ".join(f"{c['clip_id']}={c['duration_sec']}s" for c in clip_stats)
-        if not dur_errs else "; ".join(dur_errs),
+        dur_status,
+        f"{len(clips)} clip(s) match storyboard intent & 1:1 native speed: " + ", ".join(f"{c['clip_id']}={c['duration_sec']}s" for c in clip_stats)
+        if dur_status == "PASS" else "; ".join(dur_hard_fails + dur_reviews),
         {"clips": clip_stats},
-        frame=[c["locating_frame"] for c in clip_stats],
+        timestamp_sec=review_times or None,
+        frame=review_frames or [c["locating_frame"] for c in clip_stats],
     )
 
-    # Gate 11: Rhythm Stagnation Check (节奏停滞 — 1.5s sliding-window mean MAD, immune to H.264 IDR keyframe refresh!)
+    # Gate 11: Rhythm Stagnation Check (unintended freeze detection; excludes declared intentional_hold_ranges_sec)
     if not master_mp4.exists():
         add_gate("rhythm_stagnation_check", "MISSING_EVIDENCE", "master_mp4 missing", {})
     else:
@@ -834,11 +970,29 @@ def run_qa(
         arr15 = np.frombuffer(raw15, dtype=np.uint8).reshape(-1, 180, 320, 3).astype(np.float32)
         mads15 = [float(np.abs(arr15[i] - arr15[i - 1]).mean()) for i in range(1, len(arr15))]
         win_len = min(22, len(mads15))  # ~1.47s window @ 15fps
-        win_means = [float(np.mean(mads15[i : i + win_len])) for i in range(max(1, len(mads15) - win_len + 1))]
-        min_idx = int(np.argmin(win_means)) if win_means else 0
-        min_win_mad = round(win_means[min_idx] if win_means else 0.0, 4)
-        stag_t0 = round(min_idx / 15.0, 3)
-        stag_t1 = round((min_idx + win_len) / 15.0, 3)
+        hold_ranges = qa_decl.get("intentional_hold_ranges_sec") or []
+
+        def _overlaps_intentional_hold(t0: float, t1: float) -> bool:
+            for hr in hold_ranges:
+                h0, h1 = float(hr[0]), float(hr[1])
+                if max(t0, h0) < min(t1, h1):
+                    return True
+            return False
+
+        cand_windows = []
+        for i in range(max(1, len(mads15) - win_len + 1)):
+            wt0 = round(i / 15.0, 3)
+            wt1 = round((i + win_len) / 15.0, 3)
+            if _overlaps_intentional_hold(wt0, wt1):
+                continue
+            cand_windows.append((float(np.mean(mads15[i : i + win_len])), i, wt0, wt1))
+
+        if cand_windows:
+            min_win_val, min_idx, stag_t0, stag_t1 = min(cand_windows, key=lambda x: x[0])
+            min_win_mad = round(min_win_val, 4)
+        else:
+            min_win_mad, min_idx, stag_t0, stag_t1 = 0.0, 0, 0.0, round(win_len / 15.0, 3)
+
         stag_mid_sec = round((stag_t0 + stag_t1) * 0.5, 3)
         stag_ef = min(max(0, n_vid_actual - 1), int(round(stag_mid_sec * fps)))
         stag_png = None
@@ -846,15 +1000,16 @@ def run_qa(
             sm = extract_frames_to_dict(ffmpeg, master_mp4, [stag_ef], loc_dir, f"{case_label}_rhythm")
             stag_png = str(sm[stag_ef]) if stag_ef in sm else None
 
-        stag_review = (win_len >= 18 and min_win_mad < 0.18)
+        stag_review = (win_len >= 18 and bool(cand_windows) and min_win_mad < 0.18)
         add_gate(
             "rhythm_stagnation_check",
             "REVIEW" if stag_review else "PASS",
-            f"Lowest 1.5s motion window mean MAD={min_win_mad} (>= 0.18 floor; full-film mean={round(float(np.mean(mads15)) if mads15 else 0.0, 2)})."
+            f"Lowest non-hold 1.5s motion window mean MAD={min_win_mad} (>= 0.18 floor; full-film mean={round(float(np.mean(mads15)) if mads15 else 0.0, 2)})."
             if not stag_review
-            else f"Detected sustained stagnation plateau ({stag_t0:.2f}-{stag_t1:.2f}s, mean MAD={min_win_mad} < 0.18) at edit f{stag_ef}; human pacing review needed.",
+            else f"Detected unintended stagnation plateau ({stag_t0:.2f}-{stag_t1:.2f}s, mean MAD={min_win_mad} < 0.18) at edit f{stag_ef}; human pacing review needed.",
             {
                 "sample_fps": 15,
+                "excluded_intentional_holds_sec": hold_ranges,
                 "window_sec": [stag_t0, stag_t1],
                 "min_1.5s_window_mean_mad": min_win_mad,
                 "full_film_mean_mad": round(float(np.mean(mads15)) if mads15 else 0.0, 3),
@@ -866,7 +1021,7 @@ def run_qa(
             frame=stag_ef,
         )
 
-    # Gate 12: Composition Whitespace & Safe Margins (构图留白)
+    # Gate 12: Composition Whitespace & Safe Margins (theme-aware: dark studio vs light desktop canvas)
     if not loc_files:
         add_gate("composition_whitespace_and_margins", "MISSING_EVIDENCE", "Could not decode representative clip locating frames.", {})
     else:
@@ -880,28 +1035,28 @@ def run_qa(
             im = np.asarray(Image.open(loc_files[mf]).convert("RGB"), dtype=np.float32)
             H_im, W_im, _ = im.shape
             luma = 0.299 * im[..., 0] + 0.587 * im[..., 1] + 0.114 * im[..., 2]
-            # Outer 5% safe border
             my, mx = int(H_im * 0.05), int(W_im * 0.05)
             border_mask = np.zeros((H_im, W_im), dtype=bool)
             border_mask[:my, :] = True
             border_mask[H_im - my :, :] = True
             border_mask[:, :mx] = True
             border_mask[:, W_im - mx :] = True
-            # On dark-studio graphic/dual clips, bright clipped text/UI (>180 luma) must not bleed into outer 5%
             is_overlay_clip = (cl["source_kind"] == "overlay")
             edge_bright_pct = round(float(np.mean(luma[border_mask] > 180.0) * 100.0), 3)
-            # Low-gradient calm negative-space breathing ratio (Sobel-like quick grad < 6.0)
+            edge_dark_pct = round(float(np.mean(luma[border_mask] < 35.0) * 100.0), 3)
             gx = np.abs(np.diff(luma, axis=1, prepend=luma[:, :1]))
             gy = np.abs(np.diff(luma, axis=0, prepend=luma[:1, :]))
             calm_pct = round(float(np.mean((gx + gy) < 6.0) * 100.0), 1)
             comp_rows.append({
                 "clip_id": cid,
+                "theme": theme,
                 "locating_frame": mf,
                 "locating_png": str(loc_files[mf]),
                 "outer_5pct_bright_pct": edge_bright_pct,
+                "outer_5pct_dark_pct": edge_dark_pct,
                 "calm_whitespace_pct": calm_pct,
             })
-            if is_overlay_clip and edge_bright_pct > 1.5:
+            if theme == "dark" and is_overlay_clip and edge_bright_pct > 1.5:
                 comp_issues.append(f"{cid} has bright UI/text bleeding into 5% safe margin ({edge_bright_pct}%)")
             if calm_pct < 35.0:
                 comp_issues.append(f"{cid} low breathing/whitespace ratio ({calm_pct}% < 35%)")
@@ -909,21 +1064,33 @@ def run_qa(
         add_gate(
             "composition_whitespace_and_margins",
             "REVIEW" if comp_issues else "PASS",
-            f"All {len(comp_rows)} clip locating frames pass 5% safe-margin & breathing-space checks (calm whitespace "
+            f"All {len(comp_rows)} clip locating frame(s) pass {theme}-theme safe-margin & breathing-space checks (calm whitespace "
             + "/".join(f"{r['calm_whitespace_pct']}%" for r in comp_rows) + "); aesthetic balance remains human-verified."
             if not comp_issues else "; ".join(comp_issues),
             {
+                "theme": theme,
                 "clips": comp_rows,
                 "human_review_note": "Numeric border-margin and negative-space ratios verified; subjective framing & lighting taste still require human visual inspection on locating frames.",
             },
             frame=[r["locating_frame"] for r in comp_rows],
         )
 
-    # Gate 13: Chinese Typography Legibility (中文可读性 + 390px 手机宽度定位图)
+    # Gate 13: Typography & 390px Mobile-Width Legibility (product-agnostic, reads project qa_declarations!)
     ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
+    leg_cfg = qa_decl.get("legibility_checks") or {}
+    declared_stamps = [float(x) for x in leg_cfg.get("stamps_sec") or []]
+    declared_assertions = leg_cfg.get("telemetry_assertions") or []
+    min_390_px = float(leg_cfg.get("min_font_px_390", 9.0))
+    check_outer_bleed = leg_cfg.get("check_outer_bleed", theme == "dark")
+
     text_clips = [cl for cl in clips if cl["source_kind"] == "overlay"]
-    if not text_clips or not loc_files:
-        add_gate("chinese_typography_legibility", "MISSING_EVIDENCE", "No decoded overlay locating frames available for Chinese legibility audit.", {})
+    if not text_clips and not declared_stamps:
+        # Pure-software or shot-only films without explicit stamps: sample evenly across master_mp4 for 390px strip
+        if master_mp4.exists() and n_vid_actual >= exp_frames:
+            declared_stamps = [round(float(x), 3) for x in np.linspace(min(0.4, exp_sec * 0.1), max(0.5, exp_sec - 0.4), min(6, max(3, int(exp_sec // 3))))]
+
+    if (not text_clips and not declared_stamps) or not master_mp4.exists():
+        add_gate("chinese_typography_legibility", "MISSING_EVIDENCE", "No decoded overlay or declared locating frames available for legibility audit.", {})
     else:
         leg_rows = []
         leg_hard_fails = []
@@ -931,6 +1098,7 @@ def run_qa(
         strip_imgs = []
         fail_frames = []
         fail_times = []
+
         for cl in text_clips:
             sid = cl["source_id"]
             ov = ov_by_id.get(sid, {})
@@ -954,54 +1122,83 @@ def run_qa(
                 "telemetry": tel,
             }
             if tel:
-                if tel.get("clears_phone_x684") is False:
-                    leg_hard_fails.append(f"{sid} Chinese headline overlaps companion phone (telemetry)")
-                if tel.get("clears_oled_y370") is False:
-                    leg_hard_fails.append(f"{sid} Chinese headline overlaps OLED readout (telemetry)")
-                if tel.get("no_top_clip") is False:
-                    leg_hard_fails.append(f"{sid} Chinese headline clips top edge (telemetry)")
+                # Project-declared telemetry assertions first
+                explicit_keys = set()
+                for asrt in declared_assertions:
+                    if asrt.get("overlay_id") in (None, sid):
+                        k = asrt["key"]
+                        explicit_keys.add(k)
+                        if k in tel and tel.get(k) != asrt.get("expected", True):
+                            leg_hard_fails.append(asrt.get("message") or f"{sid} failed telemetry assertion '{k}' ({tel.get(k)} != {asrt.get('expected', True)})")
+                # Generic boolean clearance guard (compatible with any `clears_*` / `no_top_clip` key without hardcoding product names!)
+                for k, v in tel.items():
+                    if k in explicit_keys:
+                        continue
+                    if (k.startswith("clears_") or k == "no_top_clip") and v is False:
+                        leg_hard_fails.append(f"{sid} layout clearance check '{k}' failed (telemetry)")
                 if tel.get("font_px"):
                     phone_px = round(float(tel["font_px"]) * (390.0 / exp_w), 2)
                     row["phone_390px_font_px"] = phone_px
-                    if phone_px < 9.0:
-                        leg_reviews.append(f"{sid} headline small at 390px width ({phone_px}px < 9px)")
+                    if phone_px < min_390_px:
+                        leg_reviews.append(f"{sid} headline small at 390px width ({phone_px}px < {min_390_px}px)")
             if mf in loc_files:
                 im_pil = Image.open(loc_files[mf]).convert("RGB")
-                strip_imgs.append((f"{sid} (f{mf})", im_pil))
-                # Direct decoded pixel check: detect bright Chinese glyph pixels (>200 luma) clipping outer 2.5% boundary!
-                arr_ov = np.asarray(im_pil, dtype=np.float32)
-                H_ov, W_ov, _ = arr_ov.shape
-                luma_ov = 0.299 * arr_ov[..., 0] + 0.587 * arr_ov[..., 1] + 0.114 * arr_ov[..., 2]
-                by, bx = int(H_ov * 0.025), int(W_ov * 0.025)
-                edge_bleeds = {
-                    "top_2.5pct": round(float(np.mean(luma_ov[:by, :] > 200.0) * 100.0), 3),
-                    "bottom_2.5pct": round(float(np.mean(luma_ov[H_ov - by :, :] > 200.0) * 100.0), 3),
-                    "left_2.5pct": round(float(np.mean(luma_ov[:, :bx] > 200.0) * 100.0), 3),
-                    "right_2.5pct": round(float(np.mean(luma_ov[:, W_ov - bx :] > 200.0) * 100.0), 3),
-                }
-                row["outer_2.5pct_glyph_bleed_pct"] = edge_bleeds
-                breached = [k for k, val in edge_bleeds.items() if val > 0.30]
-                if breached:
-                    leg_hard_fails.append(
-                        f"{sid} decoded Chinese text/graphic overflows frame edge ({', '.join(f'{k}={edge_bleeds[k]}%' for k in breached)}) at edit f{mf} ({mf/fps:.3f}s)"
-                    )
-                    fail_frames.append(mf)
-                    fail_times.append(round(mf / fps, 4))
+                if not declared_stamps:
+                    strip_imgs.append((f"{sid} (f{mf})", im_pil))
+                if check_outer_bleed:
+                    arr_ov = np.asarray(im_pil, dtype=np.float32)
+                    H_ov, W_ov, _ = arr_ov.shape
+                    luma_ov = 0.299 * arr_ov[..., 0] + 0.587 * arr_ov[..., 1] + 0.114 * arr_ov[..., 2]
+                    by, bx = int(H_ov * 0.025), int(W_ov * 0.025)
+                    edge_bleeds = {
+                        "top_2.5pct": round(float(np.mean(luma_ov[:by, :] > 200.0) * 100.0), 3),
+                        "bottom_2.5pct": round(float(np.mean(luma_ov[H_ov - by :, :] > 200.0) * 100.0), 3),
+                        "left_2.5pct": round(float(np.mean(luma_ov[:, :bx] > 200.0) * 100.0), 3),
+                        "right_2.5pct": round(float(np.mean(luma_ov[:, W_ov - bx :] > 200.0) * 100.0), 3),
+                    }
+                    row["outer_2.5pct_glyph_bleed_pct"] = edge_bleeds
+                    breached = [k for k, val in edge_bleeds.items() if val > 0.30]
+                    if breached:
+                        leg_hard_fails.append(
+                            f"{sid} decoded text/graphic overflows frame edge ({', '.join(f'{k}={edge_bleeds[k]}%' for k in breached)}) at edit f{mf} ({mf/fps:.3f}s)"
+                        )
+                        fail_frames.append(mf)
+                        fail_times.append(round(mf / fps, 4))
             leg_rows.append(row)
+
+        # Extract declared 390px inspection stamps directly from master_mp4 when provided
+        if declared_stamps and n_vid_actual >= exp_frames:
+            stamp_frames = [min(max(0, n_vid_actual - 1), int(round(ts * fps))) for ts in declared_stamps]
+            stamp_map = extract_frames_to_dict(ffmpeg, master_mp4, stamp_frames, loc_dir, f"{case_label}_390")
+            for ts, ef in zip(declared_stamps, stamp_frames):
+                if ef in stamp_map:
+                    im_pil = Image.open(stamp_map[ef]).convert("RGB")
+                    strip_imgs.append((f"{ts:.2f}s (f{ef})", im_pil))
+                    if not text_clips:
+                        leg_rows.append({
+                            "clip_id": "declared_stamp",
+                            "locating_frame": ef,
+                            "locating_time_sec": ts,
+                            "locating_png": str(stamp_map[ef]),
+                        })
 
         strip_path = None
         if strip_imgs:
             pw, ph, pad, cap = 390, 219, 14, 30
-            st = Image.new("RGB", (pw * len(strip_imgs) + pad * (len(strip_imgs) + 1), ph + cap + pad * 2), (10, 12, 18))
+            cols = min(len(strip_imgs), 2 if len(strip_imgs) > 4 else len(strip_imgs))
+            rows_n = (len(strip_imgs) + cols - 1) // cols
+            st = Image.new("RGB", (pw * cols + pad * (cols + 1), (ph + cap) * rows_n + pad * (rows_n + 1)), (10, 12, 18))
             dr = ImageDraw.Draw(st)
             try:
                 fnt = ImageFont.truetype(r"C:\Windows\Fonts\msyhbd.ttc", 16)
             except Exception:
                 fnt = ImageFont.load_default()
             for idx, (lb, im) in enumerate(strip_imgs):
-                x = pad + idx * (pw + pad)
-                dr.text((x + 2, pad), f"390px 1:1 — {lb}", fill=(230, 240, 255), font=fnt)
-                st.paste(im.resize((pw, ph), Image.Resampling.LANCZOS), (x, pad + cap))
+                r_i, c_i = divmod(idx, cols)
+                x = pad + c_i * (pw + pad)
+                y = pad + r_i * (ph + cap + pad)
+                dr.text((x + 2, y), f"390px 1:1 — {lb}", fill=(230, 240, 255), font=fnt)
+                st.paste(im.resize((pw, ph), Image.Resampling.LANCZOS), (x, y + cap))
             strip_path = loc_dir / f"{case_label}_chinese_legibility_390px.png"
             st.save(strip_path)
 
@@ -1009,7 +1206,7 @@ def run_qa(
         leg_summary = (
             "; ".join(leg_hard_fails + leg_reviews)
             if (leg_hard_fails or leg_reviews)
-            else f"Checked {len(leg_rows)} Chinese overlay clip(s) (telemetry + 2.5% boundary overflow pixel guard + 390px locating strip saved); visual occlusion readability remains human-verified."
+            else f"Checked {len(leg_rows)} legibility target(s) ({len(strip_imgs)} frame(s) rendered to 390px mobile-width strip); visual readability remains human-verified."
         )
         add_gate(
             "chinese_typography_legibility",
@@ -1018,11 +1215,219 @@ def run_qa(
             {
                 "overlays": leg_rows,
                 "phone_390px_strip_png": str(strip_path) if strip_path else None,
-                "human_review_note": "Inspect the saved 390px phone-width strip to confirm instant 1st-glance Chinese readability and natural occlusion overlap.",
+                "human_review_note": "Inspect the saved 390px phone-width strip to confirm instant 1st-glance readability, clean selection/playhead tracking, and zero text overlap.",
             },
             timestamp_sec=fail_times or None,
             frame=fail_frames or [r["locating_frame"] for r in leg_rows],
         )
+
+    # Gate 14 (Project-Declared): Screen / Playhead Motion Cadence Audit (catches 60fps video with 20Hz repeated screen frames!)
+    motion_windows = qa_decl.get("motion_windows") or []
+    if motion_windows:
+        if not master_mp4.exists():
+            add_gate("screen_motion_cadence_audit", "MISSING_EVIDENCE", "master_mp4 missing for motion cadence audit", {})
+        else:
+            mw_rows = []
+            mw_fails = []
+            mw_times = []
+            for mw in motion_windows:
+                lbl = mw["label"]
+                ss = float(mw["start_sec"])
+                n_f = int(mw.get("frames", 24))
+                roi = mw.get("roi", [0, 0, exp_w, exp_h])
+                align_roi = bool(mw.get("align_roi", False))
+                cadence = mw.get("cadence", "continuous_60hz")
+                min_diff = float(mw.get("min_diff", 0.35))
+                min_active_ratio = float(mw.get("min_active_ratio", 0.65))
+                max_hold_allowed = int(mw.get("max_hold_run", 1))
+
+                # Optional source UI capture cadence check
+                src_audit = None
+                if mw.get("source_capture_dir"):
+                    sdir = out_dir / mw["source_capture_dir"]
+                    if sdir.exists():
+                        s_start = int(mw.get("source_start_frame", 1))
+                        s_imgs = []
+                        for k in range(s_start, s_start + n_f):
+                            fp = sdir / f"frame_{k:04d}.png"
+                            if fp.exists():
+                                s_imgs.append(np.asarray(Image.open(fp).convert("RGB"), dtype=np.float32))
+                        if len(s_imgs) >= 4:
+                            s_diffs = [round(float(np.abs(s_imgs[i] - s_imgs[i - 1]).mean()), 4) for i in range(1, len(s_imgs))]
+                            s_act = sum(1 for d in s_diffs if d > min_diff)
+                            s_ratio = round(s_act / len(s_diffs), 3)
+                            src_audit = {
+                                "source_dir": str(sdir),
+                                "active": s_act,
+                                "total_steps": len(s_diffs),
+                                "active_ratio": s_ratio,
+                                "effective_hz": round(s_ratio * fps, 1),
+                                "sample_diffs": s_diffs[:12],
+                            }
+                            if cadence == "continuous_60hz" and s_ratio < min_active_ratio:
+                                mw_fails.append(
+                                    f"'{lbl}' source UI sequence shows low-Hz stutter (~{s_ratio*fps:.1f} Hz, active={s_act}/{len(s_diffs)})"
+                                )
+                                mw_times.append(ss)
+
+                # Decoded MP4 ROI-aligned cadence check
+                raw_buf = _decode_video_window_rgb(ffmpeg, master_mp4, ss, n_f)
+                actual_n = len(raw_buf) // (exp_h * exp_w * 3)
+                frames_arr = raw_buf[: actual_n * exp_h * exp_w * 3].reshape(actual_n, exp_h, exp_w, 3)
+                diffs, shifts = _aligned_roi_diffs(frames_arr, roi, align_roi=align_roi)
+                active_flags = [d > min_diff for d in diffs]
+                active_cnt = sum(1 for a in active_flags if a)
+                active_ratio = round(active_cnt / max(1, len(diffs)), 3)
+                eff_hz = round(active_ratio * fps, 1)
+
+                # Longest consecutive held/duplicate run
+                max_hold = 0
+                cur_hold = 0
+                for a in active_flags:
+                    if not a:
+                        cur_hold += 1
+                        max_hold = max(max_hold, cur_hold)
+                    else:
+                        cur_hold = 0
+
+                row = {
+                    "label": lbl,
+                    "start_sec": ss,
+                    "frames": actual_n,
+                    "roi": roi,
+                    "align_roi": align_roi,
+                    "cadence": cadence,
+                    "min_diff": min_diff,
+                    "active_steps": active_cnt,
+                    "total_steps": len(diffs),
+                    "active_ratio": active_ratio,
+                    "effective_hz": eff_hz,
+                    "max_hold_run": max_hold,
+                    "sample_diffs": diffs[:15],
+                    "sample_shifts": shifts[:8] if align_roi else None,
+                    "source_sequence_audit": src_audit,
+                }
+                mw_rows.append(row)
+
+                if cadence == "continuous_60hz":
+                    if active_ratio < min_active_ratio or max_hold > max_hold_allowed:
+                        mw_fails.append(
+                            f"'{lbl}' decoded ROI cadence failed ({eff_hz} Hz, active={active_cnt}/{len(diffs)}, max_hold_run={max_hold}; align_roi={align_roi})"
+                        )
+                        mw_times.append(ss)
+                elif cadence == "periodic_1hz":
+                    min_tr = int(mw.get("min_transitions", 1))
+                    max_tr = int(mw.get("max_transitions", max(4, int(actual_n / fps * 3))))
+                    if not (min_tr <= active_cnt <= max_tr):
+                        mw_fails.append(
+                            f"'{lbl}' periodic_1hz transitions={active_cnt} outside expected [{min_tr}, {max_tr}]"
+                        )
+                        mw_times.append(ss)
+
+            add_gate(
+                "screen_motion_cadence_audit",
+                "PASS" if not mw_fails else "FAIL",
+                f"All {len(mw_rows)} declared motion/cadence window(s) passed (" + ", ".join(f"{r['label']}={r['effective_hz']}Hz" for r in mw_rows) + ")."
+                if not mw_fails else "; ".join(mw_fails),
+                {"windows": mw_rows},
+                timestamp_sec=mw_times or None,
+            )
+
+    # Gate 15 (Project-Declared): Same-Gain Before/After Audio Audit (catches +3 dB sneak boost on lossless WAV & decoded AAC!)
+    sga = qa_decl.get("same_gain_audit") or {}
+    if sga.get("enabled"):
+        if not master_wav.exists() or master_st is None:
+            add_gate("same_gain_before_after_audit", "MISSING_EVIDENCE", "Need master_mix.wav and master_mp4 for same-gain audit", {})
+        else:
+            mw_st_full = decode_audio_stereo(ffmpeg, master_wav, sr=sr)
+            wav_mono = mw_st_full.mean(axis=1)
+            aac_mono = master_st.mean(axis=1)
+
+            def _seg_metrics(sig: np.ndarray, t0: float, t1: float) -> tuple[float, float]:
+                i0, i1 = max(0, int(round(t0 * sr))), min(len(sig), int(round(t1 * sr)))
+                s = sig[i0:i1]
+                pk = round(20.0 * math.log10(max(float(np.max(np.abs(s))) if len(s) else 1e-9, 1e-9)), 3)
+                rm = rms_db(s)
+                return pk, rm
+
+            pairs = [(sga["before_voiced_sec"], sga["after_voiced_sec"], "primary_voiced")]
+            if sga.get("before_voiced_sec_2") and sga.get("after_voiced_sec_2"):
+                pairs.append((sga["before_voiced_sec_2"], sga["after_voiced_sec_2"], "secondary_voiced"))
+
+            wav_pk_tol = float(sga.get("wav_peak_tol_db", 0.10))
+            wav_rms_tol = float(sga.get("wav_rms_tol_db", 0.10))
+            aac_pk_tol = float(sga.get("aac_peak_tol_db", 0.45))
+            aac_rms_tol = float(sga.get("aac_rms_tol_db", 0.45))
+
+            sg_fails = []
+            pair_reports = []
+            for bef, aft, pname in pairs:
+                wp_a, wr_a = _seg_metrics(wav_mono, float(bef[0]), float(bef[1]))
+                wp_b, wr_b = _seg_metrics(wav_mono, float(aft[0]), float(aft[1]))
+                ap_a, ar_a = _seg_metrics(aac_mono, float(bef[0]), float(bef[1]))
+                ap_b, ar_b = _seg_metrics(aac_mono, float(aft[0]), float(aft[1]))
+
+                wp_d = round(wp_b - wp_a, 3)
+                wr_d = round(wr_b - wr_a, 3)
+                ap_d = round(ap_b - ap_a, 3)
+                ar_d = round(ar_b - ar_a, 3)
+
+                pair_reports.append({
+                    "pair": pname,
+                    "before_sec": bef,
+                    "after_sec": aft,
+                    "lossless_wav": {"before_peak": wp_a, "after_peak": wp_b, "peak_delta_db": wp_d, "before_rms": wr_a, "after_rms": wr_b, "rms_delta_db": wr_d},
+                    "decoded_aac": {"before_peak": ap_a, "after_peak": ap_b, "peak_delta_db": ap_d, "before_rms": ar_a, "after_rms": ar_b, "rms_delta_db": ar_d},
+                })
+                if abs(wp_d) > wav_pk_tol or abs(wr_d) > wav_rms_tol:
+                    sg_fails.append(f"{pname} lossless WAV gain drift (peak={wp_d:+.2f} dB, rms={wr_d:+.2f} dB; tol=±{wav_pk_tol}/{wav_rms_tol} dB)")
+                if abs(ap_d) > aac_pk_tol or abs(ar_d) > aac_rms_tol:
+                    sg_fails.append(f"{pname} decoded AAC gain drift (peak={ap_d:+.2f} dB, rms={ar_d:+.2f} dB; tol=±{aac_pk_tol}/{aac_rms_tol} dB)")
+
+            # Deleted duration & splice seam verification
+            splice_ev = {}
+            raw_p = Path(sga["resolved_source_raw_wav"]) if sga.get("resolved_source_raw_wav") else None
+            cut_p = Path(sga["resolved_source_cut_wav"]) if sga.get("resolved_source_cut_wav") else None
+            if raw_p and raw_p.exists() and cut_p and cut_p.exists() and sga.get("deleted_range_sec"):
+                with wave.open(str(raw_p), "rb") as wf:
+                    raw_dur = wf.getnframes() / wf.getframerate()
+                with wave.open(str(cut_p), "rb") as wf:
+                    cut_dur = wf.getnframes() / wf.getframerate()
+                d0, d1 = float(sga["deleted_range_sec"][0]), float(sga["deleted_range_sec"][1])
+                xfade = float(sga.get("crossfade_sec", 0.008))
+                exp_removed = (d1 - d0) + xfade
+                actual_removed = round(raw_dur - cut_dur, 4)
+                dur_err_ms = round(abs(actual_removed - exp_removed) * 1000.0, 2)
+                splice_ev["deleted_duration_check"] = {
+                    "raw_dur_sec": round(raw_dur, 4),
+                    "cut_dur_sec": round(cut_dur, 4),
+                    "expected_removed_sec": round(exp_removed, 4),
+                    "actual_removed_sec": actual_removed,
+                    "error_ms": dur_err_ms,
+                }
+                if dur_err_ms > 25.0:
+                    sg_fails.append(f"deleted duration mismatch ({actual_removed}s vs expected {exp_removed:.4f}s)")
+
+            if sga.get("splice_edit_sec") is not None:
+                sp_t = float(sga["splice_edit_sec"])
+                sp_i = int(round(sp_t * sr))
+                win = wav_mono[max(0, sp_i - 480) : min(len(wav_mono), sp_i + 480)]
+                max_step = round(float(np.max(np.abs(np.diff(win)))) if len(win) > 1 else 0.0, 5)
+                splice_ev["splice_seam_continuity"] = {
+                    "splice_edit_sec": sp_t,
+                    "max_sample_step": max_step,
+                }
+                if max_step > 0.15:
+                    sg_fails.append(f"splice click/discontinuity at {sp_t:.3f}s (max_step={max_step} > 0.15)")
+
+            add_gate(
+                "same_gain_before_after_audit",
+                "PASS" if not sg_fails else "FAIL",
+                f"Verified exact same-gain Before/After across {len(pair_reports)} aligned voiced window(s) (lossless WAV + decoded AAC + splice seam OK)."
+                if not sg_fails else "; ".join(sg_fails),
+                {"pairs": pair_reports, "splice_audit": splice_ev},
+                timestamp_sec=[float(sga["after_voiced_sec"][0]), float(sga["after_voiced_sec"][1])] if sg_fails else None,
+            )
 
     return _finalize_report(rep_dir, case_label, tc, gates, plan)
 

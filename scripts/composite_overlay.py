@@ -33,11 +33,13 @@ def verify_rgba_transparency(png_path: Path) -> dict:
 
 
 def composite_overlay(plan: dict, out_dir: Path, overlay_id: str) -> dict:
-    tc = detect_toolchain.collect_report()
+    tc = detect_toolchain.collect_report(include_blender=False, track=plan.get("track", "hybrid"))
     ff = tc["ffmpeg"]["executable"]
     ffprobe = tc["ffprobe"]
     if not ff:
         raise RuntimeError("FFmpeg not found")
+
+    import assemble_edit as edit_mod
 
     ov = next((o for o in plan.get("overlays", []) if o["id"] == overlay_id), None)
     if not ov:
@@ -105,6 +107,39 @@ def composite_overlay(plan: dict, out_dir: Path, overlay_id: str) -> dict:
             "-framerate", str(fps), "-start_number", "1", "-i", str(plate_dir / "display_%04d.png"),
             "-framerate", str(fps), "-start_number", "1", "-i", str(ov_dir / "frame_%04d.png"),
             "-framerate", str(fps), "-start_number", "1", "-i", str(matte_dir / "matte_%04d.png"),
+            "-filter_complex", filter_complex,
+            "-map", "[vout]",
+            "-frames:v", str(dur),
+            "-c:v", "libx264", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+            "-preset", "medium", "-crf", "15", "-profile:v", "high", "-level:v", "4.2",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-movflags", "+faststart",
+            str(tmp),
+        ]
+    elif ov["kind"] == "foreground_overlay":
+        plate_sid = ov["plate_shot_id"]
+        plate_dir, plate_pat = edit_mod.resolve_shot_plate(plan, out_dir, plate_sid)
+        for i in range(1, dur + 1):
+            if not (plate_dir / (plate_pat % i)).exists():
+                raise FileNotFoundError(f"Missing plate frame {plate_dir / (plate_pat % i)}")
+
+        comp_key = hashlib.sha256(json.dumps({
+            "overlay_sha256": ov_manifest["sequence_sha256"],
+            "plate_shot_id": plate_sid,
+            "kind": ov["kind"],
+        }, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+        filter_complex = (
+            f"[0:v]scale={w}:{h}:flags=lanczos,format=rgba[bg];"
+            f"[1:v]scale={w}:{h}:flags=lanczos,format=rgba[ov];"
+            "[bg][ov]overlay=0:0:shortest=1:format=rgb,"
+            "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+            "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]"
+        )
+        cmd = [
+            ff, "-v", "error", "-y",
+            "-framerate", str(fps), "-start_number", "1", "-i", str(plate_dir / plate_pat),
+            "-framerate", str(fps), "-start_number", "1", "-i", str(ov_dir / "frame_%04d.png"),
             "-filter_complex", filter_complex,
             "-map", "[vout]",
             "-frames:v", str(dur),

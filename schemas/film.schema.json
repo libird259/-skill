@@ -1,11 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "apple-product-film v3.0 Film Specification Schema",
+  "title": "apple-product-film v3.1 Unified Film Specification Schema (cycles_scene | web_capture | native_capture)",
   "type": "object",
-  "required": ["schema_version", "project_id", "fps", "resolution", "audio_sample_rate", "products", "shots"],
+  "required": ["schema_version", "project_id", "fps", "resolution", "audio_sample_rate", "shots"],
   "properties": {
-    "schema_version": { "const": "3.0" },
+    "schema_version": { "enum": ["3.0", "3.1"] },
     "project_id": { "type": "string", "minLength": 1 },
+    "track": { "enum": ["hardware", "software", "hybrid"] },
     "fps": { "const": 60 },
     "resolution": {
       "type": "array",
@@ -24,8 +25,11 @@
     },
     "products": {
       "type": "object",
+      "description": "Optional 3D product specs; required only when at least one shot uses a 3D Cycles kind.",
       "additionalProperties": { "type": "string" }
     },
+    "copy_path": { "type": "string" },
+    "product_specs_path": { "type": "string" },
     "ui_sources": {
       "type": "object",
       "additionalProperties": {
@@ -33,9 +37,11 @@
         "required": ["html_path", "width", "height", "dpr"],
         "properties": {
           "html_path": { "type": "string" },
+          "static_root": { "type": "string" },
           "width": { "type": "integer", "minimum": 64 },
           "height": { "type": "integer", "minimum": 64 },
           "dpr": { "type": "number", "minimum": 1 },
+          "clock_mode": { "enum": ["frame_callback", "virtual_60hz"] },
           "is_demo_ui": { "type": "boolean" },
           "note": { "type": "string" }
         }
@@ -46,22 +52,53 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": ["id", "kind", "duration_frames", "samples", "shutter_angle_deg", "camera", "studio", "instances"],
+        "required": ["id", "kind", "duration_frames"],
         "properties": {
           "id": { "type": "string", "minLength": 1 },
-          "kind": { "enum": ["hardware_macro", "dual_device_studio"] },
+          "kind": {
+            "enum": [
+              "cycles_scene",
+              "hardware_macro",
+              "dual_device_studio",
+              "web_capture",
+              "native_capture"
+            ]
+          },
           "description": { "type": "string" },
           "duration_frames": { "type": "integer", "minimum": 1 },
           "motion_pad_before": { "type": "integer", "minimum": 0 },
           "motion_pad_after": { "type": "integer", "minimum": 0 },
           "samples": { "type": "integer", "minimum": 8 },
           "shutter_angle_deg": { "type": "number", "minimum": 0, "maximum": 360 },
-          "instances": { "type": "array", "minItems": 1 },
+          "instances": { "type": "array" },
           "camera": { "type": "object" },
           "studio": { "type": "object" },
           "events": { "type": "array" },
-          "ui_bindings": { "type": "array" }
+          "ui_bindings": { "type": "array" },
+          "ui_source_id": { "type": "string" },
+          "capture_script": { "type": "string" },
+          "capture_frames_dir": { "type": "string" },
+          "source_video": { "type": "string" },
+          "source_sequence_dir": { "type": "string" },
+          "source_pattern": { "type": "string" },
+          "source_start_sec": { "type": "number", "minimum": 0 },
+          "expected_source_fps": { "type": "number", "minimum": 1 },
+          "background_color": { "type": "string" }
         }
+      }
+    },
+    "overlays": { "type": "array" },
+    "edit": { "type": "object" },
+    "qa_declarations": {
+      "type": "object",
+      "description": "Project-declared QA expectations (theme, motion_windows, same_gain_audit, legibility_checks, intentional_hold_ranges_sec).",
+      "properties": {
+        "theme": { "enum": ["dark", "light"] },
+        "intentional_hold_ranges_sec": { "type": "array" },
+        "motion_windows": { "type": "array" },
+        "same_gain_audit": { "type": "object" },
+        "legibility_checks": { "type": "object" },
+        "must_clear_regions": { "type": "array" }
       }
     }
   }

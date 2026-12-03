@@ -1,14 +1,37 @@
 #!/usr/bin/env python3
-"""apple-product-film v3.0 Public CLI (Module 1: plan | capture | render | encode | build | verify).
+"""apple-product-film v3.1 Unified Public CLI Entrypoint.
 
-Example:
-  python scripts/film.py build --project examples/fan/film.json --out build/fan_run --shot macro_press --batch-size 40
+One entrypoint for ALL three tracks (`hardware` | `software` | `hybrid`) and ALL three shot sources
+(`cycles_scene` | `web_capture` | `native_capture`), NEVER probing or launching Blender unless the
+project actually contains 3D Cycles shots.
+
+Commands:
+  check             Probe local toolchain (`--track software|hardware|hybrid`)
+  install           Install this Skill cleanly into a target skills dir (strips cache/build + leak check)
+  plan              Compile film.json -> edit-plan.json
+  capture           Capture 3D UI bindings, web_capture shots, or import/validate native_capture sources
+  render            Render 3D Cycles OptiX shots (no-op for web_capture / native_capture)
+  encode            Encode individual shot MP4s (works for all 3 shot kinds)
+  build             capture -> render (3D only) -> encode -> verify
+  verify            Verify shot artifacts & MP4 technical compliance
+  matte             Extract 32-bit Cryptomatte alpha mattes (3D behind-subject overlays)
+  overlay           Render transparent 32-bit RGBA HTML/SVG overlays via Headless Chrome
+  composite         Composite overlay MP4 previews
+  build-overlay     matte -> overlay -> composite
+  mix               Mix 48 kHz stems (`bgm_foley` or `passthrough` 0.0 dB)
+  assemble          Assemble single-generation BT.709 Master MP4, Foley-only MP4, and Clean Plate MP4
+  build-edit        mix -> assemble
+  qa                Run automated tri-state QA (`PASS` / `REVIEW` / `FAIL`)
+  export-workbench  Bridge clean plate + editable captions + audio to video-shotcraft Motion Workbench
+  export-jianying   Export editable multi-track Windows JianYing draft
 """
 from __future__ import annotations
 from pathlib import Path
 import argparse
 import hashlib
 import json
+import os
+import re
 import shutil
 import struct
 import subprocess
@@ -16,6 +39,7 @@ import sys
 import time
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+SKILL_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import detect_toolchain  # noqa: E402
@@ -25,6 +49,10 @@ import composite_overlay as comp_mod  # noqa: E402
 import mix_audio as mix_mod  # noqa: E402
 import assemble_edit as edit_mod  # noqa: E402
 import verify_master_mp4 as qa_mod  # noqa: E402
+
+CORE_LEAK_RE = re.compile(
+    r"(C:\\Users\\libird|d:\\gemini|D:/gemini|fan_ppt|apple_flagship|clears_phone_x684|clears_oled_y370|keycap_bottom_out|phone_touch_g3)"
+)
 
 
 def load_plan(project: Path, out_dir: Path, recompile: bool = True) -> dict:
@@ -43,13 +71,215 @@ def select_shots(plan: dict, shot_id: str | None) -> list[dict]:
     return hits
 
 
+def _parse_ratio(frac: str | None) -> float:
+    if not frac or frac == "0/0":
+        return 0.0
+    if "/" in frac:
+        a, b = frac.split("/", 1)
+        return float(a) / max(float(b), 1e-9)
+    return float(frac)
+
+
+def import_native_capture(plan: dict, out_dir: Path, shot: dict) -> dict:
+    """Import and audit a native app screen recording (MP4/MOV/MKV) or external frame sequence."""
+    tc = detect_toolchain.collect_report(include_blender=False, track=plan.get("track", "software"))
+    ffmpeg = tc["ffmpeg"]["executable"]
+    ffprobe = tc["ffprobe"]
+    if not ffmpeg or not ffprobe:
+        raise RuntimeError("FFmpeg & ffprobe required for native_capture import")
+
+    project_root = Path(plan["project_root"])
+    seq_dir = out_dir / shot["plate_rel_dir"]
+    manifest_path = seq_dir / "capture_manifest.json"
+    dur = int(shot["duration_frames"])
+    fps = int(plan["fps"])
+    w, h = int(plan["resolution"][0]), int(plan["resolution"][1])
+    expected_sig = shot["cache_key"]
+
+    if manifest_path.exists():
+        old = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if old.get("cache_key") == expected_sig and old.get("frame_count") == dur:
+            if all((seq_dir / f"frame_{i:04d}.png").exists() for i in range(1, dur + 1)):
+                print(f"[native_capture] Cache HIT ({expected_sig}): {shot['plate_rel_dir']} ({dur} frames)")
+                return old
+
+    if seq_dir.exists():
+        shutil.rmtree(seq_dir)
+    seq_dir.mkdir(parents=True, exist_ok=True)
+
+    probe_summary: dict = {"kind": "native_capture"}
+    if shot.get("source_video_rel"):
+        src_vid = (project_root / shot["source_video_rel"]).resolve()
+        raw = subprocess.check_output(
+            [
+                ffprobe, "-v", "error", "-count_frames",
+                "-show_entries",
+                "stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,nb_read_frames,start_time,duration,sample_rate,channels:format=duration,start_time",
+                "-of", "json", str(src_vid),
+            ],
+            text=True, encoding="utf-8",
+        )
+        info = json.loads(raw)
+        v = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), None)
+        a = next((s for s in info.get("streams", []) if s.get("codec_type") == "audio"), None)
+        if not v:
+            raise ValueError(f"native_capture '{shot['id']}' source video has no video stream: {src_vid}")
+
+        r_fps = _parse_ratio(v.get("r_frame_rate"))
+        avg_fps = _parse_ratio(v.get("avg_frame_rate"))
+        is_cfr = abs(r_fps - avg_fps) < 0.25
+        av_start_delta_ms = None
+        av_dur_delta_ms = None
+        if a:
+            v_st = float(v.get("start_time") or 0.0)
+            a_st = float(a.get("start_time") or 0.0)
+            av_start_delta_ms = round((a_st - v_st) * 1000.0, 2)
+            v_du = float(v.get("duration") or info.get("format", {}).get("duration") or 0.0)
+            a_du = float(a.get("duration") or v_du)
+            av_dur_delta_ms = round((a_du - v_du) * 1000.0, 2)
+
+        # Sample packet timestamps to verify monotonic PTS and detect dropped/duplicated frames
+        pts_raw = subprocess.check_output(
+            [
+                ffprobe, "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "frame=pts_time", "-of", "csv=p=0",
+                "-read_intervals", f"{shot.get('source_start_sec', 0.0)}%+{dur / fps + 0.5:.3f}",
+                str(src_vid),
+            ],
+            text=True, encoding="utf-8",
+        )
+        pts_vals = [float(x) for x in pts_raw.splitlines() if x.strip() and x.strip() != "N/A"]
+        pts_diffs = [round((pts_vals[i] - pts_vals[i - 1]) * 1000.0, 3) for i in range(1, len(pts_vals))]
+        monotonic_pts = all(d > 0.0 for d in pts_diffs)
+        max_pts_jitter_ms = round(max((abs(d - (1000.0 / max(avg_fps, 1.0))) for d in pts_diffs), default=0.0), 3)
+
+        probe_summary.update({
+            "source_video": str(src_vid),
+            "source_width": int(v.get("width", 0)),
+            "source_height": int(v.get("height", 0)),
+            "r_frame_rate": v.get("r_frame_rate"),
+            "avg_frame_rate": v.get("avg_frame_rate"),
+            "actual_fps": round(avg_fps, 3),
+            "is_cfr": is_cfr,
+            "monotonic_pts": monotonic_pts,
+            "max_pts_jitter_ms": max_pts_jitter_ms,
+            "has_audio": bool(a),
+            "av_start_delta_ms": av_start_delta_ms,
+            "av_duration_delta_ms": av_dur_delta_ms,
+        })
+        if not monotonic_pts:
+            raise ValueError(f"native_capture '{shot['id']}' has non-monotonic video PTS timestamps!")
+
+        ss = float(shot.get("source_start_sec", 0.0))
+        cmd = [
+            ffmpeg, "-y", "-v", "error",
+            "-ss", f"{ss:.6f}", "-i", str(src_vid),
+            "-vf", f"fps={fps},scale={w}:{h}:flags=lanczos,format=rgb24",
+            "-frames:v", str(dur),
+            str(seq_dir / "frame_%04d.png"),
+        ]
+        subprocess.run(cmd, check=True)
+    else:
+        src_dir = (project_root / shot["source_sequence_rel"]).resolve()
+        pat = shot.get("source_pattern", "frame_%04d.png")
+        cmd = [
+            ffmpeg, "-y", "-v", "error",
+            "-framerate", str(shot.get("expected_source_fps", fps)),
+            "-start_number", "1", "-i", str(src_dir / pat),
+            "-vf", f"fps={fps},scale={w}:{h}:flags=lanczos,format=rgb24",
+            "-frames:v", str(dur),
+            str(seq_dir / "frame_%04d.png"),
+        ]
+        subprocess.run(cmd, check=True)
+        probe_summary.update({"source_sequence_dir": str(src_dir), "source_pattern": pat, "actual_fps": fps, "is_cfr": True, "monotonic_pts": True})
+
+    actual_count = sum(1 for i in range(1, dur + 1) if (seq_dir / f"frame_{i:04d}.png").exists())
+    if actual_count != dur:
+        raise RuntimeError(f"native_capture '{shot['id']}' extracted {actual_count}/{dur} frames")
+
+    sha = hashlib.sha256()
+    for i in range(1, dur + 1):
+        sha.update((seq_dir / f"frame_{i:04d}.png").read_bytes())
+
+    manifest = {
+        "shot_id": shot["id"],
+        "shot_kind": "native_capture",
+        "cache_key": expected_sig,
+        "width": w,
+        "height": h,
+        "fps": fps,
+        "frame_count": actual_count,
+        "sequence_sha256": sha.hexdigest(),
+        "source_audit": probe_summary,
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(
+        f"[native_capture] Imported {actual_count} PNG frames ({w}x{h} @ {fps}fps; "
+        f"src_fps={probe_summary.get('actual_fps')}, cfr={probe_summary.get('is_cfr')}, "
+        f"av_start_delta_ms={probe_summary.get('av_start_delta_ms')}) -> {seq_dir}"
+    )
+    return manifest
+
+
 def run_capture(plan: dict, out_dir: Path, shot_id: str | None) -> None:
     node = shutil.which("node")
-    if not node:
-        raise RuntimeError("Node.js not found in PATH")
     cap_script = SCRIPT_DIR / "capture_ui.mjs"
+    project_root = Path(plan["project_root"])
+
     for shot in select_shots(plan, shot_id):
+        skind = shot["kind"]
+
+        if skind == "native_capture":
+            import_native_capture(plan, out_dir, shot)
+            continue
+
+        if skind == "web_capture":
+            if not node:
+                raise RuntimeError("Node.js not found in PATH")
+            seq_dir = out_dir / shot["plate_rel_dir"]
+            manifest_path = seq_dir / "capture_manifest.json"
+            expected_sig = shot["cache_key"]
+            dur = int(shot["duration_frames"])
+
+            if manifest_path.exists():
+                old = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if old.get("cache_key") == expected_sig and old.get("frame_count") == dur:
+                    if all((seq_dir / f"frame_{i:04d}.png").exists() for i in range(1, dur + 1)):
+                        print(f"[capture:web] Cache HIT ({expected_sig}): {shot['plate_rel_dir']} ({dur} frames)")
+                        continue
+
+            if seq_dir.exists():
+                shutil.rmtree(seq_dir)
+            seq_dir.mkdir(parents=True, exist_ok=True)
+
+            if shot.get("capture_script_rel"):
+                custom = (project_root / shot["capture_script_rel"]).resolve()
+                cmd = [
+                    node, str(custom),
+                    "--plan", str(out_dir / "edit-plan.json"),
+                    "--shot", shot["id"],
+                    "--out", str(seq_dir),
+                    "--skill-dir", str(SKILL_ROOT),
+                    "--cache-key", expected_sig,
+                ]
+                print(f"[capture:web] Running project virtual-60Hz capture script '{shot['capture_script_rel']}' ({dur} frames)...")
+                subprocess.run(cmd, check=True)
+            else:
+                cmd = [
+                    node, str(cap_script),
+                    "--plan", str(out_dir / "edit-plan.json"),
+                    "--shot", shot["id"],
+                    "--out", str(seq_dir),
+                    "--cache-key", expected_sig,
+                ]
+                print(f"[capture:web] Capturing web app '{shot['ui_source_id']}' for shot '{shot['id']}' ({dur} frames)...")
+                subprocess.run(cmd, check=True)
+            continue
+
+        # 3D Cycles shot UI bindings
         for ub in shot.get("ui_bindings", []):
+            if not node:
+                raise RuntimeError("Node.js not found in PATH")
             seq_dir = out_dir / ub["sequence_rel_dir"]
             manifest_path = seq_dir / "capture_manifest.json"
             ui_spec = plan["ui_sources"][ub["ui_source_id"]]
@@ -144,17 +374,23 @@ def run_render(
     batch_size: int,
     allow_cpu_preview: bool = False,
 ) -> None:
-    tc = detect_toolchain.collect_report()
+    shots = select_shots(plan, shot_id)
+    shots_3d = [s for s in shots if s.get("is_3d", s.get("kind") in plan_mod.HARDWARE_SHOT_KINDS)]
+    if not shots_3d:
+        print("[render] Skipped Blender: selected shot(s) contain no 3D Cycles scenes (software/native track).")
+        return
+
+    tc = detect_toolchain.collect_report(include_blender=True, track=plan.get("track", "hybrid"))
     blender = tc["blender"]["executable"]
     if not blender:
-        raise RuntimeError("Blender 4.5 LTS executable not found")
+        raise RuntimeError("Blender 4.5 LTS executable not found (required for 3D Cycles shots)")
     if not preview and not tc["stage_readiness"]["render_final_optix"]:
-        raise RuntimeError("OptiX device probe FAILED! Final hardware render aborted per v3.0 contract.")
+        raise RuntimeError("OptiX device probe FAILED! Final hardware render aborted per v3.1 contract.")
     if preview and not tc["stage_readiness"]["render_final_optix"] and not allow_cpu_preview:
         raise RuntimeError("OptiX not available; pass --allow-cpu-preview explicitly for CPU test preview.")
 
     entry = SCRIPT_DIR / "cycles_studio_template.py"
-    for shot in select_shots(plan, shot_id):
+    for shot in shots_3d:
         dur = shot["duration_frames"]
         s_local = 0 if start_local is None else max(0, start_local)
         e_local = dur if end_local is None else min(dur, end_local)
@@ -167,7 +403,6 @@ def run_render(
         shot_dir.mkdir(parents=True, exist_ok=True)
         cache_key = effective_render_cache_key(plan, out_dir, shot, variant, samples, res_scale)
 
-        # Invalidate stale cache marker if inputs changed!
         key_file = shot_dir / "cache_key.txt"
         if key_file.exists() and key_file.read_text(encoding="utf-8").strip() != cache_key:
             print(f"[render] Input change detected for {shot['id']} ({variant}): invalidating stale cache ({key_file.read_text().strip()} -> {cache_key})")
@@ -177,7 +412,6 @@ def run_render(
                     shutil.rmtree(sp)
         key_file.write_text(cache_key, encoding="utf-8")
 
-        # Determine exact pending Blender frames [s_local+1 .. e_local]
         requested_bframes = list(range(s_local + 1, e_local + 1))
         pending = [bf for bf in requested_bframes if not frame_is_complete(shot_dir, bf, cache_key)]
         skipped = len(requested_bframes) - len(pending)
@@ -187,7 +421,6 @@ def run_render(
             print(f"[render] All {len(requested_bframes)} frames already up-to-date for {shot['id']} ({variant})")
             continue
 
-        # Chunk contiguous pending frames into batches so each Blender run stays fast & resumable
         batches: list[list[int]] = []
         cur: list[int] = []
         for bf in pending:
@@ -252,7 +485,6 @@ def run_render(
             if rc != 0:
                 raise RuntimeError(f"Blender failed on frames [{bf_start}..{bf_end}] (exit {rc}); check log in {shot_dir}")
 
-            # Verify every frame in batch actually landed cleanly
             missing = [bf for bf in batch if not frame_is_complete(shot_dir, bf, cache_key)]
             if missing:
                 raise RuntimeError(f"Render incomplete! Missing frames after Blender exit: {missing[:10]}")
@@ -270,19 +502,29 @@ def run_render(
             print(f"[render] Batch {bi}/{len(batches)} done: {n_frames} frames in {elapsed}s ({elapsed/n_frames:.2f}s/f) | sampled VRAM={peak_vram} MiB")
 
 
-def run_encode(plan: dict, out_dir: Path, shot_id: str | None, variant: str, preview: bool) -> list[Path]:
-    tc = detect_toolchain.collect_report()
+def run_encode(plan: dict, out_dir: Path, shot_id: str | None, variant: str, preview: bool, start_local: int | None = None, end_local: int | None = None) -> list[Path]:
+    tc = detect_toolchain.collect_report(include_blender=False, track=plan.get("track", "hybrid"))
     ff = tc["ffmpeg"]["executable"]
     if not ff:
         raise RuntimeError("FFmpeg executable not found")
     outputs = []
+    w, h = int(plan["resolution"][0]), int(plan["resolution"][1])
+
     for shot in select_shots(plan, shot_id):
-        shot_dir = shot_variant_dir(out_dir, shot["id"], variant, preview)
-        disp_dir = shot_dir / "display"
-        dur = shot["duration_frames"]
-        missing = [f for f in range(1, dur + 1) if not (disp_dir / f"display_{f:04d}.png").exists()]
+        is_3d = shot.get("is_3d", shot.get("kind") in plan_mod.HARDWARE_SHOT_KINDS)
+        if is_3d:
+            shot_dir = shot_variant_dir(out_dir, shot["id"], variant, preview)
+            seq_dir, pat = shot_dir / "display", "display_%04d.png"
+        else:
+            seq_dir, pat = edit_mod.resolve_shot_plate(plan, out_dir, shot["id"])
+
+        dur_full = int(shot["duration_frames"])
+        s0 = 0 if start_local is None else max(0, start_local)
+        s1 = dur_full if end_local is None else min(dur_full, end_local)
+        dur = s1 - s0
+        missing = [f for f in range(s0 + 1, s1 + 1) if not (seq_dir / (pat % f)).exists()]
         if missing:
-            raise FileNotFoundError(f"Cannot encode {shot['id']} ({variant}): missing {len(missing)} display frames (first: {missing[:5]})")
+            raise FileNotFoundError(f"Cannot encode {shot['id']} ({variant}): missing {len(missing)} frames (first: {pat % missing[0]})")
 
         mp4_dir = out_dir / "mp4"
         mp4_dir.mkdir(parents=True, exist_ok=True)
@@ -290,17 +532,20 @@ def run_encode(plan: dict, out_dir: Path, shot_id: str | None, variant: str, pre
         target = mp4_dir / f"{shot['id']}{suffix}.mp4"
         tmp = mp4_dir / f".{shot['id']}{suffix}.tmp.mp4"
 
+        vf_scale = f"scale={w // 2}:{h // 2}:flags=lanczos," if (preview and not is_3d) else (f"scale={w}:{h}:flags=lanczos," if not is_3d else "")
         cmd = [
             ff, "-v", "error", "-y",
             "-framerate", str(plan["fps"]),
-            "-start_number", "1",
-            "-i", str(disp_dir / "display_%04d.png"),
+            "-start_number", str(s0 + 1),
+            "-i", str(seq_dir / pat),
             "-frames:v", str(dur),
-            "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+            "-vf", f"{vf_scale}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
             "-c:v", "libx264",
-            "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
-            "-preset", "medium", "-crf", "16", "-profile:v", "high", "-level:v", "4.2",
-            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv",
+            "-preset", "veryfast" if preview else "medium",
+            "-crf", "20" if preview else "16",
+            "-profile:v", "high", "-level:v", "4.2",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
             "-movflags", "+faststart",
             str(tmp),
         ]
@@ -334,14 +579,14 @@ def iter_mp4_atoms(path: Path) -> list[str]:
 
 
 def run_verify(plan: dict, out_dir: Path, shot_id: str | None, variant: str, preview: bool) -> None:
-    tc = detect_toolchain.collect_report()
+    tc = detect_toolchain.collect_report(include_blender=False, track=plan.get("track", "hybrid"))
     ff = tc["ffmpeg"]["executable"]
     ffprobe = tc["ffprobe"]
     results = []
     failed = False
 
     for shot in select_shots(plan, shot_id):
-        shot_dir = shot_variant_dir(out_dir, shot["id"], variant, preview)
+        is_3d = shot.get("is_3d", shot.get("kind") in plan_mod.HARDWARE_SHOT_KINDS)
         suffix = f"__{variant}_preview" if preview else ("" if variant == "default" else f"__{variant}")
         mp4 = out_dir / "mp4" / f"{shot['id']}{suffix}.mp4"
         dur = shot["duration_frames"]
@@ -349,15 +594,19 @@ def run_verify(plan: dict, out_dir: Path, shot_id: str | None, variant: str, pre
         exp_h = int(plan["resolution"][1] * (0.5 if preview else 1.0))
 
         checks = {}
-        # 1. EXR & Cryptomatte completeness + blend existence
-        exr_ok = all((shot_dir / "beauty" / f"beauty_{i:04d}.exr").exists() for i in range(1, dur + 1))
-        cry_ok = all((shot_dir / "crypto" / f"crypto_{i:04d}.exr").exists() for i in range(1, dur + 1))
-        blend_ok = (shot_dir / f"{shot['id']}.blend").exists()
-        checks["exr_beauty_sequence"] = "PASS" if exr_ok else "FAIL"
-        checks["exr_crypto_32f_sequence"] = "PASS" if cry_ok else "FAIL"
-        checks["editable_blend"] = "PASS" if blend_ok else "FAIL"
+        if is_3d:
+            shot_dir = shot_variant_dir(out_dir, shot["id"], variant, preview)
+            exr_ok = all((shot_dir / "beauty" / f"beauty_{i:04d}.exr").exists() for i in range(1, dur + 1))
+            cry_ok = all((shot_dir / "crypto" / f"crypto_{i:04d}.exr").exists() for i in range(1, dur + 1))
+            blend_ok = (shot_dir / f"{shot['id']}.blend").exists()
+            checks["exr_beauty_sequence"] = "PASS" if exr_ok else "FAIL"
+            checks["exr_crypto_32f_sequence"] = "PASS" if cry_ok else "FAIL"
+            checks["editable_blend"] = "PASS" if blend_ok else "FAIL"
+        else:
+            seq_dir, pat = edit_mod.resolve_shot_plate(plan, out_dir, shot["id"])
+            checks["source_sequence_complete"] = "PASS" if all((seq_dir / (pat % i)).exists() for i in range(1, dur + 1)) else "FAIL"
+            checks["capture_manifest"] = "PASS" if (seq_dir / "capture_manifest.json").exists() else "FAIL"
 
-        # 2. MP4 faststart (streaming seek, never loads whole file into RAM)
         if mp4.exists():
             atoms = iter_mp4_atoms(mp4)
             checks["mp4_faststart"] = "PASS" if ("moov" in atoms and "mdat" in atoms and atoms.index("moov") < atoms.index("mdat")) else "FAIL"
@@ -405,7 +654,7 @@ def run_verify(plan: dict, out_dir: Path, shot_id: str | None, variant: str, pre
         )
         if not shot_pass:
             failed = True
-        results.append({"shot_id": shot["id"], "variant": variant, "mp4": str(mp4), "checks": checks, "status": "PASS" if shot_pass else "FAIL"})
+        results.append({"shot_id": shot["id"], "kind": shot["kind"], "variant": variant, "mp4": str(mp4), "checks": checks, "status": "PASS" if shot_pass else "FAIL"})
 
     rep_path = out_dir / f"verify_{shot_id or 'all'}_{variant}.json"
     rep_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -425,7 +674,6 @@ def select_overlays(plan: dict, overlay_id: str | None) -> list[dict]:
 
 
 def run_matte(plan: dict, out_dir: Path, overlay_id: str | None) -> None:
-    """Extract per-frame 32-bit Cryptomatte subject alpha mattes (cache-reused on copy edits!)."""
     for ov in select_overlays(plan, overlay_id):
         if not ov.get("matte_rel_dir") or not ov.get("matte_cache_key"):
             continue
@@ -454,7 +702,6 @@ def run_matte(plan: dict, out_dir: Path, overlay_id: str | None) -> None:
 
 
 def run_overlay(plan: dict, out_dir: Path, overlay_id: str | None, start_local: int | None = None, end_local: int | None = None) -> None:
-    """Render deterministic transparent RGBA PNG overlay sequence(s) via Headless Chrome CDP."""
     node = shutil.which("node")
     if not node:
         raise RuntimeError("Node.js not found in PATH")
@@ -507,32 +754,90 @@ def run_qa(project: Path, out_dir: Path, label: str = "delivery") -> dict:
     return qa_mod.run_qa(out_dir=out_dir, project_path=project, case_label=label)
 
 
+def run_install(dest: Path, force: bool) -> None:
+    target = dest.resolve() / "apple-product-film"
+    if target.exists():
+        if not force:
+            raise FileExistsError(f"Target already exists: {target} (pass --force to replace)")
+        shutil.rmtree(target)
+
+    skip_dirs = {"__pycache__", ".git", "build", "out", "dist", "node_modules"}
+
+    def ignore_fn(_src, names):
+        out = []
+        for n in names:
+            if n in skip_dirs or n.endswith(".pyc") or n.startswith(".chrome_") or n.startswith(".cdp_60fps_"):
+                out.append(n)
+        return out
+
+    shutil.copytree(SKILL_ROOT, target, ignore=ignore_fn)
+
+    leaks = []
+    for p in target.rglob("*"):
+        if not p.is_file() or "examples" in p.parts:
+            continue
+        if p.name in ("film.py", "run_qa_suite.py"):
+            continue
+        if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".glb", ".wav", ".mp4", ".exr"):
+            continue
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        for m in CORE_LEAK_RE.finditer(txt):
+            leaks.append(f"{p.relative_to(target)}: {m.group(0)}")
+    if leaks:
+        raise RuntimeError("Portability leak check FAILED:\n  " + "\n  ".join(leaks))
+
+    file_count = sum(1 for p in target.rglob("*") if p.is_file())
+    print(f"[install] Installed clean apple-product-film v3.1 -> {target} ({file_count} files, portability PASS)")
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="apple-product-film v3.0 Public CLI (Modules 1, 2, 3 & 4 QA)")
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    ap = argparse.ArgumentParser(description="apple-product-film v3.1 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[
+            "check", "install",
             "plan", "capture", "render", "encode", "build", "verify",
             "matte", "overlay", "composite", "build-overlay",
             "mix", "assemble", "build-edit", "qa",
+            "export-workbench", "export-jianying",
         ],
     )
-    ap.add_argument("--project", type=Path, required=True)
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--project", type=Path, default=None)
+    ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--dest", type=Path, default=None, help="Target skills directory for `install`")
+    ap.add_argument("--force", action="store_true", help="Overwrite existing target on `install`")
+    ap.add_argument("--track", choices=["software", "hardware", "hybrid"], default="hybrid")
     ap.add_argument("--shot", type=str, default=None)
-    ap.add_argument("--overlay", type=str, default=None, help="Overlay ID from film.json (e.g. title_behind_dual, bento_gears)")
-    ap.add_argument("--bgm", type=Path, default=None, help="Optional override BGM audio file for Module 3 mix")
-    ap.add_argument("--label", type=str, default="delivery", help="Optional label for QA report filenames")
-    ap.add_argument("--start", type=int, default=None, help="0-based inclusive local start frame")
-    ap.add_argument("--end", type=int, default=None, help="0-based exclusive local end frame")
+    ap.add_argument("--overlay", type=str, default=None)
+    ap.add_argument("--bgm", type=Path, default=None)
+    ap.add_argument("--label", type=str, default="delivery")
+    ap.add_argument("--start", type=int, default=None)
+    ap.add_argument("--end", type=int, default=None)
     ap.add_argument("--samples", type=int, default=None)
     ap.add_argument("--preview", action="store_true")
     ap.add_argument("--allow-cpu-preview", action="store_true")
     ap.add_argument("--variant", type=str, default="default", choices=["default", "fixed_light", "screen_off"])
     ap.add_argument("--batch-size", type=int, default=45)
+    ap.add_argument("--export-out", type=Path, default=None, help="Output folder for export-workbench / export-jianying")
+    ap.add_argument("--draft-name", type=str, default=None, help="Draft name for export-jianying")
+    ap.add_argument("--install-draft", action="store_true", help="Install JianYing draft into local JianYingPro root")
     args = ap.parse_args()
 
+    if args.command == "check":
+        rep = detect_toolchain.collect_report(include_blender=(args.track != "software"), track=args.track)
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+        return
+    if args.command == "install":
+        if not args.dest:
+            ap.error("install requires --dest <target_skills_dir>")
+        run_install(args.dest, args.force)
+        return
+
+    if not args.project or not args.out:
+        ap.error(f"'{args.command}' requires --project and --out")
     out_dir = args.out.resolve()
+
     if args.command == "plan":
         plan_mod.compile_plan(args.project, out_dir)
     elif args.command == "capture":
@@ -543,7 +848,7 @@ def main() -> None:
         run_render(p, out_dir, args.shot, args.start, args.end, args.samples, args.preview, args.variant, args.batch_size, args.allow_cpu_preview)
     elif args.command == "encode":
         p = load_plan(args.project, out_dir, recompile=False)
-        run_encode(p, out_dir, args.shot, args.variant, args.preview)
+        run_encode(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
     elif args.command == "verify":
         p = load_plan(args.project, out_dir, recompile=False)
         run_verify(p, out_dir, args.shot, args.variant, args.preview)
@@ -579,8 +884,32 @@ def main() -> None:
         p = load_plan(args.project, out_dir)
         run_capture(p, out_dir, args.shot)
         run_render(p, out_dir, args.shot, args.start, args.end, args.samples, args.preview, args.variant, args.batch_size, args.allow_cpu_preview)
-        run_encode(p, out_dir, args.shot, args.variant, args.preview)
+        run_encode(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
         run_verify(p, out_dir, args.shot, args.variant, args.preview)
+    elif args.command == "export-workbench":
+        p = load_plan(args.project, out_dir, recompile=False)
+        node = shutil.which("node")
+        if not node:
+            raise RuntimeError("Node.js required for export-workbench")
+        wb_out = (args.export_out or (out_dir / "workbench_project")).resolve()
+        subprocess.run(
+            [node, str(SCRIPT_DIR / "bridge_to_workbench.mjs"), "--plan", str(out_dir / "edit-plan.json"), "--build", str(out_dir), "--out", str(wb_out)],
+            check=True,
+        )
+    elif args.command == "export-jianying":
+        p = load_plan(args.project, out_dir, recompile=False)
+        jy_out = (args.export_out or (out_dir / "jianying_draft")).resolve()
+        dname = args.draft_name or p["edit"]["master_id"]
+        cmd = [
+            sys.executable, str(SCRIPT_DIR / "export_jianying_win.py"),
+            "--plan", str(out_dir / "edit-plan.json"),
+            "--build", str(out_dir),
+            "--out", str(jy_out),
+            "--name", dname,
+        ]
+        if args.install_draft:
+            cmd.append("--install")
+        subprocess.run(cmd, check=True)
 
 
 if __name__ == "__main__":

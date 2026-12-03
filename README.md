@@ -1,72 +1,138 @@
-# `apple-product-film` v3.0 — 苹果发布会级 60fps 硬件宣传片制作技能包
+# `apple-product-film` v3.1 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
-一套兼容 **Antigravity**、**OpenAI Codex** 与 **Claude Code** 的 Agent Skill，通过四模块契约化管线制作 **1080p 60fps BT.709** 苹果发布会风格的软硬件产品宣传片：真实 **Blender Cycles OptiX + AgX** 动态硬件序列、**32 位 Cryptomatte** 主体后方字效、数据驱动透明 RGBA **Bento**、**48 kHz** 源帧锚定拟音/BGM 自动避让混音，以及三态（`PASS / REVIEW / FAIL`）自动化验收门禁。
+一套兼容 **Antigravity**、**OpenAI Codex** 与 **Claude Code** 的独立可安装 Agent Skill。通过**唯一公开入口 [`scripts/film.py`](./scripts/film.py)**、**统一 60/1 fps & 48 kHz 帧时钟**与**15 门禁三态自动化质检（`PASS / REVIEW / FAIL`）**，制作苹果发布会级 **1080p 60fps BT.709** 产品宣传片。
+
+无论目标产品是**物理 3D 硬件**、**纯软件/桌面应用（零 Blender）**还是**软硬联动设备**，所有镜头共用同一张 `edit-plan.json` 与 `edit_frame_map.json`，并支持交付后在浏览器动效工作台（[`video-shotcraft`](https://github.com/Vincentwei1021/video-shotcraft)）与 Windows 剪映中继续修改标题与图层。
 
 ---
 
-## v3.0 四模块架构（告别 v2.0 伪 3D 妥协）
+## v3.1 核心架构：三源合一、按需 3D、防假通过质检
 
-1. **模块① 动态硬件影棚与扫光模板**（`scripts/plan.py`, `scripts/capture_ui.mjs`, `scripts/cycles_studio_template.py`, `scripts/blender/{studio,animation}.py`）
-   - 相机、窄条扫光、实体按键行程、转子单调积分角速度与 Headless Chrome 实采 OLED/手机屏幕共享 `60/1 fps` 统一帧时钟。
-   - 真 Cycles `OptiX + AgX`、真实 `180°` 快门运动模糊、有厚度的物理透射玻璃（`IOR 1.5 / Coat 1.0`）、同棚双机接触影与互反射；每镜保留相对路径 `.blend`、16 位线性 `beauty_*.exr` 与 **32 位全浮点无损 `crypto_*.exr`**，支持分批断点续跑与输入变更精准缓存失效。
-2. **模块② 主体后方字效与数据驱动 Bento**（`scripts/extract_crypto_matte.py`, `scripts/render_overlay.mjs`, `scripts/composite_overlay.py`）
-   - 直接从 32 位 Cryptomatte 提取逐帧带运动模糊的主体遮罩，通过 `Over(Plate * Matte32f, Over(Title_RGBA, Plate))` 渲染主体后方升起标题。
-   - Headless Chrome CDP 直出 32 位真透明 RGBA 序列（`min_alpha == 0`），文案与规格数据（`copy.json` / `product_specs.json`）与 3D 缓存完全解耦，改字只重算排版与合成，0 次 3D 重渲、0 次遮罩重提。
-3. **模块③ 整片剪辑、48 kHz 拟音与 BGM 避让混音**（`scripts/mix_audio.py`, `scripts/assemble_edit.py`）
-   - 严格 `1:1` 原速拼接（不靠加速卡片凑时长），输出完整逐帧映射表 `edit_frame_map.json`。
-   - 所有 Foley 与 BGM 避让窗口按 `(clip_id, source_local_frame)` 自动映射至成片帧号与采样点（`sample = edit_frame * 800`）；输出**全混版 MP4**、**Foley-only 版 MP4**（视频轨 `-c:v copy` 逐比特一致）及 **3 条同零点 48 kHz WAV 分轨**（`stem_bgm.wav`、`stem_foley.wav`、`master_mix.wav`）。
-4. **模块④ 三态自动化 QA 与人工试听门禁**（`scripts/verify_master_mp4.py`, `scripts/run_qa_suite.py`）
-   - 9 项门禁覆盖封装 `+faststart` / 严格 `60/1` CFR / `BT.709`、解码时长与响度、原曲相关性、关键拟音存在与亚帧对齐、片尾闪帧、尾部截断、缓存新鲜度、必需证据完整度，以及通用的**片尾音乐淡出期气流压过音乐检测（标记 `REVIEW` 并自动导出同增益试听 WAV）**。
-   - 任何必需证据缺失或存在 `REVIEW`/`FAIL` 时，绝不输出 `ALL GATES PASSED`。
-
----
-
-## 干净目录快速复现（Windows PowerShell）
-
-```powershell
-# 0. 检查本机 Blender / OptiX / Chrome / Node / FFmpeg
-python scripts/detect_toolchain.py
-
-# 1. 编译统一帧表
-python scripts/film.py plan --project examples/fan/film.json --out build/clean_run
-
-# 2. 采集真实 UI 序列 + Cycles OptiX 渲染（先 --preview 看片，再全量分批渲染）
-python scripts/film.py capture --project examples/fan/film.json --out build/clean_run
-python scripts/film.py build --project examples/fan/film.json --out build/clean_run --shot macro_press --batch-size 40
-python scripts/film.py build --project examples/fan/film.json --out build/clean_run --shot dual_studio --batch-size 40
-
-# 3. 提取 32 位遮罩、渲染透明 RGBA 动效并合成模块②样片
-python scripts/film.py build-overlay --project examples/fan/film.json --out build/clean_run
-
-# 4. 整片混音与单代无损拼接（如本机无示例外置原曲，通过 --bgm 指定任意可用音乐）
-python scripts/film.py build-edit --project examples/fan/film.json --out build/clean_run --bgm <path/to/music.mp3>
-
-# 5. 运行三态 QA 验收（生成 qa_report_delivery.json / .md）
-python scripts/film.py qa --project examples/fan/film.json --out build/clean_run --label delivery
+```
+                      ┌──────────────────────────┐
+                      │   film.json + copy.json   │
+                      │  (schema 3.0 / 3.1 兼容)  │
+                      └────────────┬─────────────┘
+                                   ▼
+                      ┌──────────────────────────┐
+                      │  scripts/film.py (单一入口) │
+                      │  edit-plan.json (60fps)  │
+                      └────┬───────┬────────┬────┘
+                           │       │        │
+        ┌──────────────────┘       │        └──────────────────┐
+        ▼                          ▼                           ▼
+┌──────────────────┐    ┌─────────────────────┐    ┌──────────────────────┐
+│  cycles_scene    │    │     web_capture     │    │    native_capture    │
+│ Blender OptiX+AgX│    │ 60Hz 单调虚拟帧钟采集 │    │ 原生录屏/序列导入审计 │
+│ EXR + Cryptomatte│    │ (零 Blender 依赖)    │    │ PTS/CFR/音画同步核验 │
+└────────┬─────────┘    └──────────┬──────────┘    └───────────┬──────────┘
+         └─────────────────────────┼───────────────────────────┘
+                                   ▼
+         ┌───────────────────────────────────────────────────────┐
+         │  透明 RGBA 图层 (behind_subject / bento / foreground)   │
+         │  48 kHz 音频 (bgm_foley 拟音避让 / passthrough 0dB直通) │
+         │  单代无损装配 -> Master MP4 + Foley MP4 + 无字 Clean Plate │
+         └─────────────────────────┬─────────────────────────────┘
+                                   ▼
+         ┌───────────────────────────────────────────────────────┐
+         │      15 门禁三态 QA (PASS / REVIEW / FAIL)             │
+         │  · 严格帧数/CFR/4项BT.709/+faststart/-xerror           │
+         │  · 意图驱动镜头时长 + 无意冻结定位 + 390px 移动端抽检    │
+         │  · ROI对齐 20Hz假流畅拦截 + 无损WAV/AAC剪后+3dB偷响拦截 │
+         └──────────────┬────────────────────────┬───────────────┘
+                        ▼                        ▼
+              video-shotcraft 工作台        Windows 剪映草稿
+            (无字底片 + 可编辑标题/图层)      (底片/字幕/音频多轨)
 ```
 
-> **素材边界提示**：示例工程的 3D 模型、UI 页面与透明动效模板均随仓库提供在 [`examples/fan/`](./examples/fan/ASSETS.md)；示例原曲（`3strikes_original.mp3`）属本机外置音频未入库。在干净机器上若缺少外置原曲，`film.py mix` 会输出 `[ASSET DIAGNOSTIC]` 并指引通过 `--bgm` 指定替代曲目。
+### 相比 v3.0.1 的关键升级
+1. **一个入口统一三类镜头（旧 `film.json` 原样兼容）**
+   - `cycles_scene`（兼容旧 `hardware_macro` / `dual_device_studio`）：新增 **浅弧透视揭示（`shallow_arc`）** 与 **匀速直线滑轨（`linear_dolly`）** 运镜。
+   - `web_capture`：内置 **60.000fps 单调虚拟帧钟**（接管 `performance.now` / `rAF` / `setTimeout` / CSS-WAAPI `birthVTime` + `static_root` 多文件托管），根治高 DPR 网页采集的 20Hz 三帧一跳卡顿；保留温度/倒计时等真实更新周期。
+   - `native_capture`：直接导入原生桌面录屏（MP4/MOV/MKV）或外置帧序列，自动检查单调 PTS 时间戳、实际 CFR 帧率与音画同步偏差。
+   - **真正按需依赖 Blender**：仅当计划包含 3D 镜头时才探测或启动 Blender，纯软件项目在无 Blender 环境（`APF_DISABLE_BLENDER=1`）下全链路跑通。
+2. **彻底清除通用层风扇硬编码，改为项目自声明质检契约**
+   - 移除装配、混音、QA 中的风扇专属音效 ID、480 帧假设、固定避让窗口和屏幕坐标；
+   - 镜头时长由分镜 `intent` / `max_duration_sec` 决定（已批准的约 `5.96s` C1 浅弧开场直接通过，未声明的超长镜头标 `REVIEW` 并导出定位帧，无意冻结照常检出）；
+   - 新增 `qa_declarations`（明暗主题 `light/dark`、关键动作窗口 `motion_windows`、等增益校验 `same_gain_audit`、390px 抽帧 `legibility_checks`）。
+3. **两类“假通过”精准拦截**
+   - **60fps 成片、屏幕实际 20Hz**：既检查源 UI 序列，也在解码 MP4 中通过 2D 相位相关对齐移动中的手机/屏幕 ROI，精准抓出每 3 帧重复 1 次的伪流畅；同时放行“60Hz 顺滑播放头 + 1Hz 真实数字更新”的正常组合。
+   - **剪后偷偷加响**：纯软件对比采用 `passthrough` 0.0 dB 直通，在剪前/剪后对齐同一段保留下来的有声内容，同时核验无损 WAV（±0.10 dB）与解码 AAC（±0.45 dB）、删除时长和剪点连续性，精准拦截“仅给剪后 +3 dB”。
+4. **与 [`video-shotcraft`](https://github.com/Vincentwei1021/video-shotcraft)（Apache-2.0）的两处高价值衔接**
+   - **分镜时按需借镜头语法**：不搬运上游 TSX 代码，按“起点看哪里 → 途中揭示什么 → 落点看清什么”参考卡片（如 `timeline-travel.md`）并用产品自身设计 token 适配。
+   - **交付后可视化改图层**：`film.py export-workbench` 与 `film.py export-jianying` 直接从 `edit-plan.json` 输出**无字底片 + 可编辑标题层 + 独立音轨 + 烘焙/可编辑边界清单**；未安装工作台或剪映时标准流程完全独立可用。
+
+---
+
+## 快速安装与上手（Windows PowerShell）
+
+### 0. 干净安装到隔离目录（含防泄漏自检）
+```powershell
+python scripts/film.py install --dest <目标skills目录> --force
+```
+
+### 场景 A：纯软件宣传片（`examples/wavetrim`，零 Blender）
+```powershell
+# 1. 检查纯软件工具链（自动跳过 Blender）
+python scripts/film.py check --track software
+
+# 2. 生成可再分发 48 kHz 同增益测试音频
+python examples/wavetrim/sources/generate_studio_take.py
+
+# 3. 规划 -> 60Hz 无字底片采集 -> 透明标题层 -> 同增益装配 -> 15 门禁 QA
+python scripts/film.py plan          --project examples/wavetrim/film.json --out build/wavetrim
+python scripts/film.py capture       --project examples/wavetrim/film.json --out build/wavetrim
+python scripts/film.py build-overlay --project examples/wavetrim/film.json --out build/wavetrim
+python scripts/film.py build-edit    --project examples/wavetrim/film.json --out build/wavetrim
+python scripts/film.py qa            --project examples/wavetrim/film.json --out build/wavetrim --label delivery
+
+# 4. （可选）导出至 video-shotcraft 工作台或 Windows 剪映二次改标题/移图层
+python scripts/film.py export-workbench --project examples/wavetrim/film.json --out build/wavetrim
+python scripts/film.py export-jianying  --project examples/wavetrim/film.json --out build/wavetrim --draft-name WaveTrim_18s_60fps
+```
+
+### 场景 B：3D 硬件与软硬联动（`examples/fan`，Cycles OptiX + Cryptomatte）
+```powershell
+# 1. 检查硬件/联动工具链（验证 Blender OptiX + AgX）
+python scripts/film.py check --track hybrid
+
+# 2. 规划 -> UI 采集 -> 分批 Cycles 渲染 -> 32 位遮罩与透明排版 -> 混音装配 -> QA
+python scripts/film.py plan          --project examples/fan/film.json --out build/fan_run
+python scripts/film.py capture       --project examples/fan/film.json --out build/fan_run
+python scripts/film.py build         --project examples/fan/film.json --out build/fan_run --shot macro_press --batch-size 40
+python scripts/film.py build         --project examples/fan/film.json --out build/fan_run --shot dual_studio --batch-size 40
+python scripts/film.py build-overlay --project examples/fan/film.json --out build/fan_run
+python scripts/film.py build-edit    --project examples/fan/film.json --out build/fan_run --bgm <你的音乐.mp3>
+python scripts/film.py qa            --project examples/fan/film.json --out build/fan_run --label delivery
+```
+
+### 运行完整回归测试套件
+```powershell
+# 8 秒旧版风扇 12 组正反例回归（验证旧项目 100% 兼容）
+python scripts/run_qa_suite.py --build build/fan_run --project examples/fan/film.json --out build/qa_suite_fan
+
+# v3.1 新增 6 组假通过与原生录屏导入回归（20Hz 移动手机屏 / 60Hz+1Hz / 剪后+3dB / 5.96s C1 / native_capture）
+python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out build/qa_suite_v31
+```
 
 ---
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.0 制片规范、命令手册、失败恢复与通用/示例边界说明
-- [`references/render_contract.md`](./references/render_contract.md)：模块①–④统一帧时钟、EXR/Cryptomatte、RGBA 合成、48 kHz 音频与 QA 门禁契约
-- [`references/marcom_art_direction.md`](./references/marcom_art_direction.md)：通用产品片美术原则与人工看片/试听核验清单
-- [`examples/fan/ASSETS.md`](./examples/fan/ASSETS.md)：智能小风扇示例的真实/demo 素材 provenance、说明性转速披露与人工试听记录
-- [`scripts/film.py`](./scripts/film.py)：统一公开 CLI（`plan / capture / render / encode / build / matte / overlay / composite / build-overlay / mix / assemble / build-edit / qa`）
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.1 制片规范、三源路由、命令手册与独立盲审准则
+- [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
+- [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
+- [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：渲染契约、镜头美术规范与纯软件画布指南
+- [`examples/fan/`](./examples/fan/ASSETS.md)：8 秒智能风扇软硬联动示例（保留旧 `v3.0` 契约零改动兼容）
+- [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md)：18 秒 `WaveTrim` 纯软件桌面波形音频剪辑器示例（零 Blender、可交互网页应用、同增益直通）
 
----
+## 环境要求与上游致谢
 
-## 环境要求
-
-- Windows 11 / Linux / macOS，Python 3.10+（`numpy`, `Pillow`）
-- Blender 4.5 LTS（支持 `OptiX` GPU 与 `AgX`）
-- Node.js 20+（零外部依赖，使用内置 WebSocket 驱动 Headless Chrome CDP）& Google Chrome
-- FFmpeg / ffprobe（含 `libx264`、`aac`、`ebur128`）
+- **基础依赖（所有轨道）**：Python 3.10+（`numpy`, `Pillow`）、Node.js 20+、Google Chrome / Edge、FFmpeg & ffprobe（含 `libx264`、`aac`、`ebur128`）。
+- **仅 3D 轨道额外需要**：Blender 4.5 LTS（支持 `OptiX` GPU 与 `AgX`）。纯软件与原生录屏项目**无需安装 Blender**。
+- **上游参考与许可**：工程基线源自 [`libird259/-skill@v3.0.1`](https://github.com/libird259/-skill/tree/v3.0.1)（MIT License）；分镜镜头卡语法参考与动效工作台接口兼容 [`Vincentwei1021/video-shotcraft`](https://github.com/Vincentwei1021/video-shotcraft)（v1.0.0，Apache-2.0 License，Copyright 2026 Wei Yihao）。本仓库未复制上游 Remotion TSX 源码。
 
 ## 开源协议
 

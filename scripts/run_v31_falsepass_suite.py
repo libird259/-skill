@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+"""v3.1 Extended Regression Suite: False-Pass Traps, Intent-Aware Duration & Native Capture Smoke Test.
+
+Tests 6 self-contained scenarios (ZERO Blender, ZERO external paths):
+  1. 01_bad_60fps_video_20hz_moving_phone  -> FAIL   (60fps moving phone with 3x-repeated 20Hz inner screen)
+  2. 02_good_60hz_playhead_plus_1hz_num    -> PASS   (60Hz smooth playhead + 1Hz numeric readout)
+  3. 03_bad_wavetrim_after_plus_3db        -> FAIL   (WaveTrim After-cut audio secretly boosted +3.0 dB)
+  4. 04_good_c1_5_96s_continuous_reveal    -> PASS   (5.96s C1 shot with declared continuous_reveal intent)
+  5. 05_review_undeclared_long_shot        -> REVIEW (5.96s shot with undeclared standard intent -> REVIEW + locating PNG)
+  6. 06_good_native_capture_import         -> PASS   (real native_capture MP4 import -> timestamp/CFR/AV-sync audit -> QA PASS)
+"""
+from __future__ import annotations
+from pathlib import Path
+import argparse
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import wave
+import numpy as np
+from PIL import Image, ImageDraw
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+import detect_toolchain  # noqa: E402
+import plan as plan_mod  # noqa: E402
+import film as film_mod  # noqa: E402
+import verify_master_mp4 as qa_mod  # noqa: E402
+
+
+def _write_wav(path: Path, stereo: np.ndarray, sr: int = 48000) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pcm = np.round(np.clip(stereo, -1.0, 1.0) * 32767.0).astype("<i2")
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+
+
+def _synth_clean_bed_wav(path: Path, dur_sec: float, sr: int = 48000) -> None:
+    n = int(round(dur_sec * sr))
+    t = np.arange(n, dtype=np.float64) / sr
+    # Gentle warm studio chord bed (-18 dBFS) with smooth 120ms cosine fade-in/out
+    sig = (
+        0.10 * np.sin(2 * math.pi * 261.63 * t)
+        + 0.08 * np.sin(2 * math.pi * 329.63 * t)
+        + 0.07 * np.sin(2 * math.pi * 392.00 * t)
+    )
+    fin = np.where(t < 0.12, 0.5 * (1 - np.cos(math.pi * np.clip(t / 0.12, 0, 1))), 1.0)
+    fout = np.where(t >= dur_sec - 0.16, 0.5 * (1 + np.cos(math.pi * np.clip((t - (dur_sec - 0.16)) / 0.16, 0, 1))), 1.0)
+    sig *= fin * fout
+    _write_wav(path, np.column_stack([sig, sig]), sr)
+
+
+def _build_minimal_project(proj_dir: Path, build_dir: Path, film_doc: dict, frames_fn, dur_frames: int) -> dict:
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    seq_dir = proj_dir / "src_frames"
+    if seq_dir.exists():
+        shutil.rmtree(seq_dir)
+    seq_dir.mkdir(parents=True, exist_ok=True)
+    for f in range(dur_frames):
+        im = frames_fn(f, dur_frames)
+        im.save(seq_dir / f"frame_{f + 1:04d}.png")
+
+    wav_p = proj_dir / "audio_bed.wav"
+    _synth_clean_bed_wav(wav_p, dur_frames / 60.0)
+
+    film_p = proj_dir / "film.json"
+    film_p.write_text(json.dumps(film_doc, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    os.environ["APF_DISABLE_BLENDER"] = "1"
+    p = plan_mod.compile_plan(film_p, build_dir)
+    film_mod.run_capture(p, build_dir, None)
+    film_mod.run_mix(p, build_dir, None)
+    film_mod.run_assemble(p, build_dir)
+    return p
+
+
+def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
+    os.environ["APF_DISABLE_BLENDER"] = "1"
+    tc = detect_toolchain.collect_report(include_blender=False, track="software")
+    ffmpeg = tc["ffmpeg"]["executable"]
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg required")
+
+    out_root = out_root.resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    reports_dir = out_root / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    results = {}
+
+    # ------------------------------------------------------------------
+    # Case 1: 60fps moving phone with 3x-repeated 20Hz inner screen -> MUST FAIL
+    # ------------------------------------------------------------------
+    c1_proj = out_root / "case01_proj"
+    c1_build = out_root / "case01_build"
+    dur1 = 120  # 2.0s @ 60fps
+
+    def make_moving_phone_20hz(f: int, _n: int) -> Image.Image:
+        im = Image.new("RGB", (1920, 1080), (14, 17, 24))
+        dr = ImageDraw.Draw(im)
+        # Phone chassis moves smoothly EVERY single frame at 60fps (+2 px/frame horizontally!)
+        px0 = 640 + f * 2
+        py0 = 160
+        pw, ph = 360, 760
+        dr.rounded_rectangle((px0 - 14, py0 - 14, px0 + pw + 14, py0 + ph + 14), radius=38, fill=(38, 44, 58), outline=(180, 195, 220), width=4)
+        dr.rounded_rectangle((px0, py0, px0 + pw, py0 + ph), radius=24, fill=(10, 14, 22))
+        # Inner screen animation ONLY updates every 3rd frame (20Hz staircase!)
+        ui_tick = (f // 3) * 3
+        radius = 28 + int((ui_tick / 120.0) * 140)
+        cx, cy = px0 + pw // 2, py0 + ph // 2
+        dr.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), fill=(94, 234, 212), outline=(255, 255, 255), width=4)
+        bar_w = int((ui_tick / 120.0) * (pw - 60))
+        dr.rectangle((px0 + 30, py0 + ph - 90, px0 + 30 + bar_w, py0 + ph - 60), fill=(245, 158, 11))
+        return im
+
+    # Also save 3x-repeated source UI crops so source-level audit is exercised too
+    c1_film = {
+        "schema_version": "3.1",
+        "project_id": "case01_moving_phone_20hz",
+        "track": "software",
+        "fps": 60,
+        "resolution": [1920, 1080],
+        "audio_sample_rate": 48000,
+        "shots": [{
+            "id": "phone_20hz",
+            "kind": "native_capture",
+            "duration_frames": dur1,
+            "source_sequence_dir": "src_frames",
+            "source_pattern": "frame_%04d.png",
+        }],
+        "edit": {
+            "master_id": "case01",
+            "clips": [{"clip_id": "c1", "source_kind": "shot", "source_id": "phone_20hz", "src_start_frame": 0, "src_end_frame": dur1}],
+            "audio": {"mode": "passthrough", "source_path": "audio_bed.wav"},
+        },
+        "qa_declarations": {
+            "theme": "dark",
+            "motion_windows": [{
+                "label": "Moving phone inner screen (20Hz trap)",
+                "start_sec": 0.30,
+                "frames": 24,
+                "roi": [680, 220, 320, 640],
+                "align_roi": True,
+                "cadence": "continuous_60hz",
+                "min_diff": 0.40,
+                "min_active_ratio": 0.65,
+                "max_hold_run": 1,
+            }],
+            "legibility_checks": {"stamps_sec": [0.5, 1.5], "check_outer_bleed": False},
+        },
+    }
+    _build_minimal_project(c1_proj, c1_build, c1_film, make_moving_phone_20hz, dur1)
+    r1 = qa_mod.run_qa(out_dir=c1_build, project_path=c1_proj / "film.json", report_dir=reports_dir, case_label="v31_01_bad_20hz_moving_phone")
+    g14 = next(g for g in r1["gates"] if g["gate_id"] == "screen_motion_cadence_audit")
+    results["01_bad_60fps_video_20hz_moving_phone"] = {
+        "expected": "FAIL",
+        "actual": r1["overall_status"],
+        "matched": (r1["overall_status"] == "FAIL" and g14["status"] == "FAIL"),
+        "cadence_summary": g14["summary"],
+        "cadence_window": g14["evidence"]["windows"][0],
+    }
+
+    # ------------------------------------------------------------------
+    # Case 2: Smooth 60Hz playhead + 1Hz updating numeric readout -> MUST PASS
+    # ------------------------------------------------------------------
+    c2_proj = out_root / "case02_proj"
+    c2_build = out_root / "case02_build"
+    dur2 = 150  # 2.5s @ 60fps
+
+    def make_60hz_playhead_plus_1hz_num(f: int, _n: int) -> Image.Image:
+        im = Image.new("RGB", (1920, 1080), (243, 245, 248))
+        dr = ImageDraw.Draw(im)
+        # Waveform lane (left/bottom)
+        dr.rounded_rectangle((80, 220, 1840, 960), radius=18, fill=(18, 24, 34))
+        # Static teal waveform bars
+        for x in range(140, 1780, 16):
+            amp = int(80 + 140 * abs(math.sin(x * 0.015)))
+            dr.rectangle((x, 590 - amp, x + 8, 590 + amp), fill=(20, 184, 166))
+        # Smooth 60Hz playhead moving +10px EVERY frame
+        px = 140 + f * 10
+        dr.rectangle((px - 3, 240, px + 3, 940), fill=(239, 68, 68))
+        # 1Hz numeric readout box (top-right, updates ONLY at f=0, 60, 120!)
+        sec_val = f // 60
+        dr.rounded_rectangle((1480, 50, 1840, 170), radius=14, fill=(255, 255, 255), outline=(203, 213, 225), width=2)
+        # Draw bold geometric block digits so 1Hz transitions are unmistakably crisp even without TTF font
+        for d in range(sec_val + 1):
+            bx = 1520 + d * 85
+            dr.rectangle((bx, 80, bx + 55, 140), fill=(15, 118, 110))
+        return im
+
+    c2_film = {
+        "schema_version": "3.1",
+        "project_id": "case02_60hz_playhead_1hz_num",
+        "track": "software",
+        "fps": 60,
+        "resolution": [1920, 1080],
+        "audio_sample_rate": 48000,
+        "shots": [{
+            "id": "canvas_60_1",
+            "kind": "native_capture",
+            "duration_frames": dur2,
+            "source_sequence_dir": "src_frames",
+            "source_pattern": "frame_%04d.png",
+        }],
+        "edit": {
+            "master_id": "case02",
+            "clips": [{"clip_id": "c2", "source_kind": "shot", "source_id": "canvas_60_1", "src_start_frame": 0, "src_end_frame": dur2}],
+            "audio": {"mode": "passthrough", "source_path": "audio_bed.wav"},
+        },
+        "qa_declarations": {
+            "theme": "light",
+            "motion_windows": [
+                {
+                    "label": "Smooth 60Hz playhead",
+                    "start_sec": 0.40,
+                    "frames": 24,
+                    "roi": [120, 240, 1680, 680],
+                    "align_roi": False,
+                    "cadence": "continuous_60hz",
+                    "min_diff": 0.25,
+                    "min_active_ratio": 0.85,
+                },
+                {
+                    "label": "1Hz periodic numeric sensor readout",
+                    "start_sec": 0.50,
+                    "frames": 90,
+                    "roi": [1480, 50, 360, 120],
+                    "align_roi": False,
+                    "cadence": "periodic_1hz",
+                    "min_diff": 0.50,
+                    "min_transitions": 1,
+                    "max_transitions": 4,
+                },
+            ],
+            "legibility_checks": {"stamps_sec": [0.5, 1.5, 2.2], "check_outer_bleed": False},
+        },
+    }
+    _build_minimal_project(c2_proj, c2_build, c2_film, make_60hz_playhead_plus_1hz_num, dur2)
+    r2 = qa_mod.run_qa(out_dir=c2_build, project_path=c2_proj / "film.json", report_dir=reports_dir, case_label="v31_02_good_60hz_plus_1hz")
+    g14_2 = next(g for g in r2["gates"] if g["gate_id"] == "screen_motion_cadence_audit")
+    results["02_good_60hz_playhead_plus_1hz_numeric"] = {
+        "expected": "PASS",
+        "actual": r2["overall_status"],
+        "matched": (r2["overall_status"] == "PASS" and g14_2["status"] == "PASS"),
+        "cadence_summary": g14_2["summary"],
+        "non_pass_gates": [f"{g['gate_id']}:{g['status']}" for g in r2["gates"] if g["status"] != "PASS"],
+    }
+
+    # ------------------------------------------------------------------
+    # Case 3: WaveTrim After-cut secretly boosted +3.0 dB -> MUST FAIL same_gain_before_after_audit
+    # ------------------------------------------------------------------
+    if wavetrim_build and (wavetrim_build / "mp4" / "wavetrim_18s_master.mp4").exists():
+        c3_dir = out_root / "case03_after_plus_3db"
+        if c3_dir.exists():
+            shutil.rmtree(c3_dir)
+        c3_dir.mkdir(parents=True, exist_ok=True)
+        for rel in [
+            "edit-plan.json",
+            "edit/edit_frame_map.json",
+            "edit/wavetrim_18s_video_only.cache_key",
+            "audio/mix_manifest.json",
+            "audio/stem_bgm.wav",
+            "audio/stem_foley.wav",
+            "audio/master_mix.wav",
+            "mp4/wavetrim_18s_master.mp4",
+            "mp4/wavetrim_18s_foley_only.mp4",
+            "overlays/wavetrim_summary_card/overlay_manifest.json",
+        ]:
+            sp = wavetrim_build / rel
+            if sp.exists():
+                dp = c3_dir / rel
+                dp.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sp, dp)
+
+        # Boost ONLY the After-cut playback segment (11.90s..15.30s) by +3.0 dB!
+        sr = 48000
+        st = qa_mod.decode_audio_stereo(ffmpeg, c3_dir / "audio" / "master_mix.wav", sr=sr)
+        boost = 10.0 ** (3.0 / 20.0)
+        s0, s1 = int(11.90 * sr), min(len(st), int(15.30 * sr))
+        st_boosted = st.copy()
+        st_boosted[s0:s1] = np.clip(st_boosted[s0:s1] * boost, -0.99, 0.99)
+        bad_wav = c3_dir / "audio" / "master_mix.wav"
+        _write_wav(bad_wav, st_boosted, sr)
+
+        bad_mp4 = c3_dir / "mp4" / "wavetrim_18s_master.mp4"
+        tmp_mp4 = c3_dir / "mp4" / ".tmp_boost.mp4"
+        subprocess.run([
+            ffmpeg, "-y", "-v", "error",
+            "-i", str(bad_mp4), "-i", str(bad_wav),
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+            "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-t", "18.000000",
+            "-movflags", "+faststart", str(tmp_mp4),
+        ], check=True)
+        tmp_mp4.replace(bad_mp4)
+
+        r3 = qa_mod.run_qa(out_dir=c3_dir, report_dir=reports_dir, case_label="v31_03_bad_after_plus_3db", save_locating_frames=False)
+        g15 = next(g for g in r3["gates"] if g["gate_id"] == "same_gain_before_after_audit")
+        results["03_bad_wavetrim_after_plus_3db"] = {
+            "expected": "FAIL",
+            "actual": r3["overall_status"],
+            "matched": (r3["overall_status"] == "FAIL" and g15["status"] == "FAIL"),
+            "same_gain_summary": g15["summary"],
+            "pair_0": g15["evidence"]["pairs"][0],
+        }
+
+    # ------------------------------------------------------------------
+    # Case 4 & 5: 5.96s C1 continuous reveal (declared PASS vs undeclared REVIEW)
+    # ------------------------------------------------------------------
+    c4_proj = out_root / "case04_c1_long_proj"
+    c4_build = out_root / "case04_c1_long_build"
+    dur4 = 358  # 5.9667s @ 60fps (exact approved C1 duration!)
+
+    def make_c1_arc_proxy(f: int, n: int) -> Image.Image:
+        im = Image.new("RGB", (1920, 1080), (12, 14, 20))
+        dr = ImageDraw.Draw(im)
+        # Smooth orbital sweep proxy so rhythm_stagnation_check also stays active
+        cx = int(660 + (f / n) * 600)
+        cy = int(560 - math.sin((f / n) * math.pi) * 90)
+        dr.rounded_rectangle((cx - 260, cy - 150, cx + 260, cy + 150), radius=26, fill=(45, 52, 68), outline=(170, 185, 210), width=4)
+        # Moving specular bar across chamfer
+        sx = cx - 220 + int((f / n) * 440)
+        dr.rectangle((sx, cy - 140, sx + 22, cy + 140), fill=(210, 224, 245))
+        return im
+
+    c4_film = {
+        "schema_version": "3.1",
+        "project_id": "case04_c1_5_96s_declared",
+        "track": "software",
+        "fps": 60,
+        "resolution": [1920, 1080],
+        "audio_sample_rate": 48000,
+        "shots": [{
+            "id": "c1_arc",
+            "kind": "native_capture",
+            "duration_frames": dur4,
+            "source_sequence_dir": "src_frames",
+            "source_pattern": "frame_%04d.png",
+        }],
+        "edit": {
+            "master_id": "case04",
+            "clips": [{
+                "clip_id": "act1_c1_reveal",
+                "source_kind": "shot",
+                "source_id": "c1_arc",
+                "src_start_frame": 0,
+                "src_end_frame": dur4,
+                "intent": "continuous_reveal",
+                "max_duration_sec": 7.0,
+            }],
+            "audio": {"mode": "passthrough", "source_path": "audio_bed.wav"},
+        },
+        "qa_declarations": {
+            "theme": "dark",
+            "legibility_checks": {"stamps_sec": [0.5, 3.0, 5.5], "check_outer_bleed": False},
+        },
+    }
+    _build_minimal_project(c4_proj, c4_build, c4_film, make_c1_arc_proxy, dur4)
+    r4 = qa_mod.run_qa(out_dir=c4_build, project_path=c4_proj / "film.json", report_dir=reports_dir, case_label="v31_04_good_c1_5_96s_declared")
+    g10_4 = next(g for g in r4["gates"] if g["gate_id"] == "shot_duration_distribution")
+    results["04_good_c1_5_96s_continuous_reveal"] = {
+        "expected": "PASS",
+        "actual": r4["overall_status"],
+        "matched": (r4["overall_status"] == "PASS" and g10_4["status"] == "PASS"),
+        "duration_summary": g10_4["summary"],
+    }
+
+    # Case 5: Same 5.96s shot with UNDECLARED standard intent -> MUST return REVIEW (not FAIL!)
+    c5_build = out_root / "case05_undeclared_long_review"
+    if c5_build.exists():
+        shutil.rmtree(c5_build)
+    shutil.copytree(c4_build, c5_build)
+    p5 = json.loads((c5_build / "edit-plan.json").read_text(encoding="utf-8"))
+    p5["edit"]["clips"][0]["intent"] = "standard"
+    p5["edit"]["clips"][0]["max_duration_sec"] = None
+    (c5_build / "edit-plan.json").write_text(json.dumps(p5, indent=2, ensure_ascii=False), encoding="utf-8")
+    import assemble_edit as edit_mod
+    (c5_build / "edit" / "case04_video_only.cache_key").write_text(edit_mod.video_clips_cache_key(p5), encoding="utf-8")
+    r5 = qa_mod.run_qa(out_dir=c5_build, report_dir=reports_dir, case_label="v31_05_review_undeclared_long")
+    g10_5 = next(g for g in r5["gates"] if g["gate_id"] == "shot_duration_distribution")
+    results["05_review_undeclared_long_shot"] = {
+        "expected": "REVIEW",
+        "actual": r5["overall_status"],
+        "matched": (r5["overall_status"] == "REVIEW" and g10_5["status"] == "REVIEW"),
+        "duration_summary": g10_5["summary"],
+        "locating_png": g10_5["evidence"]["clips"][0].get("locating_png"),
+    }
+
+    # ------------------------------------------------------------------
+    # Case 6: Real native_capture MP4 import smoke test (video+audio MP4 -> timestamp/CFR/AV sync audit -> QA PASS)
+    # ------------------------------------------------------------------
+    c6_proj = out_root / "case06_native_mp4_proj"
+    c6_build = out_root / "case06_native_mp4_build"
+    c6_proj.mkdir(parents=True, exist_ok=True)
+    # Reuse Case 2's valid 60fps MP4 with audio as a real recorded native-app screen capture MP4!
+    native_src_mp4 = c6_proj / "native_recording_60fps.mp4"
+    shutil.copy2(c2_build / "mp4" / "case02_master.mp4", native_src_mp4)
+    native_wav = c6_proj / "native_audio.wav"
+    shutil.copy2(c2_proj / "audio_bed.wav", native_wav)
+    c6_film = {
+        "schema_version": "3.1",
+        "project_id": "case06_native_capture_mp4_smoke",
+        "track": "software",
+        "fps": 60,
+        "resolution": [1920, 1080],
+        "audio_sample_rate": 48000,
+        "shots": [{
+            "id": "native_app_rec",
+            "kind": "native_capture",
+            "duration_frames": dur2,
+            "source_video": "native_recording_60fps.mp4",
+            "source_start_sec": 0.0,
+            "expected_source_fps": 60,
+        }],
+        "edit": {
+            "master_id": "native_smoke",
+            "clips": [{"clip_id": "native_clip", "source_kind": "shot", "source_id": "native_app_rec", "src_start_frame": 0, "src_end_frame": dur2}],
+            "audio": {"mode": "passthrough", "source_path": "native_audio.wav"},
+        },
+        "qa_declarations": {
+            "theme": "light",
+            "legibility_checks": {"stamps_sec": [0.5, 1.5], "check_outer_bleed": False},
+        },
+    }
+    c6_film_p = c6_proj / "film.json"
+    c6_film_p.write_text(json.dumps(c6_film, indent=2, ensure_ascii=False), encoding="utf-8")
+    p6 = plan_mod.compile_plan(c6_film_p, c6_build)
+    film_mod.run_capture(p6, c6_build, None)
+    film_mod.run_mix(p6, c6_build, None)
+    film_mod.run_assemble(p6, c6_build)
+    r6 = qa_mod.run_qa(out_dir=c6_build, project_path=c6_film_p, report_dir=reports_dir, case_label="v31_06_good_native_capture_mp4")
+    cap_man6 = json.loads((c6_build / "ui_captures" / "native_app_rec" / "capture_manifest.json").read_text(encoding="utf-8"))
+    results["06_good_native_capture_mp4_import"] = {
+        "expected": "PASS",
+        "actual": r6["overall_status"],
+        "matched": (r6["overall_status"] == "PASS" and cap_man6["source_audit"]["monotonic_pts"] and cap_man6["source_audit"]["is_cfr"]),
+        "source_audit": cap_man6["source_audit"],
+    }
+
+    all_ok = all(v["matched"] for v in results.values())
+    summary = {"all_cases_matched_expected": all_ok, "cases": results}
+    (out_root / "v31_falsepass_suite_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    print("\n=== v3.1 FALSE-PASS & NATIVE-CAPTURE SUITE SUMMARY ===")
+    for k, v in results.items():
+        print(f"  {'OK  ' if v['matched'] else 'FAIL'} | {k:40s} | expected={v['expected']:6s} actual={v['actual']:6s}")
+    print("ALL_V31_CASES_MATCHED:", all_ok)
+    if not all_ok:
+        sys.exit(1)
+    return summary
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Run v3.1 False-Pass (20Hz screen, +3dB gain) & Native-Capture Regression Suite")
+    ap.add_argument("--wavetrim-build", type=Path, default=None, help="WaveTrim build dir for +3dB counterexample")
+    ap.add_argument("--out", type=Path, required=True)
+    args = ap.parse_args()
+    run_v31_suite(args.wavetrim_build, args.out)
+
+
+if __name__ == "__main__":
+    main()

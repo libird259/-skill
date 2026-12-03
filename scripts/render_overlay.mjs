@@ -197,6 +197,7 @@ async function run() {
 
     const seqHash = crypto.createHash('sha256');
     let layoutTelemetry = null;
+    let blankPngCache = null;
     const t0 = Date.now();
 
     for (let lf = startLocal; lf < endLocal; lf++) {
@@ -214,15 +215,24 @@ async function run() {
       if (evalRes?.exceptionDetails) {
         throw new Error('Overlay JS exception: ' + JSON.stringify(evalRes.exceptionDetails));
       }
-      if (evalRes?.result?.value && (lf === endLocal - 1 || lf === Math.floor((startLocal + endLocal) / 2))) {
-        layoutTelemetry = evalRes.result.value;
+      const val = evalRes?.result?.value;
+      if (val && (lf === endLocal - 1 || lf === Math.floor((startLocal + endLocal) / 2))) {
+        layoutTelemetry = val;
       }
-      const shot = await cdp.send('Page.captureScreenshot', {
-        format: 'png',
-        fromSurface: true,
-        captureBeyondViewport: false,
-      });
-      const buf = Buffer.from(shot.data, 'base64');
+      let buf;
+      if (val && val.blank === true && blankPngCache) {
+        buf = blankPngCache;
+      } else {
+        const shot = await cdp.send('Page.captureScreenshot', {
+          format: 'png',
+          fromSurface: true,
+          captureBeyondViewport: false,
+        });
+        buf = Buffer.from(shot.data, 'base64');
+        if (val && val.blank === true && !blankPngCache) {
+          blankPngCache = buf;
+        }
+      }
       fs.writeFileSync(path.join(outDir, `frame_${String(bf).padStart(4, '0')}.png`), buf);
       seqHash.update(buf);
     }

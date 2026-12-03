@@ -1,0 +1,20 @@
+{
+  "overlays": {
+    "wavetrim_summary_card": {
+      "start_frame": 933,
+      "kicker": "WaveTrim · 波纹剪辑",
+      "headline": "04.75s → 03.04s",
+      "sub": "已剪除 1.70 s 多余停顿\n8 ms 过零拼合 · 节奏无缝衔接",
+      "footer": "前后同增益对比 · 0.0 dB（峰值 -3.0 dBFS）",
+      "x": 1236,
+      "y": 366,
+      "width": 612,
+      "accent": "#10b981",
+      "color": "#0f172a",
+      "sub_color": "#334155",
+      "card_bg": "rgba(255, 255, 255, 0.96)",
+      "title_px": 54,
+      "sub_px": 27
+    }
+  }
+}

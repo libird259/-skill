@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""v3.0 Unified Frame-Clock Compiler: film.json + product.json -> read-only edit-plan.json.
+"""v3.1 Unified Frame-Clock Compiler: film.json (+ optional product.json) -> read-only edit-plan.json.
 
-Guarantees:
-- 60/1 fps constant frame clock, 48 kHz audio (exact 800 samples/frame)
-- Half-open global frame ranges [in, out) starting at 0
-- Explicit coordinate mapping: local_frame in [0, duration), blender_frame = local_frame + 1
-  (plus motion_pad_before / motion_pad_after for true 180-deg Cycles shutter blur at shot edges)
-- SHA-256 content digests on all source files & relative path resolution (relocation-safe!)
-- Fails loudly if any shot event references an unbound product role.
+Supports three first-class shot sources on ONE shared 60/1 fps / 48 kHz (800 samples/frame) timeline:
+  1. `cycles_scene` (and backwards-compatible `hardware_macro`, `dual_device_studio`): 3D Cycles OptiX + AgX
+  2. `web_capture`: real interactive web or desktop frontend captured at monotonic 60.000 fps (ZERO Blender)
+  3. `native_capture`: native app screen recording (MP4/MOV/MKV) or external image sequence (ZERO Blender)
+
+Old v3.0 `film.json` files (such as `examples/fan/film.json`) compile unchanged with 100% compatibility.
 """
 from __future__ import annotations
 from pathlib import Path
 import argparse
 import hashlib
 import json
-import sys
+
+HARDWARE_SHOT_KINDS = ("cycles_scene", "hardware_macro", "dual_device_studio")
+ALL_SHOT_KINDS = (*HARDWARE_SHOT_KINDS, "web_capture", "native_capture")
 
 
 def sha256_file(path: Path) -> str:
@@ -41,23 +42,24 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
     project_root = film_path.parent
     film = json.loads(film_path.read_text(encoding="utf-8"))
 
-    if film.get("schema_version") != "3.0":
-        raise ValueError(f"Unsupported film schema_version: {film.get('schema_version')!r} (expected '3.0')")
+    schema_ver = str(film.get("schema_version", ""))
+    if schema_ver not in ("3.0", "3.1"):
+        raise ValueError(f"Unsupported film schema_version: {schema_ver!r} (expected '3.0' or '3.1')")
     fps = int(film["fps"])
     sr = int(film["audio_sample_rate"])
     if fps != 60 or sr != 48000:
-        raise ValueError(f"v3.0 Module 1 contract requires 60 fps and 48000 Hz audio (got {fps} fps, {sr} Hz)")
+        raise ValueError(f"v3.1 contract requires 60 fps and 48000 Hz audio (got {fps} fps, {sr} Hz)")
     samples_per_frame = sr // fps  # exact 800
 
-    # Load and digest all referenced product definitions
+    # Load and digest optional 3D product definitions (NOT required for pure-software tracks!)
     products_compiled = {}
-    for pid, rel_p in film["products"].items():
+    for pid, rel_p in (film.get("products") or {}).items():
         p_file = (project_root / rel_p).resolve()
         if not p_file.exists():
             raise FileNotFoundError(f"Product spec '{pid}' not found: {p_file}")
         p_data = json.loads(p_file.read_text(encoding="utf-8"))
-        if p_data.get("schema_version") != "3.0":
-            raise ValueError(f"Product '{pid}' schema_version must be '3.0'")
+        if str(p_data.get("schema_version", "")) not in ("3.0", "3.1"):
+            raise ValueError(f"Product '{pid}' schema_version must be '3.0' or '3.1'")
         model_file = (p_file.parent / p_data["model_path"]).resolve()
         if not model_file.exists():
             raise FileNotFoundError(f"Product '{pid}' model_path missing: {model_file}")
@@ -70,125 +72,259 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "spec": p_data,
         }
 
-    # Digest all declared UI HTML sources
+    # Digest all declared UI HTML sources (supports static_root & virtual_60hz clock_mode)
     ui_compiled = {}
-    for uid, uspec in film.get("ui_sources", {}).items():
+    for uid, uspec in (film.get("ui_sources") or {}).items():
         html_file = (project_root / uspec["html_path"]).resolve()
         if not html_file.exists():
             raise FileNotFoundError(f"UI source '{uid}' HTML missing: {html_file}")
+        static_rel = None
+        if uspec.get("static_root"):
+            s_dir = (project_root / uspec["static_root"]).resolve()
+            if not s_dir.exists():
+                raise FileNotFoundError(f"UI source '{uid}' static_root missing: {s_dir}")
+            static_rel = rel_posix(s_dir, project_root)
         ui_compiled[uid] = {
             **uspec,
+            "clock_mode": uspec.get("clock_mode", "frame_callback"),
             "html_rel": rel_posix(html_file, project_root),
+            "static_root_rel": static_rel,
             "html_sha256": sha256_file(html_file),
         }
 
     # Compile shots onto unified half-open global timeline [in, out)
     cursor = 0
     compiled_shots = []
+    requires_blender = False
+
     for shot in film["shots"]:
         sid = shot["id"]
+        skind = shot["kind"]
+        if skind not in ALL_SHOT_KINDS:
+            raise ValueError(f"Shot '{sid}' has unsupported kind {skind!r} (expected one of {ALL_SHOT_KINDS})")
         dur = int(shot["duration_frames"])
-        pad_pre = int(shot.get("motion_pad_before", 2))
-        pad_post = int(shot.get("motion_pad_after", 2))
+        is_3d = skind in HARDWARE_SHOT_KINDS
+        if is_3d:
+            requires_blender = True
 
-        # Validate every instance & role binding referenced by events/ui_bindings
-        inst_map = {}
-        for inst in shot["instances"]:
-            iid = inst["instance_id"]
-            pid = inst["product_id"]
-            if pid not in products_compiled:
-                raise KeyError(f"Shot '{sid}' instance '{iid}' references unknown product '{pid}'")
-            inst_map[iid] = pid
+        if is_3d:
+            pad_pre = int(shot.get("motion_pad_before", 2))
+            pad_post = int(shot.get("motion_pad_after", 2))
+            inst_map = {}
+            for inst in shot.get("instances", []):
+                iid = inst["instance_id"]
+                pid = inst["product_id"]
+                if pid not in products_compiled:
+                    raise KeyError(f"Shot '{sid}' instance '{iid}' references unknown product '{pid}'")
+                inst_map[iid] = pid
+            if not inst_map:
+                raise ValueError(f"3D shot '{sid}' ({skind}) must declare at least one instance in 'instances'")
 
-        compiled_events = []
-        for ev in shot.get("events", []):
-            iid = ev["instance_id"]
-            role = ev["role"]
-            if iid not in inst_map:
-                raise KeyError(f"Shot '{sid}' event '{ev['event_id']}' references unknown instance '{iid}'")
-            prod = products_compiled[inst_map[iid]]["spec"]
-            if not prod["roles"].get(role):
-                raise ValueError(
-                    f"Preflight FAIL: Shot '{sid}' event '{ev['event_id']}' requires role '{role}' on product '{prod['product_id']}', but it is unbound!"
-                )
-            lf = int(ev["local_frame"])
-            if not (0 <= lf < dur):
-                raise ValueError(f"Event '{ev['event_id']}' local_frame {lf} out of range [0, {dur})")
-            compiled_events.append({
-                **ev,
-                "global_frame": cursor + lf,
-                "blender_frame": lf + 1,
-                "audio_sample": (cursor + lf) * samples_per_frame,
+            compiled_events = []
+            for ev in shot.get("events", []):
+                iid = ev["instance_id"]
+                role = ev["role"]
+                if iid not in inst_map:
+                    raise KeyError(f"Shot '{sid}' event '{ev['event_id']}' references unknown instance '{iid}'")
+                prod = products_compiled[inst_map[iid]]["spec"]
+                if not prod["roles"].get(role):
+                    raise ValueError(
+                        f"Preflight FAIL: Shot '{sid}' event '{ev['event_id']}' requires role '{role}' on product '{prod['product_id']}', but it is unbound!"
+                    )
+                lf = int(ev["local_frame"])
+                if not (0 <= lf < dur):
+                    raise ValueError(f"Event '{ev['event_id']}' local_frame {lf} out of range [0, {dur})")
+                compiled_events.append({
+                    **ev,
+                    "global_frame": cursor + lf,
+                    "blender_frame": lf + 1,
+                    "audio_sample": (cursor + lf) * samples_per_frame,
+                })
+
+            compiled_ui = []
+            for ub in shot.get("ui_bindings", []):
+                iid = ub["instance_id"]
+                uid = ub["ui_source_id"]
+                if iid not in inst_map:
+                    raise KeyError(f"Shot '{sid}' ui_binding references unknown instance '{iid}'")
+                if uid not in ui_compiled:
+                    raise KeyError(f"Shot '{sid}' ui_binding references unknown ui_source '{uid}'")
+                prod = products_compiled[inst_map[iid]]["spec"]
+                if not prod["roles"].get("display") or not prod.get("display_spec"):
+                    raise ValueError(f"Preflight FAIL: Shot '{sid}' binds UI to '{iid}', which has no 'display' role/display_spec!")
+                compiled_ui.append({
+                    **ub,
+                    "sequence_rel_dir": f"ui_captures/{sid}_{iid}",
+                    "capture_frames": dur + pad_pre + pad_post,
+                    "blender_frame_offset": pad_pre,
+                })
+
+            cache_inputs = {
+                "shot": shot,
+                "products": {
+                    pid: {
+                        "spec_sha256": products_compiled[pid]["spec_sha256"],
+                        "model_sha256": products_compiled[pid]["model_sha256"],
+                    }
+                    for pid in sorted(set(inst_map.values()))
+                },
+                "ui_sources": {
+                    ub["ui_source_id"]: {
+                        "html_sha256": ui_compiled[ub["ui_source_id"]]["html_sha256"],
+                        "width": ui_compiled[ub["ui_source_id"]]["width"],
+                        "height": ui_compiled[ub["ui_source_id"]]["height"],
+                        "dpr": ui_compiled[ub["ui_source_id"]]["dpr"],
+                    }
+                    for ub in compiled_ui
+                },
+                "resolution": film["resolution"],
+                "fps": fps,
+            }
+            shot_cache_key = sha256_obj(cache_inputs)[:16]
+
+            compiled_shots.append({
+                "id": sid,
+                "kind": skind,
+                "is_3d": True,
+                "description": shot.get("description", ""),
+                "global_range": [cursor, cursor + dur],
+                "local_range": [0, dur],
+                "duration_frames": dur,
+                "duration_sec": round(dur / fps, 4),
+                "motion_pad_before": pad_pre,
+                "motion_pad_after": pad_post,
+                "blender_frame_start": 1,
+                "blender_frame_end": dur,
+                "blender_eval_range": [1 - pad_pre, dur + pad_post],
+                "samples": int(shot.get("samples", 48)),
+                "shutter_angle_deg": float(shot.get("shutter_angle_deg", 180)),
+                "shutter_frames": round(float(shot.get("shutter_angle_deg", 180)) / 360.0, 4),
+                "instances": shot["instances"],
+                "camera": shot["camera"],
+                "studio": shot["studio"],
+                "events": compiled_events,
+                "ui_bindings": compiled_ui,
+                "plate_rel_dir": f"renders/{sid}__default/display",
+                "plate_pattern": "display_%04d.png",
+                "cache_key": shot_cache_key,
             })
 
-        compiled_ui = []
-        for ub in shot.get("ui_bindings", []):
-            iid = ub["instance_id"]
-            uid = ub["ui_source_id"]
-            if iid not in inst_map:
-                raise KeyError(f"Shot '{sid}' ui_binding references unknown instance '{iid}'")
-            if uid not in ui_compiled:
-                raise KeyError(f"Shot '{sid}' ui_binding references unknown ui_source '{uid}'")
-            prod = products_compiled[inst_map[iid]]["spec"]
-            if not prod["roles"].get("display") or not prod.get("display_spec"):
-                raise ValueError(f"Preflight FAIL: Shot '{sid}' binds UI to '{iid}', which has no 'display' role/display_spec!")
-            compiled_ui.append({
-                **ub,
-                "sequence_rel_dir": f"ui_captures/{sid}_{iid}",
-                "capture_frames": dur + pad_pre + pad_post,
-                "blender_frame_offset": pad_pre,
+        elif skind == "web_capture":
+            pad_pre = int(shot.get("motion_pad_before", 0))
+            pad_post = int(shot.get("motion_pad_after", 0))
+            uid = shot.get("ui_source_id")
+            cap_script_rel = None
+            cap_script_sha = None
+            if uid:
+                if uid not in ui_compiled:
+                    raise KeyError(f"web_capture shot '{sid}' references unknown ui_source_id '{uid}'")
+            if shot.get("capture_script"):
+                cs = (project_root / shot["capture_script"]).resolve()
+                if not cs.exists():
+                    raise FileNotFoundError(f"web_capture shot '{sid}' capture_script missing: {cs}")
+                cap_script_rel = rel_posix(cs, project_root)
+                cap_script_sha = sha256_file(cs)
+            if not uid and not cap_script_rel:
+                raise ValueError(f"web_capture shot '{sid}' must specify 'ui_source_id' and/or 'capture_script'")
+
+            compiled_events = []
+            for ev in shot.get("events", []):
+                lf = int(ev["local_frame"])
+                if not (0 <= lf < dur):
+                    raise ValueError(f"Event '{ev.get('event_id')}' local_frame {lf} out of range [0, {dur})")
+                compiled_events.append({
+                    **ev,
+                    "global_frame": cursor + lf,
+                    "audio_sample": (cursor + lf) * samples_per_frame,
+                })
+
+            seq_rel = shot.get("capture_frames_dir") or f"ui_captures/{sid}"
+            cache_inputs = {
+                "shot": shot,
+                "ui_source": ui_compiled[uid] if uid else None,
+                "capture_script_sha256": cap_script_sha,
+                "resolution": film["resolution"],
+                "fps": fps,
+            }
+            shot_cache_key = sha256_obj(cache_inputs)[:16]
+
+            compiled_shots.append({
+                "id": sid,
+                "kind": skind,
+                "is_3d": False,
+                "description": shot.get("description", ""),
+                "global_range": [cursor, cursor + dur],
+                "local_range": [0, dur],
+                "duration_frames": dur,
+                "duration_sec": round(dur / fps, 4),
+                "motion_pad_before": pad_pre,
+                "motion_pad_after": pad_post,
+                "ui_source_id": uid,
+                "capture_script_rel": cap_script_rel,
+                "capture_script_sha256": cap_script_sha,
+                "camera": shot.get("camera", {}),
+                "events": compiled_events,
+                "ui_bindings": [],
+                "plate_rel_dir": seq_rel,
+                "plate_pattern": "frame_%04d.png",
+                "cache_key": shot_cache_key,
             })
 
-        # Per-shot content-addressed cache key (invalidates immediately if ANY input changes!)
-        cache_inputs = {
-            "shot": shot,
-            "products": {
-                pid: {
-                    "spec_sha256": products_compiled[pid]["spec_sha256"],
-                    "model_sha256": products_compiled[pid]["model_sha256"],
-                }
-                for pid in sorted(set(inst_map.values()))
-            },
-            "ui_sources": {
-                ub["ui_source_id"]: {
-                    "html_sha256": ui_compiled[ub["ui_source_id"]]["html_sha256"],
-                    "width": ui_compiled[ub["ui_source_id"]]["width"],
-                    "height": ui_compiled[ub["ui_source_id"]]["height"],
-                    "dpr": ui_compiled[ub["ui_source_id"]]["dpr"],
-                }
-                for ub in compiled_ui
-            },
-            "resolution": film["resolution"],
-            "fps": fps,
-        }
-        shot_cache_key = sha256_obj(cache_inputs)[:16]
+        elif skind == "native_capture":
+            src_video_rel = None
+            src_video_sha = None
+            src_seq_rel = None
+            if shot.get("source_video"):
+                sv = (project_root / shot["source_video"]).resolve()
+                if not sv.exists():
+                    raise FileNotFoundError(f"native_capture shot '{sid}' source_video missing: {sv}")
+                src_video_rel = rel_posix(sv, project_root)
+                src_video_sha = sha256_file(sv)
+            elif shot.get("source_sequence_dir"):
+                sd = (project_root / shot["source_sequence_dir"]).resolve()
+                if not sd.exists():
+                    raise FileNotFoundError(f"native_capture shot '{sid}' source_sequence_dir missing: {sd}")
+                src_seq_rel = rel_posix(sd, project_root)
+            else:
+                raise ValueError(f"native_capture shot '{sid}' must specify 'source_video' or 'source_sequence_dir'")
 
-        compiled_shots.append({
-            "id": sid,
-            "kind": shot["kind"],
-            "description": shot.get("description", ""),
-            "global_range": [cursor, cursor + dur],
-            "local_range": [0, dur],
-            "duration_frames": dur,
-            "duration_sec": round(dur / fps, 4),
-            "motion_pad_before": pad_pre,
-            "motion_pad_after": pad_post,
-            "blender_frame_start": 1,
-            "blender_frame_end": dur,
-            "blender_eval_range": [1 - pad_pre, dur + pad_post],
-            "samples": int(shot["samples"]),
-            "shutter_angle_deg": float(shot["shutter_angle_deg"]),
-            "shutter_frames": round(float(shot["shutter_angle_deg"]) / 360.0, 4),
-            "instances": shot["instances"],
-            "camera": shot["camera"],
-            "studio": shot["studio"],
-            "events": compiled_events,
-            "ui_bindings": compiled_ui,
-            "cache_key": shot_cache_key,
-        })
+            seq_rel = f"ui_captures/{sid}"
+            cache_inputs = {
+                "shot": shot,
+                "source_video_sha256": src_video_sha,
+                "source_sequence_rel": src_seq_rel,
+                "resolution": film["resolution"],
+                "fps": fps,
+            }
+            shot_cache_key = sha256_obj(cache_inputs)[:16]
+
+            compiled_shots.append({
+                "id": sid,
+                "kind": skind,
+                "is_3d": False,
+                "description": shot.get("description", ""),
+                "global_range": [cursor, cursor + dur],
+                "local_range": [0, dur],
+                "duration_frames": dur,
+                "duration_sec": round(dur / fps, 4),
+                "motion_pad_before": 0,
+                "motion_pad_after": 0,
+                "source_video_rel": src_video_rel,
+                "source_video_sha256": src_video_sha,
+                "source_sequence_rel": src_seq_rel,
+                "source_pattern": shot.get("source_pattern", "frame_%04d.png"),
+                "source_start_sec": float(shot.get("source_start_sec", 0.0)),
+                "expected_source_fps": float(shot.get("expected_source_fps", fps)),
+                "events": shot.get("events", []),
+                "ui_bindings": [],
+                "plate_rel_dir": seq_rel,
+                "plate_pattern": "frame_%04d.png",
+                "cache_key": shot_cache_key,
+            })
+
         cursor += dur
 
-    # Compile Module 2 overlays (strictly decoupled from 3D shot_cache_key so copy edits NEVER re-render 3D!)
+    # Compile Module 2 overlays (strictly decoupled from plate cache keys so copy edits NEVER re-render plates!)
     copy_data = {}
     copy_rel = None
     if film.get("copy_path"):
@@ -218,7 +354,6 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         dur = int(ov.get("duration_frames") or (shot_by_id[plate_sid]["duration_frames"] if plate_sid else 120))
         matte_objects = ov.get("matte_objects", [])
 
-        # Matte cache key depends ONLY on 3D plate shot_cache_key + matte_objects (copy edits -> 100% Cache HIT!)
         matte_cache_key = None
         if plate_sid and matte_objects:
             matte_cache_key = sha256_obj({
@@ -228,7 +363,6 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "duration_frames": dur,
             })[:16]
 
-        # Overlay cache key depends ONLY on HTML + copy + product specs + resolution/fps
         overlay_cache_key = sha256_obj({
             "id": oid,
             "kind": ov["kind"],
@@ -259,7 +393,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "product_specs": specs_data,
         })
 
-    # Module 3: Compile edit timeline, source-frame -> edit-frame mapping, and audio cue anchors
+    # Module 3: Compile edit timeline, source-frame -> edit-frame mapping, and audio config
     ov_by_id = {o["id"]: o for o in compiled_overlays}
     compiled_edit = None
     if film.get("edit"):
@@ -303,6 +437,8 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "duration_frames": cdur,
                 "duration_sec": round(cdur / fps, 4),
                 "speed_ratio": 1.0,
+                "intent": c.get("intent", "standard"),
+                "max_duration_sec": c.get("max_duration_sec"),
                 "note": c.get("note", ""),
             }
             compiled_clips.append(clip_obj)
@@ -322,16 +458,23 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             return ef, round(ef / fps, 6), ef * samples_per_frame
 
         ed_audio = ed.get("audio", {})
+        audio_mode = ed_audio.get("mode", "bgm_foley")
         bgm_cfg = ed_audio.get("bgm", {})
         bgm_resolved = None
         bgm_sha = None
         if bgm_cfg.get("source_path"):
             bp = (project_root / bgm_cfg["source_path"]).resolve()
+            bgm_resolved = str(bp)
             if bp.exists():
-                bgm_resolved = str(bp)
                 bgm_sha = sha256_file(bp)[:16]
-            else:
-                bgm_resolved = str(bp)
+
+        passthrough_resolved = None
+        passthrough_sha = None
+        if ed_audio.get("source_path"):
+            pp = (project_root / ed_audio["source_path"]).resolve()
+            passthrough_resolved = str(pp)
+            if pp.exists():
+                passthrough_sha = sha256_file(pp)[:16]
 
         mapped_ducks = []
         for dw in bgm_cfg.get("duck_windows", []):
@@ -362,6 +505,8 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         edit_cache_key = sha256_obj({
             "master_id": ed.get("master_id", "master"),
             "clips": compiled_clips,
+            "audio_mode": audio_mode,
+            "source_sha": passthrough_sha,
             "bgm": {k: v for k, v in bgm_cfg.items() if k != "duck_windows"},
             "bgm_sha": bgm_sha,
             "duck_windows": mapped_ducks,
@@ -380,6 +525,11 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "edit_cache_key": edit_cache_key,
             "clips": compiled_clips,
             "audio": {
+                "mode": audio_mode,
+                "source_path": ed_audio.get("source_path"),
+                "resolved_source_path": passthrough_resolved,
+                "source_sha256_16": passthrough_sha,
+                "same_gain_metadata": ed_audio.get("same_gain_metadata"),
                 "bgm": {
                     **{k: v for k, v in bgm_cfg.items() if k != "duck_windows"},
                     "resolved_path": bgm_resolved,
@@ -388,11 +538,28 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 },
                 "foley_cues": mapped_cues,
             },
+            "workbench_captions": ed.get("workbench_captions", []),
         }
 
+    # Resolve any relative file paths inside qa_declarations (e.g. same_gain_audit.source_raw_wav)
+    qa_decl = json.loads(json.dumps(film.get("qa_declarations") or {}))
+    sga = qa_decl.get("same_gain_audit")
+    if isinstance(sga, dict):
+        for path_key in ("source_raw_wav", "source_cut_wav"):
+            if sga.get(path_key):
+                sga[f"resolved_{path_key}"] = str((project_root / sga[path_key]).resolve())
+
+    track = film.get("track")
+    if not track:
+        has_3d = requires_blender
+        has_ui = bool(ui_compiled) or any(s["kind"] in ("web_capture", "native_capture") for s in compiled_shots)
+        track = "hybrid" if (has_3d and has_ui) else ("hardware" if has_3d else "software")
+
     plan = {
-        "schema_version": "3.0",
+        "schema_version": schema_ver,
         "project_id": film["project_id"],
+        "track": track,
+        "requires_blender": requires_blender,
         "project_root": str(project_root),
         "film_rel": rel_posix(film_path, project_root),
         "film_sha256": sha256_file(film_path),
@@ -413,8 +580,8 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "edit_frame_formula": "edit_frame = clip.edit_range[0] + (source_local_frame - clip.src_range[0])",
         },
         "color_pipeline": film.get("color_pipeline", {
-            "view_transform": "AgX",
-            "look": "AgX - Medium High Contrast",
+            "view_transform": "AgX" if requires_blender else "sRGB",
+            "look": "AgX - Medium High Contrast" if requires_blender else "None",
             "delivery_color_space": "bt709",
         }),
         "products": products_compiled,
@@ -422,6 +589,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         "shots": compiled_shots,
         "overlays": compiled_overlays,
         "edit": compiled_edit,
+        "qa_declarations": qa_decl,
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -431,15 +599,18 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Compile film.json + product.json -> edit-plan.json")
+    ap = argparse.ArgumentParser(description="Compile film.json (+ optional product.json) -> edit-plan.json")
     ap.add_argument("--project", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
     plan = compile_plan(args.project, args.out)
-    print(f"[plan] Compiled '{plan['project_id']}' | {len(plan['shots'])} shots | {plan['total_frames']} frames ({plan['total_duration_sec']}s @ {plan['fps']} fps)")
+    print(
+        f"[plan] Compiled '{plan['project_id']}' (track={plan['track']}, requires_blender={plan['requires_blender']}) "
+        f"| {len(plan['shots'])} shots | {plan['total_frames']} frames ({plan['total_duration_sec']}s @ {plan['fps']} fps)"
+    )
     for s in plan["shots"]:
-        print(f"  - {s['id']}: global={s['global_range']} local={s['local_range']} blender=[{s['blender_frame_start']}..{s['blender_frame_end']}] cache={s['cache_key']}")
+        print(f"  - {s['id']} ({s['kind']}): global={s['global_range']} local={s['local_range']} cache={s['cache_key']}")
 
 
 if __name__ == "__main__":

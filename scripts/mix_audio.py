@@ -350,7 +350,7 @@ def mix_edit_audio(plan: dict, out_dir: Path, bgm_override: Path | None = None) 
     if not ed:
         raise ValueError("edit-plan.json has no 'edit' block to mix")
 
-    tc = detect_toolchain.collect_report()
+    tc = detect_toolchain.collect_report(include_blender=False, track=plan.get("track", "hybrid"))
     ffmpeg = tc["ffmpeg"]["executable"]
     if not ffmpeg:
         raise RuntimeError("FFmpeg executable not found")
@@ -361,6 +361,67 @@ def mix_edit_audio(plan: dict, out_dir: Path, bgm_override: Path | None = None) 
     total_sec = total_samples / sr
 
     audio_cfg = ed["audio"]
+    audio_mode = audio_cfg.get("mode", "bgm_foley")
+
+    if audio_mode == "passthrough":
+        # Pure-software unity-gain passthrough (0.0 dB delta — NO attenuation, NO limiter gain shift!)
+        src_p = bgm_override.resolve() if bgm_override else Path(audio_cfg.get("resolved_source_path") or "")
+        if not src_p or not src_p.exists():
+            raise FileNotFoundError(
+                f"[ASSET DIAGNOSTIC] Passthrough audio source not found: {src_p}\n"
+                f"  - Pass --bgm <path/to/audio.wav> or update edit.audio.source_path in film.json."
+            )
+        raw_st = decode_bgm_stereo(ffmpeg, src_p, 0.0, total_samples, sr)
+        silent_bed = np.zeros_like(raw_st)
+
+        audio_dir = out_dir / "audio"
+        bgm_wav = audio_dir / "stem_bgm.wav"
+        foley_wav = audio_dir / "stem_foley.wav"
+        master_wav = audio_dir / "master_mix.wav"
+
+        write_wav_pcm16(bgm_wav, silent_bed, sr)
+        write_wav_pcm16(foley_wav, raw_st, sr)
+        write_wav_pcm16(master_wav, raw_st, sr)
+
+        manifest = {
+            "schema_version": plan.get("schema_version", "3.1"),
+            "audio_mode": "passthrough",
+            "edit_cache_key": ed["edit_cache_key"],
+            "sample_rate": sr,
+            "fps": fps,
+            "total_frames": int(ed["total_frames"]),
+            "total_samples": total_samples,
+            "total_duration_sec": round(total_sec, 6),
+            "source_audio": str(src_p),
+            "same_gain_metadata": audio_cfg.get("same_gain_metadata"),
+            "stems": {
+                "stem_bgm": {
+                    "path": str(bgm_wav),
+                    "samples": total_samples,
+                    "duration_sec": round(total_sec, 6),
+                    **measure_loudness_ebur128(ffmpeg, bgm_wav),
+                },
+                "stem_foley": {
+                    "path": str(foley_wav),
+                    "samples": total_samples,
+                    "duration_sec": round(total_sec, 6),
+                    **measure_loudness_ebur128(ffmpeg, foley_wav),
+                },
+                "master_mix": {
+                    "path": str(master_wav),
+                    "samples": total_samples,
+                    "duration_sec": round(total_sec, 6),
+                    **measure_loudness_ebur128(ffmpeg, master_wav),
+                },
+            },
+            "ducking_verification": [],
+            "cues": [],
+        }
+        (audio_dir / "mix_manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"[mix:passthrough] Wrote exact unity-gain 48kHz WAV stems ({total_samples} samples / {total_sec:.3f}s) -> {audio_dir}")
+        print(f"      master_mix: LUFS={manifest['stems']['master_mix']['integrated_lufs']} | peak={manifest['stems']['master_mix']['true_peak_dbfs']} dBFS")
+        return manifest
+
     bgm_cfg = audio_cfg["bgm"]
     bgm_path = bgm_override.resolve() if bgm_override else Path(bgm_cfg["resolved_path"])
     if not bgm_path.exists():

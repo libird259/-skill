@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""v3.0 Toolchain & Hardware Capability Probe (Blender 4.5 LTS + OptiX + AgX + EXR + Chrome + FFmpeg/ffprobe)."""
+"""v3.1 Toolchain & Hardware Capability Probe.
+
+Supports track-aware probing (`--track software|hardware|hybrid`) so pure-software projects
+NEVER require, probe, or launch Blender. Set `APF_DISABLE_BLENDER=1` to simulate a
+Blender-free environment during testing.
+"""
 from __future__ import annotations
 from pathlib import Path
 import argparse
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -11,6 +17,8 @@ import sys
 
 
 def find_blender() -> str | None:
+    if os.environ.get("APF_DISABLE_BLENDER", "").strip().lower() in ("1", "true", "yes"):
+        return None
     hit = shutil.which("blender")
     if hit:
         return hit
@@ -23,6 +31,8 @@ def find_blender() -> str | None:
 
 
 def find_chrome() -> str | None:
+    if os.environ.get("CHROME_BIN") and Path(os.environ["CHROME_BIN"]).exists():
+        return os.environ["CHROME_BIN"]
     for name in ("chrome", "google-chrome", "chromium"):
         hit = shutil.which(name)
         if hit:
@@ -40,7 +50,7 @@ def find_chrome() -> str | None:
 def _find_winget_bin(exe_name: str) -> str | None:
     if sys.platform != "win32":
         return None
-    local_app = Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet"
+    local_app = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "Microsoft" / "WinGet"
     link = local_app / "Links" / exe_name
     if link.exists():
         return str(link)
@@ -53,6 +63,8 @@ def _find_winget_bin(exe_name: str) -> str | None:
 
 
 def find_ffmpeg() -> str | None:
+    if os.environ.get("FFMPEG_BIN") and Path(os.environ["FFMPEG_BIN"]).exists():
+        return os.environ["FFMPEG_BIN"]
     hit = shutil.which("ffmpeg") or _find_winget_bin("ffmpeg.exe")
     if hit:
         return hit
@@ -64,6 +76,8 @@ def find_ffmpeg() -> str | None:
 
 
 def find_ffprobe(ffmpeg_exe: str | None) -> str | None:
+    if os.environ.get("FFPROBE_BIN") and Path(os.environ["FFPROBE_BIN"]).exists():
+        return os.environ["FFPROBE_BIN"]
     hit = shutil.which("ffprobe") or _find_winget_bin("ffprobe.exe")
     if hit:
         return hit
@@ -122,7 +136,10 @@ def probe_blender_capabilities(blender_exe: str) -> dict:
         "}))"
     )
     try:
-        out = subprocess.check_output([blender_exe, "-b", "--factory-startup", "--python-expr", expr], text=True, stderr=subprocess.STDOUT, timeout=25)
+        out = subprocess.check_output(
+            [blender_exe, "-b", "--factory-startup", "--python-expr", expr],
+            text=True, stderr=subprocess.STDOUT, timeout=25,
+        )
         for line in out.splitlines():
             if line.startswith("__BLENDER_PROBE__"):
                 return json.loads(line[len("__BLENDER_PROBE__"):])
@@ -143,33 +160,45 @@ def probe_ffmpeg_encoders(ffmpeg_exe: str) -> dict:
         return {"error": str(exc)}
 
 
-def collect_report() -> dict:
-    blender = find_blender()
+def collect_report(include_blender: bool = True, track: str = "hybrid") -> dict:
+    if track == "software":
+        include_blender = False
+
     chrome = find_chrome()
     ffmpeg = find_ffmpeg()
     ffprobe = find_ffprobe(ffmpeg)
     node = shutil.which("node")
-
-    bcap = probe_blender_capabilities(blender) if blender else {"error": "Blender not found"}
     ffcap = probe_ffmpeg_encoders(ffmpeg) if ffmpeg else {"error": "FFmpeg not found"}
-    gpu = probe_gpu_vram()
 
-    optix_ready = bool(bcap.get("optix_devices")) and bool(bcap.get("has_agx"))
+    if include_blender:
+        blender = find_blender()
+        bcap = probe_blender_capabilities(blender) if blender else {"error": "Blender not found"}
+        gpu = probe_gpu_vram()
+        optix_ready = bool(bcap.get("optix_devices")) and bool(bcap.get("has_agx"))
+        blender_block = {"executable": blender, **bcap}
+    else:
+        blender = None
+        gpu = {"available": False, "skipped": True, "gpus": []}
+        optix_ready = False
+        blender_block = {"executable": None, "skipped": True, "reason": "software track (no 3D shots)"}
+
     stage_ready = {
         "plan": True,
         "capture": bool(node and chrome),
-        "render_preview": bool(blender),
-        "render_final_optix": optix_ready,
+        "native_import": bool(ffmpeg and ffprobe),
+        "render_preview": bool(blender) if include_blender else True,
+        "render_final_optix": optix_ready if include_blender else True,
         "encode": bool(ffmpeg and ffcap.get("has_libx264")),
         "verify_ffprobe": bool(ffprobe),
     }
 
     return {
+        "track": track,
         "platform": platform.platform(),
         "python": {"executable": sys.executable, "version": platform.python_version()},
         "node": node,
         "chrome": chrome,
-        "blender": {"executable": blender, **bcap},
+        "blender": blender_block,
         "gpu": gpu,
         "ffmpeg": {"executable": ffmpeg, **ffcap},
         "ffprobe": ffprobe,
@@ -178,12 +207,18 @@ def collect_report() -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="v3.0 Toolchain & OptiX Capability Probe")
-    ap.add_argument("--require-stage", choices=["plan", "capture", "render_preview", "render_final_optix", "encode", "verify_ffprobe"], default=None)
+    ap = argparse.ArgumentParser(description="v3.1 Toolchain & Track-Aware Capability Probe")
+    ap.add_argument("--track", choices=["software", "hardware", "hybrid"], default="hybrid")
+    ap.add_argument("--root", type=Path, default=None, help="Optional project root (accepted for CLI symmetry)")
+    ap.add_argument(
+        "--require-stage",
+        choices=["plan", "capture", "native_import", "render_preview", "render_final_optix", "encode", "verify_ffprobe"],
+        default=None,
+    )
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
 
-    rep = collect_report()
+    rep = collect_report(include_blender=(args.track != "software"), track=args.track)
     txt = json.dumps(rep, indent=2, ensure_ascii=False)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 /**
- * Bridge an apple-product-film 60fps clean plate + timeline.json into video-shotcraft's
- * browser Motion Workbench (`http://localhost:5198`) so every Cycles 3D hardware shot,
- * Titanium phone spin, caption, and SFX is visually editable on a multi-track timeline
- * AND mixable with all 124+ video-shotcraft Remotion shot cards!
+ * Bridge an `apple-product-film` v3.1 build (`edit-plan.json` + clean plate + audio) OR legacy `timeline.json`
+ * into `video-shotcraft`'s browser Motion Workbench (`http://localhost:5198`).
+ *
+ * Delivers separately:
+ *   1. Clean plate MP4 (`public/media/<plate>.mp4`) — title-free base plate
+ *   2. Editable caption/card layer (`src/Units.tsx` + `src/workbench.ts`) with editable title, sub, x, y, color, cardBg
+ *   3. Exact audio stems (`public/audio/*.wav`)
+ *   4. `handoff_manifest.json` explicitly listing baked vs. editable elements
  *
  * Usage:
+ *   node bridge_to_workbench.mjs --plan build/edit-plan.json --build build --out build/workbench_project
  *   node bridge_to_workbench.mjs --timeline timeline.json --out ./workbench_project
- * Then launch:
- *   node <video-shotcraft>/workbench/scripts/open.mjs ./workbench_project
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,9 +21,114 @@ function arg(flag, fallback = null) {
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
 }
 
-const tlPath = path.resolve(arg('--timeline', 'timeline.json'));
+const planPathArg = arg('--plan', null);
+const buildDirArg = arg('--build', null);
+const tlPathArg = arg('--timeline', null);
 const outDir = path.resolve(arg('--out', 'workbench_project'));
-const tl = JSON.parse(fs.readFileSync(tlPath, 'utf-8'));
+
+let tl;
+let bakedNote = [];
+let editableNote = [];
+
+if (planPathArg) {
+  const planPath = path.resolve(planPathArg);
+  const buildDir = path.resolve(buildDirArg || path.dirname(planPath));
+  const plan = JSON.parse(fs.readFileSync(planPath, 'utf-8'));
+  const ed = plan.edit;
+  if (!ed) throw new Error('edit-plan.json has no edit block');
+  const mid = ed.master_id;
+
+  const cleanPlate = path.join(buildDir, 'edit', `${mid}_clean_plate.mp4`);
+  const vidOnly = path.join(buildDir, 'edit', `${mid}_video_only.mp4`);
+  const plateMp4 = fs.existsSync(cleanPlate) ? cleanPlate : vidOnly;
+  if (!fs.existsSync(plateMp4)) {
+    throw new Error(`Missing clean plate or video_only MP4 in ${path.join(buildDir, 'edit')}; run film.py build-edit first.`);
+  }
+
+  const audioMode = ed.audio?.mode || 'bgm_foley';
+  const masterWav = path.join(buildDir, 'audio', 'master_mix.wav');
+  const stemBgm = path.join(buildDir, 'audio', 'stem_bgm.wav');
+  const stemFoley = path.join(buildDir, 'audio', 'stem_foley.wav');
+
+  // Build shots from edit clips
+  const shots = ed.clips.map(cl => ({
+    id: cl.clip_id,
+    label: cl.clip_id,
+    from: cl.edit_range[0],
+    to: cl.edit_range[1],
+    source_kind: cl.source_kind,
+  }));
+
+  // Build editable captions from `edit.workbench_captions` OR from `foreground_overlay` / `behind_subject_title` copy
+  let captions = (ed.workbench_captions || []).map(c => ({ ...c }));
+  if (!captions.length && plan.overlays?.length) {
+    const ovById = Object.fromEntries(plan.overlays.map(o => [o.id, o]));
+    for (const cl of ed.clips) {
+      if (cl.source_kind !== 'overlay') continue;
+      const ov = ovById[cl.source_id];
+      const cp = ov?.copy || {};
+      if (cp.headline || cp.title) {
+        captions.push({
+          id: `${cl.clip_id}_title`,
+          from: cl.edit_range[0] + (cp.start_frame || 0),
+          to: cl.edit_range[1],
+          kicker: cp.kicker || '',
+          title: cp.headline || cp.title || '',
+          sub: cp.sub || cp.subline || '',
+          footer: cp.footer || '',
+          x: cp.x ?? 1236,
+          y: cp.y ?? 366,
+          width: cp.width ?? 612,
+          card_bg: cp.card_bg || (plan.qa_declarations?.theme === 'light' ? 'rgba(255,255,255,0.96)' : 'transparent'),
+          accent: cp.accent || '#10b981',
+          color: cp.color || (plan.qa_declarations?.theme === 'light' ? '#0f172a' : '#F5F5F7'),
+          sub_color: cp.sub_color || (plan.qa_declarations?.theme === 'light' ? '#334155' : '#C1C6CE'),
+          title_px: cp.title_px || 52,
+          sub_px: cp.sub_px || 26,
+          align: cp.align || 'left',
+          light_bg: plan.qa_declarations?.theme === 'light',
+        });
+      }
+    }
+  }
+
+  const audioTrackSrc = audioMode === 'passthrough'
+    ? masterWav
+    : (fs.existsSync(stemBgm) ? stemBgm : masterWav);
+  const sfxList = (audioMode !== 'passthrough' && fs.existsSync(stemFoley))
+    ? [{ src: stemFoley, target_frame: 0, peak_sec: 0, duration_sec: ed.total_duration_sec, volume: 1.0 }]
+    : [];
+
+  tl = {
+    name: `${plan.project_id} · Editable Handoff`,
+    fps: plan.fps,
+    width: plan.resolution[0],
+    height: plan.resolution[1],
+    total_frames: ed.total_frames,
+    background: plan.qa_declarations?.theme === 'light' ? '#f3f5f8' : '#060709',
+    plate_mp4: plateMp4,
+    shots,
+    captions,
+    bgm: fs.existsSync(audioTrackSrc) ? { src: audioTrackSrc, volume: 1.0 } : null,
+    sfx: sfxList,
+  };
+
+  bakedNote = [
+    plan.requires_blender
+      ? '3D Cycles hardware geometry, lighting sweeps, contact shadows, and in-device screen textures are baked into the clean plate MP4.'
+      : 'Real captured software UI chrome, live decoded PCM waveform, drag selection curtain, cursor path, playhead, and ripple-cut animation are baked into the clean plate MP4.',
+  ];
+  editableNote = [
+    'All editorial title/summary cards (`captions` track in Workbench / `主标题`/`副标题` in JianYing) are separate live editable layers (text, color, font size, x/y position, timing).',
+    'Shot segments (`shots` track) can be trimmed, reordered, scaled, or replaced.',
+    'Audio tracks (`bgm` / `sfx` / passthrough master WAV) are separate sample-aligned 48 kHz WAV tracks.',
+  ];
+} else {
+  const tlPath = path.resolve(tlPathArg || 'timeline.json');
+  tl = JSON.parse(fs.readFileSync(tlPath, 'utf-8'));
+  bakedNote = ['Base video plate MP4'];
+  editableNote = ['Captions, shot timing/zoom, BGM and SFX tracks'];
+}
 
 const srcDir = path.join(outDir, 'src');
 const pubDir = path.join(outDir, 'public');
@@ -47,16 +155,33 @@ for (const s of tl.sfx || []) {
   fs.copyFileSync(s.src, path.join(pubAudio, bn));
   const peakF = Math.round((s.peak_sec || 0) * (tl.fps || 60));
   sfxList.push({
-    from: Math.max(0, s.target_frame - peakF),
+    from: Math.max(0, (s.target_frame || 0) - peakF),
     duration: Math.round((s.duration_sec || 0.6) * (tl.fps || 60)),
     src: `audio/${bn}`,
-    volume: s.volume ?? 0.55,
+    volume: s.volume ?? 1.0,
   });
 }
 
+// 0. Write handoff_manifest.json documenting baked vs editable boundaries
+fs.writeFileSync(path.join(outDir, 'handoff_manifest.json'), JSON.stringify({
+  schema_version: '3.1',
+  name: tl.name,
+  fps: tl.fps,
+  resolution: [tl.width, tl.height],
+  total_frames: tl.total_frames,
+  clean_plate: `public/media/${plateName}`,
+  audio_tracks: [
+    ...(bgmName ? [`public/audio/${bgmName}`] : []),
+    ...sfxList.map(s => `public/${s.src}`),
+  ],
+  editable_caption_count: (tl.captions || []).length,
+  baked_in_plate: bakedNote,
+  editable_layers: editableNote,
+}, null, 2), 'utf-8');
+
 // 1. package.json
 fs.writeFileSync(path.join(outDir, 'package.json'), JSON.stringify({
-  name: (tl.name || 'apple-shotcraft-fusion').toLowerCase().replace(/[^a-z0-9-]+/g, '-'),
+  name: (tl.name || 'apple-shotcraft-fusion').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'apf-workbench',
   private: true,
   scripts: {
     render: 'npx remotion render src/index.ts HybridFilm out/hybrid_film.mp4',
@@ -86,15 +211,17 @@ export const CAPTIONS = ${JSON.stringify(tl.captions || [], null, 2)} as const;
 export const SFX = ${JSON.stringify(sfxList, null, 2)} as const;
 `, 'utf-8');
 
-// 3. src/Units.tsx (Editable Workbench Components: Cycles/WebGL Shot Clip + Editable Apple Caption)
+// 3. src/Units.tsx (Editable Clean Plate Clip + Editable Title/Summary Card with live X/Y & Copy!)
 fs.writeFileSync(path.join(srcDir, 'Units.tsx'), `import React from 'react';
 import { AbsoluteFill, OffthreadVideo, interpolate, staticFile, useCurrentFrame } from 'remotion';
 
-export const CyclesClipUnit: React.FC<{
+export const CleanPlateUnit: React.FC<{
   src: string;
   startFrom?: number;
   zoom?: number;
-}> = ({ src, startFrom = 0, zoom = 1 }) => (
+  offsetX?: number;
+  offsetY?: number;
+}> = ({ src, startFrom = 0, zoom = 1, offsetX = 0, offsetY = 0 }) => (
   <AbsoluteFill style={{ overflow: 'hidden', background: '#060709' }}>
     <OffthreadVideo
       src={staticFile(src)}
@@ -104,54 +231,81 @@ export const CyclesClipUnit: React.FC<{
         width: '100%',
         height: '100%',
         objectFit: 'cover',
-        transform: \`scale(\${zoom})\`,
+        transform: \`translate(\${offsetX}px, \${offsetY}px) scale(\${zoom})\`,
       }}
     />
   </AbsoluteFill>
 );
 
-export const APPLE_CAPTION_DEFAULTS = {
+export const EDITABLE_CARD_DEFAULTS = {
+  kicker: '',
   title: '标题文案',
   sub: '辅助说明',
-  color: '#F5F5F7',
-  subColor: '#C1C6CE',
-  titleSize: 64,
-  subSize: 32,
+  footer: '',
+  color: '#0f172a',
+  subColor: '#334155',
+  cardBg: 'rgba(255, 255, 255, 0.96)',
+  accent: '#10b981',
+  titleSize: 52,
+  subSize: 26,
   align: 'left' as 'left' | 'center' | 'right',
-  posY: 885,
-  duration: 120,
+  posX: 1236,
+  posY: 366,
+  cardWidth: 612,
+  duration: 150,
 };
 
-export const AppleCaptionUnit: React.FC<Partial<typeof APPLE_CAPTION_DEFAULTS>> = (raw) => {
-  const p = { ...APPLE_CAPTION_DEFAULTS, ...raw };
+export const EditableCardUnit: React.FC<Partial<typeof EDITABLE_CARD_DEFAULTS>> = (raw) => {
+  const p = { ...EDITABLE_CARD_DEFAULTS, ...raw };
   const f = useCurrentFrame();
-  const op = Math.min(
-    interpolate(f, [0, 12], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }),
-    interpolate(f, [Math.max(13, p.duration - 12), p.duration], [1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }),
-  );
-  const dy = interpolate(f, [0, 16], [14, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-  const padX = 88;
+  const fadeIn = interpolate(f, [0, 24], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+  const dy = interpolate(f, [0, 24], [14, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+  const hasCard = p.cardBg && p.cardBg !== 'transparent';
+
   return (
-    <AbsoluteFill style={{ pointerEvents: 'none', opacity: op }}>
+    <AbsoluteFill style={{ pointerEvents: 'none', opacity: fadeIn }}>
       <div
         style={{
           position: 'absolute',
-          left: padX,
-          right: padX,
-          top: p.posY - p.titleSize,
-          textAlign: p.align,
+          left: p.posX,
+          top: p.posY,
+          width: p.cardWidth,
           transform: \`translateY(\${dy}px)\`,
-          fontFamily: '-apple-system, "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", sans-serif',
+          borderRadius: hasCard ? 24 : 0,
+          background: hasCard ? p.cardBg : 'transparent',
+          boxShadow: hasCard ? '0 14px 36px rgba(15, 23, 42, 0.24)' : 'none',
+          overflow: 'hidden',
+          textAlign: p.align,
+          fontFamily: '"PingFang SC", "Microsoft YaHei UI", -apple-system, sans-serif',
         }}
       >
-        <div style={{ fontSize: p.titleSize, fontWeight: 700, color: p.color, letterSpacing: '-0.025em', lineHeight: 1.12 }}>
-          {p.title}
-        </div>
-        {p.sub ? (
-          <div style={{ marginTop: 10, fontSize: p.subSize, fontWeight: 450, color: p.subColor, letterSpacing: '-0.01em' }}>
-            {p.sub}
+        {hasCard && <div style={{ height: 8, width: '100%', background: p.accent }} />}
+        <div style={{ padding: hasCard ? '28px 34px 30px' : '0' }}>
+          {p.kicker ? (
+            <div style={{
+              display: 'inline-block', padding: '7px 18px', borderRadius: 999,
+              background: '#ecfdf5', color: '#047857', fontSize: 19, fontWeight: 800, marginBottom: 16,
+            }}>
+              {p.kicker}
+            </div>
+          ) : null}
+          <div style={{ fontSize: p.titleSize, fontWeight: 800, color: p.color, letterSpacing: '-0.02em', lineHeight: 1.15 }}>
+            {p.title}
           </div>
-        ) : null}
+          {p.sub ? (
+            <div style={{ marginTop: 14, fontSize: p.subSize, fontWeight: 700, color: p.subColor, lineHeight: 1.45, whiteSpace: 'pre-line' }}>
+              {p.sub}
+            </div>
+          ) : null}
+          {p.footer ? (
+            <div style={{
+              marginTop: 22, padding: '14px 18px', borderRadius: 12,
+              background: '#f1f5f9', color: '#0f766e', fontSize: 21, fontWeight: 800, fontFamily: 'Consolas, monospace',
+            }}>
+              {p.footer}
+            </div>
+          ) : null}
+        </div>
       </div>
     </AbsoluteFill>
   );
@@ -162,7 +316,7 @@ export const AppleCaptionUnit: React.FC<Partial<typeof APPLE_CAPTION_DEFAULTS>> 
 fs.writeFileSync(path.join(srcDir, 'Main.tsx'), `import React from 'react';
 import { AbsoluteFill, Audio, Sequence, getInputProps, staticFile } from 'remotion';
 import { CAPTIONS, FILM_META, SFX, SHOTS } from './timeline';
-import { AppleCaptionUnit, CyclesClipUnit } from './Units';
+import { CleanPlateUnit, EditableCardUnit } from './Units';
 
 export const HybridFilmMain: React.FC = () => {
   const { bgm = true, plate = false } = getInputProps() as { bgm?: boolean; plate?: boolean };
@@ -170,25 +324,31 @@ export const HybridFilmMain: React.FC = () => {
     <AbsoluteFill style={{ background: FILM_META.background }}>
       {SHOTS.map((sh) => (
         <Sequence key={sh.id} from={sh.from} durationInFrames={sh.to - sh.from}>
-          <CyclesClipUnit src={FILM_META.plateSrc} startFrom={sh.from} />
+          <CleanPlateUnit src={FILM_META.plateSrc} startFrom={sh.from} />
         </Sequence>
       ))}
-      {!plate && CAPTIONS.map((c, i) => (
-        <Sequence key={i} from={c.from} durationInFrames={c.to - c.from}>
-          <AppleCaptionUnit
+      {!plate && CAPTIONS.map((c: any, i: number) => (
+        <Sequence key={c.id || i} from={c.from} durationInFrames={c.to - c.from}>
+          <EditableCardUnit
+            kicker={c.kicker || ''}
             title={c.title}
-            sub={c.sub}
+            sub={c.sub || ''}
+            footer={c.footer || ''}
             color={c.color}
             subColor={c.sub_color}
-            titleSize={c.title_px || 64}
-            subSize={c.sub_px || 32}
+            cardBg={c.card_bg}
+            accent={c.accent}
+            titleSize={c.title_px || 52}
+            subSize={c.sub_px || 26}
             align={(c.align as 'left' | 'center' | 'right') || 'left'}
-            posY={c.y_px || 890}
+            posX={c.x ?? 1236}
+            posY={c.y ?? 366}
+            cardWidth={c.width ?? 612}
             duration={c.to - c.from}
           />
         </Sequence>
       ))}
-      {bgm && !plate && FILM_META.bgmSrc ? <Audio src={staticFile(FILM_META.bgmSrc)} volume={0.92} /> : null}
+      {bgm && !plate && FILM_META.bgmSrc ? <Audio src={staticFile(FILM_META.bgmSrc)} volume={1.0} /> : null}
       {!plate && SFX.map((s, i) => (
         <Sequence key={i} from={s.from} durationInFrames={s.duration}>
           <Audio src={staticFile(s.src)} volume={s.volume} />
@@ -221,17 +381,21 @@ registerRoot(Root);
 // 6. src/workbench.ts (Exact video-shotcraft Motion Workbench manifest!)
 fs.writeFileSync(path.join(srcDir, 'workbench.ts'), `import { CAPTIONS, FILM_META, SFX, SHOTS } from './timeline';
 import { HybridFilmMain } from './Main';
-import { AppleCaptionUnit, CyclesClipUnit } from './Units';
+import { CleanPlateUnit, EditableCardUnit } from './Units';
 
-const CAPTION_SCHEMA = [
+const CARD_SCHEMA = [
+  { type: 'text', key: 'kicker', label: '角标', default: '' },
   { type: 'text', key: 'title', label: '主标题', default: '' },
-  { type: 'text', key: 'sub', label: '副标题', default: '' },
-  { type: 'color', key: 'color', label: '主标题颜色', default: '#F5F5F7' },
-  { type: 'color', key: 'subColor', label: '副标题颜色', default: '#C1C6CE' },
-  { type: 'number', key: 'titleSize', label: '主标题字号', min: 48, max: 180, step: 2, default: 64 },
-  { type: 'number', key: 'subSize', label: '副标题字号', min: 28, max: 72, step: 2, default: 32 },
+  { type: 'textarea', key: 'sub', label: '说明正文', default: '' },
+  { type: 'text', key: 'footer', label: '底部数值条', default: '' },
+  { type: 'number', key: 'posX', label: '水平位置 X', min: 0, max: 1600, step: 4, default: 1236 },
+  { type: 'number', key: 'posY', label: '垂直位置 Y', min: 0, max: 960, step: 4, default: 366 },
+  { type: 'number', key: 'cardWidth', label: '卡片宽度', min: 280, max: 1200, step: 8, default: 612 },
+  { type: 'color', key: 'color', label: '主标题颜色', default: '#0f172a' },
+  { type: 'color', key: 'subColor', label: '正文颜色', default: '#334155' },
+  { type: 'number', key: 'titleSize', label: '主标题字号', min: 28, max: 140, step: 2, default: 52 },
+  { type: 'number', key: 'subSize', label: '正文字号', min: 18, max: 64, step: 2, default: 26 },
   { type: 'select', key: 'align', label: '对齐方式', options: ['left', 'center', 'right'], default: 'left' },
-  { type: 'number', key: 'posY', label: '垂直位置 Y', min: 60, max: 980, step: 10, default: 890 },
 ];
 
 export const WORKBENCH = {
@@ -246,41 +410,53 @@ export const WORKBENCH = {
     label: sh.label || sh.id,
     from: sh.from,
     duration: sh.to - sh.from,
-    component: CyclesClipUnit,
-    props: { src: FILM_META.plateSrc, startFrom: sh.from, zoom: 1 },
-    schema: [{ type: 'slider', key: 'zoom', label: '镜头微缩放', min: 1, max: 1.25, step: 0.01, default: 1 }],
-    cardId: 'cycles-3d-shot',
-    cardName: 'Cycles 3D 光追镜头',
+    component: CleanPlateUnit,
+    props: { src: FILM_META.plateSrc, startFrom: sh.from, zoom: 1, offsetX: 0, offsetY: 0 },
+    schema: [
+      { type: 'slider', key: 'zoom', label: '镜头微缩放', min: 1, max: 1.25, step: 0.01, default: 1 },
+      { type: 'number', key: 'offsetX', label: '水平偏移 X', min: -300, max: 300, step: 4, default: 0 },
+      { type: 'number', key: 'offsetY', label: '垂直偏移 Y', min: -200, max: 200, step: 4, default: 0 },
+    ],
+    cardId: 'clean-plate-shot',
+    cardName: '无字高清底片镜头',
   })),
-  captions: CAPTIONS.map((c, idx) => ({
-    id: \`cap_\${idx + 1}\`,
-    label: c.title || \`字幕 \${idx + 1}\`,
+  captions: CAPTIONS.map((c: any, idx: number) => ({
+    id: c.id || \`cap_\${idx + 1}\`,
+    label: c.title || \`标题层 \${idx + 1}\`,
     from: c.from,
     duration: c.to - c.from,
-    component: AppleCaptionUnit,
+    component: EditableCardUnit,
     props: {
+      kicker: c.kicker || '',
       title: c.title,
       sub: c.sub || '',
-      color: c.color || (c.light_bg ? '#1A1D24' : '#F5F5F7'),
-      subColor: c.sub_color || (c.light_bg ? '#4A525C' : '#C1C6CE'),
-      titleSize: c.title_px || 64,
-      subSize: c.sub_px || 32,
+      footer: c.footer || '',
+      color: c.color || (c.light_bg ? '#0f172a' : '#F5F5F7'),
+      subColor: c.sub_color || (c.light_bg ? '#334155' : '#C1C6CE'),
+      cardBg: c.card_bg || (c.light_bg ? 'rgba(255,255,255,0.96)' : 'transparent'),
+      accent: c.accent || '#10b981',
+      titleSize: c.title_px || 52,
+      subSize: c.sub_px || 26,
       align: c.align || 'left',
-      posY: c.y_px || 890,
+      posX: c.x ?? 1236,
+      posY: c.y ?? 366,
+      cardWidth: c.width ?? 612,
     },
-    schema: CAPTION_SCHEMA,
+    schema: CARD_SCHEMA,
     durationProp: 'duration',
-    cardId: 'apple-caption',
-    cardName: 'Apple 字幕层',
+    cardId: 'editable-title-card',
+    cardName: '可编辑标题卡片',
   })),
   transitions: [],
   overlays: [],
   sfx: SFX,
-  bgm: FILM_META.bgmSrc ? [{ from: 0, duration: FILM_META.total, src: FILM_META.bgmSrc, volume: ${tl.bgm?.volume ?? 0.90} }] : [],
+  bgm: FILM_META.bgmSrc ? [{ from: 0, duration: FILM_META.total, src: FILM_META.bgmSrc, volume: 1.0 }] : [],
   order: ['transitions', 'captions', 'overlays'],
   original: HybridFilmMain,
 };
 `, 'utf-8');
 
 console.log(`[Workbench Bridge] Generated editable video-shotcraft project -> ${outDir}`);
-console.log(`  Open in browser workbench: node <video-shotcraft>/workbench/scripts/open.mjs "${outDir}"`);
+console.log(`  Clean plate : public/media/${plateName}`);
+console.log(`  Captions    : ${(tl.captions || []).length} editable layer(s)`);
+console.log(`  Open        : node <video-shotcraft>/workbench/scripts/open.mjs "${outDir}"`);

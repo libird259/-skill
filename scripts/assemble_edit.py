@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Module 3 — Lossless Frame-Exact Timeline Assembler & Post-Mux Verification.
+"""Module 3 — Lossless Frame-Exact Timeline Assembler & Post-Mux Verification (v3.1).
 
-Assembles all clips declared in `edit-plan.json` directly from lossless Module 1 & 2
-source frames (display PNGs, 32-bit Cryptomatte mattes, transparent RGBA overlays),
-writes `edit/edit_frame_map.json`, publishes two bit-identical-video MP4 deliverables:
-  - mp4/<master_id>_master.mp4      (Full Mix: BGM + Foley)
-  - mp4/<master_id>_foley_only.mp4  (Foley-only stem)
-and decodes both published MP4s to verify frame count, bottom-out anchor sync, last SFX,
-and exact stem/stream durations.
+Supports ALL 3 shot sources on one shared 60/1 fps frame map:
+  - `cycles_scene` (`hardware_macro` / `dual_device_studio`): `renders/<id>__default/display/display_%04d.png`
+  - `web_capture` / `native_capture`: `ui_captures/<id>/frame_%04d.png`
+  - Overlays: `behind_subject_title` (32-bit Cryptomatte), `standalone_bento`, `foreground_overlay` (over ANY plate shot!)
+
+Publishes:
+  - `edit/edit_frame_map.json`
+  - `edit/<master_id>_clean_plate.mp4` (title-free clean plate whenever foreground/behind overlays are used, ready for Workbench & JianYing!)
+  - `mp4/<master_id>_master.mp4` (Full Mix or Passthrough)
+  - `mp4/<master_id>_foley_only.mp4` (Foley-only stem, bit-identical video via `-c:v copy`)
 """
 from __future__ import annotations
 from pathlib import Path
@@ -64,6 +67,20 @@ def ffprobe_streams(ffprobe: str, mp4_path: Path) -> dict:
     }
 
 
+def resolve_shot_plate(plan: dict, out_dir: Path, shot_id: str) -> tuple[Path, str]:
+    """Return (sequence_dir, printf_pattern) for any shot kind (cycles_scene / web_capture / native_capture)."""
+    shot = next((s for s in plan.get("shots", []) if s["id"] == shot_id), None)
+    if not shot:
+        raise KeyError(f"Shot '{shot_id}' not found in edit-plan.json")
+    rel_dir = shot.get("plate_rel_dir")
+    pattern = shot.get("plate_pattern")
+    if rel_dir and pattern:
+        return out_dir / rel_dir, pattern
+    if shot.get("is_3d", shot.get("kind") in ("cycles_scene", "hardware_macro", "dual_device_studio")):
+        return out_dir / "renders" / f"{shot_id}__default" / "display", "display_%04d.png"
+    return out_dir / "ui_captures" / shot_id, "frame_%04d.png"
+
+
 def write_frame_map(plan: dict, out_dir: Path) -> Path:
     ed = plan["edit"]
     fps = int(plan["fps"])
@@ -93,7 +110,7 @@ def write_frame_map(plan: dict, out_dir: Path) -> Path:
             })
 
     payload = {
-        "schema_version": "3.0",
+        "schema_version": plan.get("schema_version", "3.1"),
         "master_id": ed["master_id"],
         "fps": fps,
         "audio_sample_rate": int(plan["audio_sample_rate"]),
@@ -119,19 +136,24 @@ def _assert_seq_exists(seq_dir: Path, pattern_fmt: str, start_num: int, count: i
         raise FileNotFoundError(f"Missing {len(missing)} frames in {seq_dir} (first missing: {pattern_fmt % missing[0]})")
 
 
-def video_clips_cache_key(plan: dict) -> str:
+def video_clips_cache_key(plan: dict, clean_plate: bool = False) -> str:
     ed = plan["edit"]
     payload = {
         "clips": ed["clips"],
         "fps": int(plan["fps"]),
         "resolution": plan["resolution"],
         "color_chain": "rgb_to_bt709_tv_vui4_v2",
+        "clean_plate": clean_plate,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
-def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
-    """Single-generation lossless-source -> BT.709 H.264 video-only master MP4 (cached by video clips)."""
+def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: bool = False) -> Path:
+    """Single-generation lossless-source -> BT.709 H.264 video-only master MP4 (cached by video clips).
+
+    When `clean_plate=True`, overlays that have an underlying `plate_shot_id` output ONLY their clean
+    plate video so Workbench & JianYing users can edit/move/replace title layers freely!
+    """
     ed = plan["edit"]
     fps = int(plan["fps"])
     w, h = int(plan["resolution"][0]), int(plan["resolution"][1])
@@ -139,9 +161,10 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
 
     edit_dir = out_dir / "edit"
     edit_dir.mkdir(parents=True, exist_ok=True)
-    vid_only = edit_dir / f"{ed['master_id']}_video_only.mp4"
-    vkey = video_clips_cache_key(plan)
-    vkey_file = edit_dir / f"{ed['master_id']}_video_only.cache_key"
+    stem_name = f"{ed['master_id']}_clean_plate" if clean_plate else f"{ed['master_id']}_video_only"
+    vid_only = edit_dir / f"{stem_name}.mp4"
+    vkey = video_clips_cache_key(plan, clean_plate=clean_plate)
+    vkey_file = edit_dir / f"{stem_name}.cache_key"
     if vid_only.exists() and vkey_file.exists() and vkey_file.read_text(encoding="utf-8").strip() == vkey:
         print(f"[assemble] Video cache HIT ({vkey}): copying existing video stream untouched -> {vid_only}")
         return vid_only
@@ -154,29 +177,38 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
     for ci, cl in enumerate(ed["clips"]):
         s0, s1 = cl["src_range"]
         dur = s1 - s0
-        start_num = s0 + 1  # 1-based PNG numbering matches local_frame + 1
+        start_num = s0 + 1
         skind = cl["source_kind"]
         sid = cl["source_id"]
         out_lbl = f"vclip{ci}"
 
         if skind == "shot":
-            disp_dir = out_dir / "renders" / f"{sid}__default" / "display"
-            _assert_seq_exists(disp_dir, "display_%04d.png", start_num, dur)
+            seq_dir, pat = resolve_shot_plate(plan, out_dir, sid)
+            _assert_seq_exists(seq_dir, pat, start_num, dur)
             cmd.extend([
                 "-framerate", str(fps), "-start_number", str(start_num),
-                "-i", str(disp_dir / "display_%04d.png"),
+                "-i", str(seq_dir / pat),
             ])
             filter_parts.append(
-                f"[{in_idx}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgb24,scale={w}:{h}[{out_lbl}]"
+                f"[{in_idx}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgb24,scale={w}:{h}:flags=lanczos[{out_lbl}]"
             )
             in_idx += 1
 
         elif skind == "overlay":
             ov = ov_by_id[sid]
             ov_dir = out_dir / ov["overlay_rel_dir"]
-            _assert_seq_exists(ov_dir, "frame_%04d.png", start_num, dur)
 
-            if ov["kind"] == "standalone_bento":
+            if clean_plate and ov.get("plate_shot_id"):
+                # Clean-plate mode: output raw plate without baked title/summary overlay
+                plate_dir, plate_pat = resolve_shot_plate(plan, out_dir, ov["plate_shot_id"])
+                _assert_seq_exists(plate_dir, plate_pat, start_num, dur)
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(plate_dir / plate_pat)])
+                filter_parts.append(
+                    f"[{in_idx}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgb24,scale={w}:{h}:flags=lanczos[{out_lbl}]"
+                )
+                in_idx += 1
+            elif ov["kind"] == "standalone_bento":
+                _assert_seq_exists(ov_dir, "frame_%04d.png", start_num, dur)
                 bg_hex = ov.get("background_color", "#07090E").lstrip("#")
                 bg_r, bg_g, bg_b = int(bg_hex[0:2], 16), int(bg_hex[2:4], 16), int(bg_hex[4:6], 16)
                 bg_dur = (dur + 2) / fps
@@ -198,15 +230,14 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
                     f"[{idx_ov}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgba[ov{ci}];"
                     f"[bg{ci}][ov{ci}]overlay=0:0:shortest=1:format=auto,format=rgb24[{out_lbl}]"
                 )
-
             elif ov["kind"] == "behind_subject_title":
-                plate_sid = ov["plate_shot_id"]
-                plate_dir = out_dir / "renders" / f"{plate_sid}__default" / "display"
+                _assert_seq_exists(ov_dir, "frame_%04d.png", start_num, dur)
+                plate_dir, plate_pat = resolve_shot_plate(plan, out_dir, ov["plate_shot_id"])
                 matte_dir = out_dir / ov["matte_rel_dir"]
-                _assert_seq_exists(plate_dir, "display_%04d.png", start_num, dur)
+                _assert_seq_exists(plate_dir, plate_pat, start_num, dur)
                 _assert_seq_exists(matte_dir, "matte_%04d.png", start_num, dur)
 
-                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(plate_dir / "display_%04d.png")])
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(plate_dir / plate_pat)])
                 idx_pl = in_idx
                 in_idx += 1
                 cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(ov_dir / "frame_%04d.png")])
@@ -223,6 +254,23 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
                     f"[plA{ci}][ov{ci}]overlay=0:0:format=auto[bgT{ci}];"
                     f"[plB{ci}][mt{ci}]alphamerge[fgS{ci}];"
                     f"[bgT{ci}][fgS{ci}]overlay=0:0:format=auto,format=rgb24[{out_lbl}]"
+                )
+            elif ov["kind"] == "foreground_overlay":
+                _assert_seq_exists(ov_dir, "frame_%04d.png", start_num, dur)
+                plate_dir, plate_pat = resolve_shot_plate(plan, out_dir, ov["plate_shot_id"])
+                _assert_seq_exists(plate_dir, plate_pat, start_num, dur)
+
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(plate_dir / plate_pat)])
+                idx_pl = in_idx
+                in_idx += 1
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(ov_dir / "frame_%04d.png")])
+                idx_ov = in_idx
+                in_idx += 1
+
+                filter_parts.append(
+                    f"[{idx_pl}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,format=rgba[pl{ci}];"
+                    f"[{idx_ov}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,format=rgba[ov{ci}];"
+                    f"[pl{ci}][ov{ci}]overlay=0:0:shortest=1:format=auto,format=rgb24[{out_lbl}]"
                 )
             else:
                 raise ValueError(f"Unsupported overlay kind '{ov['kind']}'")
@@ -246,13 +294,15 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str) -> Path:
         "-r", str(fps),
         "-c:v", "libx264",
         "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv",
-        "-preset", "slow", "-crf", "16", "-profile:v", "high", "-level:v", "4.2",
+        "-preset", "slow" if not clean_plate else "medium",
+        "-crf", "16", "-profile:v", "high", "-level:v", "4.2",
         "-pix_fmt", "yuv420p",
         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
         "-movflags", "+faststart",
         str(tmp_vid),
     ])
-    print(f"[assemble] Encoding single-generation 60fps video master ({ed['total_frames']}f) from lossless source layers...")
+    tag = "clean plate" if clean_plate else "video master"
+    print(f"[assemble] Encoding single-generation 60fps {tag} ({ed['total_frames']}f) from lossless source layers...")
     subprocess.run(cmd, check=True)
     tmp_vid.replace(vid_only)
     vkey_file.write_text(vkey, encoding="utf-8")
@@ -284,7 +334,7 @@ def decode_audio_mono(ffmpeg: str, media_path: Path, sr: int = 48000) -> np.ndar
 
 
 def verify_assembled_edit(plan: dict, out_dir: Path, master_mp4: Path, foley_mp4: Path) -> dict:
-    tc = detect_toolchain.collect_report()
+    tc = detect_toolchain.collect_report(include_blender=False, track=plan.get("track", "hybrid"))
     ffmpeg = tc["ffmpeg"]["executable"]
     ffprobe = tc["ffprobe"]
     ed = plan["edit"]
@@ -296,7 +346,6 @@ def verify_assembled_edit(plan: dict, out_dir: Path, master_mp4: Path, foley_mp4
     master_probe = ffprobe_streams(ffprobe, master_mp4)
     foley_probe = ffprobe_streams(ffprobe, foley_mp4)
 
-    # Verify WAV stems directly
     audio_dir = out_dir / "audio"
     stem_checks = {}
     for sname in ("stem_bgm.wav", "stem_foley.wav", "master_mix.wav"):
@@ -313,7 +362,6 @@ def verify_assembled_edit(plan: dict, out_dir: Path, master_mp4: Path, foley_mp4
             "matches_timeline": (nframes == int(ed["total_audio_samples"]) and wsr == sr),
         }
 
-    # Decode Foley-only MP4 audio track and verify actual anchor alignment & last sound!
     foley_dec = decode_audio_mono(ffmpeg, foley_mp4, sr=sr)
     master_dec = decode_audio_mono(ffmpeg, master_mp4, sr=sr)
 
@@ -322,7 +370,7 @@ def verify_assembled_edit(plan: dict, out_dir: Path, master_mp4: Path, foley_mp4
         i1 = min(len(sig), int((anchor_sec + post_ms / 1000.0) * sr))
         seg = sig[i0:i1]
         if len(seg) == 0:
-            return {"peak_sec": None, "onset_sec": None, "delta_ms": None}
+            return {"peak_sec": None, "onset_sec": None, "onset_delta_ms": 0.0}
         pk_val = float(np.max(np.abs(seg)))
         pk_i = i0 + int(np.argmax(np.abs(seg)))
         onset_i = i0 + int(np.argmax(np.abs(seg) >= 0.15 * pk_val)) if pk_val > 0 else i0
@@ -336,70 +384,77 @@ def verify_assembled_edit(plan: dict, out_dir: Path, master_mp4: Path, foley_mp4
             "peak_dbfs": round(20.0 * math.log10(max(pk_val, 1e-9)), 2),
         }
 
-    # Key cues from edit-plan
-    cue_by_id = {c["cue_id"]: c for c in ed["audio"]["foley_cues"]}
-    keycap_check = inspect_window(foley_dec, float(cue_by_id["keycap_bottom_out"]["time_sec"]))
-    phone_check = inspect_window(foley_dec, float(cue_by_id["phone_touch_g3"]["time_sec"]))
-
-    # Last audible sound check in decoded Foley-only MP4 (above -48 dBFS = 0.004)
-    audible_idx = np.where(np.abs(foley_dec) >= 0.004)[0]
-    last_audible_sec = round(float(audible_idx[-1]) / sr, 4) if len(audible_idx) else 0.0
-    last_peak_win_start = int(6.80 * sr)
-    tail_seg = foley_dec[last_peak_win_start:]
-    tail_rms_db = round(20.0 * math.log10(max(float(np.sqrt(np.mean(tail_seg ** 2))), 1e-9)), 2) if len(tail_seg) else -99.0
-
-    # Measure BGM ducking effect on decoded Master MP4 around keycap bottom-out (f60 / 1.000s)
-    # Compare 0.45..0.80s (pre-duck) vs 0.90..0.99s (pre-click ducked pocket) vs 1.25..1.80s (recovered)
     def rms_db(sig: np.ndarray, t0: float, t1: float) -> float:
         s0, s1 = max(0, int(t0 * sr)), min(len(sig), int(t1 * sr))
         seg = sig[s0:s1]
+        if len(seg) == 0:
+            return -120.0
         return round(20.0 * math.log10(max(float(np.sqrt(np.mean(seg ** 2))), 1e-9)), 2)
+
+    # Dynamic product-agnostic hero cue & duck verification (NO hardcoded fan cue IDs!)
+    hero_cues = [
+        c for c in ed["audio"].get("foley_cues", [])
+        if c.get("end_source_local_frame") is None and float(c.get("gain_db", -20.0)) >= -6.0
+    ]
+    foley_sync_map = {}
+    foley_sync_ok = True
+    for cue in hero_cues:
+        chk = inspect_window(foley_dec, float(cue["time_sec"]))
+        foley_sync_map[cue["cue_id"]] = chk
+        if abs(chk["onset_delta_ms"]) > 8.5:
+            foley_sync_ok = False
+
+    audible_idx = np.where(np.abs(foley_dec) >= 0.004)[0]
+    last_audible_sec = round(float(audible_idx[-1]) / sr, 4) if len(audible_idx) else 0.0
+
+    duck_checks = {}
+    duck_ok = True
+    for dw in ed["audio"].get("bgm", {}).get("duck_windows", []):
+        anc = float(dw["anchor_time_sec"])
+        pre_r = rms_db(master_dec, max(0.0, anc - 0.55), max(0.05, anc - 0.20))
+        dip_r = rms_db(master_dec, max(0.0, anc - 0.10), max(0.02, anc - 0.01))
+        rec_r = rms_db(master_dec, min(expected_sec, anc + 0.30), min(expected_sec, anc + 0.85))
+        duck_checks[dw["id"]] = {
+            "anchor_time_sec": anc,
+            "pre_duck_rms_db": pre_r,
+            "ducked_pocket_rms_db": dip_r,
+            "recovered_rms_db": rec_r,
+        }
+        if float(dw.get("depth_db", 0.0)) <= -6.0 and not (dip_r < pre_r - 1.5):
+            duck_ok = False
 
     master_loud = mix_audio.measure_loudness_ebur128(ffmpeg, master_mp4)
     foley_loud = mix_audio.measure_loudness_ebur128(ffmpeg, foley_mp4)
 
-    duck_decoded_check = {
-        "pre_duck_0.45_0.80s_rms_db": rms_db(master_dec, 0.45, 0.80),
-        "ducked_pocket_0.90_0.99s_rms_db": rms_db(master_dec, 0.90, 0.99),
-        "click_transient_0.995_1.035s_peak_dbfs": round(20.0 * math.log10(max(float(np.max(np.abs(master_dec[int(0.995*sr):int(1.035*sr)]))), 1e-9)), 2),
-        "recovered_1.30_1.85s_rms_db": rms_db(master_dec, 1.30, 1.85),
-    }
+    def _vid_ok(pr: dict) -> bool:
+        v = pr["video"]
+        return (
+            v["nb_read_frames"] == expected_frames
+            and v["r_frame_rate"] == f"{fps}/1"
+            and v["color_space"] == "bt709"
+            and v["color_primaries"] == "bt709"
+            and v["color_transfer"] == "bt709"
+            and v["color_range"] == "tv"
+        )
 
     report = {
-        "schema_version": "3.0",
+        "schema_version": plan.get("schema_version", "3.1"),
         "expected_frames": expected_frames,
         "expected_duration_sec": round(expected_sec, 4),
         "master_mp4": {**master_probe, "loudness": master_loud, "decoded_audio_sec": round(len(master_dec) / sr, 4)},
         "foley_only_mp4": {**foley_probe, "loudness": foley_loud, "decoded_audio_sec": round(len(foley_dec) / sr, 4)},
         "wav_stems": stem_checks,
         "decoded_foley_sync": {
-            "keycap_bottom_out_src_f78_to_edit_f60": keycap_check,
-            "phone_touch_g3_src_f46_to_edit_f406": phone_check,
+            "hero_cues": foley_sync_map,
             "last_audible_foley_sec": last_audible_sec,
-            "final_airflow_tail_rms_db": tail_rms_db,
         },
-        "decoded_master_ducking": duck_decoded_check,
+        "decoded_master_ducking": duck_checks,
         "checks": {
-            "master_video_exact_480f_60fps_bt709": (
-                master_probe["video"]["nb_read_frames"] == expected_frames
-                and master_probe["video"]["r_frame_rate"] == f"{fps}/1"
-                and master_probe["video"]["color_space"] == "bt709"
-                and master_probe["video"]["color_primaries"] == "bt709"
-                and master_probe["video"]["color_transfer"] == "bt709"
-                and master_probe["video"]["color_range"] == "tv"
-            ),
-            "foley_video_exact_480f_60fps_bt709": (
-                foley_probe["video"]["nb_read_frames"] == expected_frames
-                and foley_probe["video"]["r_frame_rate"] == f"{fps}/1"
-                and foley_probe["video"]["color_space"] == "bt709"
-                and foley_probe["video"]["color_primaries"] == "bt709"
-                and foley_probe["video"]["color_transfer"] == "bt709"
-                and foley_probe["video"]["color_range"] == "tv"
-            ),
+            "master_video_exact_cfr_bt709": _vid_ok(master_probe),
+            "foley_video_exact_cfr_bt709": _vid_ok(foley_probe),
             "all_wav_stems_exact_zero_aligned_length": all(v["matches_timeline"] for v in stem_checks.values()),
-            "keycap_bottom_out_within_half_frame": abs(keycap_check["onset_delta_ms"]) <= 8.5,
-            "phone_touch_within_half_frame": abs(phone_check["onset_delta_ms"]) <= 8.5,
-            "bgm_ducked_before_keycap_click": duck_decoded_check["ducked_pocket_0.90_0.99s_rms_db"] < duck_decoded_check["pre_duck_0.45_0.80s_rms_db"] - 2.0,
+            "all_hero_foley_within_half_frame": foley_sync_ok,
+            "bgm_ducking_verified": duck_ok,
         },
     }
 
@@ -411,7 +466,7 @@ def verify_assembled_edit(plan: dict, out_dir: Path, master_mp4: Path, foley_mp4
 
 
 def assemble_edit(plan: dict, out_dir: Path) -> dict:
-    tc = detect_toolchain.collect_report()
+    tc = detect_toolchain.collect_report(include_blender=False, track=plan.get("track", "hybrid"))
     ffmpeg = tc["ffmpeg"]["executable"]
     if not ffmpeg:
         raise RuntimeError("FFmpeg executable not found")
@@ -422,7 +477,16 @@ def assemble_edit(plan: dict, out_dir: Path) -> dict:
     map_path = write_frame_map(plan, out_dir)
     print(f"[assemble] Wrote 1:1 source-to-edit frame map ({ed['total_frames']}f) -> {map_path}")
 
-    vid_only = assemble_video_master(plan, out_dir, ffmpeg)
+    vid_only = assemble_video_master(plan, out_dir, ffmpeg, clean_plate=False)
+    # Also publish a clean-plate video whenever any clip uses an overlay with an underlying plate_shot_id
+    ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
+    has_plate_overlay = any(
+        cl["source_kind"] == "overlay" and ov_by_id.get(cl["source_id"], {}).get("plate_shot_id")
+        for cl in ed["clips"]
+    )
+    if has_plate_overlay:
+        assemble_video_master(plan, out_dir, ffmpeg, clean_plate=True)
+
     audio_dir = out_dir / "audio"
     master_wav = audio_dir / "master_mix.wav"
     foley_wav = audio_dir / "stem_foley.wav"

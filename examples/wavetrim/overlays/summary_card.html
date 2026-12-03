@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px; height: 1080px; overflow: hidden;
+    background: transparent !important;
+    font-family: "PingFang SC", "Microsoft YaHei UI", -apple-system, sans-serif;
+  }
+  #card {
+    position: absolute;
+    border-radius: 24px;
+    background: rgba(255, 255, 255, 0.96);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.24);
+    overflow: hidden;
+    opacity: 0;
+  }
+  #accent { height: 8px; width: 100%; background: #10b981; }
+  .inner { padding: 28px 34px 30px; }
+  #kicker {
+    display: inline-block; padding: 7px 18px; border-radius: 999px;
+    background: #ecfdf5; color: #047857; font-size: 19px; font-weight: 800;
+    margin-bottom: 16px;
+  }
+  #headline {
+    font-size: 54px; font-weight: 800; color: #0f172a;
+    font-family: Consolas, "PingFang SC", sans-serif;
+    letter-spacing: -0.02em; line-height: 1.15;
+  }
+  #sub {
+    margin-top: 14px; font-size: 27px; font-weight: 700; color: #334155;
+    line-height: 1.48; white-space: pre-line;
+  }
+  #footer {
+    margin-top: 22px; padding: 14px 18px; border-radius: 12px;
+    background: #f1f5f9; color: #0f766e; font-size: 21px; font-weight: 800;
+    font-family: Consolas, "PingFang SC", sans-serif;
+  }
+</style>
+</head>
+<body>
+<div id="card">
+  <div id="accent"></div>
+  <div class="inner">
+    <div id="kicker"></div>
+    <div id="headline"></div>
+    <div id="sub"></div>
+    <div id="footer"></div>
+  </div>
+</div>
+<script>
+const card = document.getElementById('card');
+const accent = document.getElementById('accent');
+const kicker = document.getElementById('kicker');
+const headline = document.getElementById('headline');
+const sub = document.getElementById('sub');
+const footer = document.getElementById('footer');
+
+function smoothstep(a, b, x) {
+  const t = Math.max(0, Math.min(1, (x - a) / Math.max(1e-6, b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+window.__OVERLAY_SET_FRAME__ = (localFrame, tSec, data) => {
+  const c = (data && data.copy) || {};
+  const startF = c.start_frame ?? 933;
+  const x = c.x ?? 1236;
+  const y = c.y ?? 366;
+  const w = c.width ?? 612;
+  const titlePx = c.title_px ?? 54;
+
+  card.style.left = x + 'px';
+  card.style.top = y + 'px';
+  card.style.width = w + 'px';
+  card.style.background = c.card_bg || 'rgba(255, 255, 255, 0.96)';
+  accent.style.background = c.accent || '#10b981';
+  kicker.textContent = c.kicker || 'WaveTrim · 波纹剪辑';
+  headline.textContent = c.headline || '04.75s → 03.04s';
+  headline.style.fontSize = titlePx + 'px';
+  headline.style.color = c.color || '#0f172a';
+  sub.textContent = c.sub || '';
+  sub.style.fontSize = (c.sub_px ?? 27) + 'px';
+  sub.style.color = c.sub_color || '#334155';
+  footer.textContent = c.footer || '';
+
+  if (localFrame < startF) {
+    card.style.opacity = '0';
+    return { blank: true, font_px: titlePx, clears_trimmed_waveform: x >= 1190, no_top_clip: y >= 40 };
+  }
+  const p = smoothstep(startF, startF + 45, localFrame);
+  card.style.opacity = p.toFixed(4);
+  card.style.transform = `translateY(${((1 - p) * 14).toFixed(2)}px)`;
+  const r = card.getBoundingClientRect();
+  return {
+    blank: false,
+    font_px: titlePx,
+    clears_trimmed_waveform: r.left >= 1190,
+    no_top_clip: r.top >= 40,
+    card_bbox: [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)],
+  };
+};
+</script>
+</body>
+</html>

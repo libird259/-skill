@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>WaveTrim — 桌面波形音频剪辑器</title>
+<style>
+  :root {
+    --bg-app: #f3f5f8;
+    --bg-panel: #ffffff;
+    --border: #dde2ea;
+    --ink: #0f172a;
+    --ink-muted: #475569;
+    --track-bg: #121822;
+    --track-grid: rgba(148, 163, 184, 0.14);
+    --wave-fill: #14b8a6;
+    --wave-stroke: #5eead4;
+    --sel-fill: rgba(245, 158, 11, 0.30);
+    --sel-edge: #f59e0b;
+    --playhead: #ef4444;
+    --splice: #10b981;
+  }
+  * { box-sizing: border-box; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg-app); color: var(--ink);
+    font-family: "PingFang SC", "Microsoft YaHei UI", "Segoe UI Variable", -apple-system, sans-serif;
+  }
+  .app-shell {
+    display: flex; flex-direction: column; width: 100vw; height: 100vh;
+    background: var(--bg-app);
+  }
+  /* Desktop Titlebar */
+  .titlebar {
+    height: 54px; padding: 0 24px; background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-logo {
+    width: 30px; height: 30px; border-radius: 8px;
+    background: linear-gradient(135deg, #0d9488, #0f766e);
+    display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 15px;
+    box-shadow: 0 2px 6px rgba(13, 148, 136, 0.28);
+  }
+  .brand-name { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; }
+  .file-pill {
+    margin-left: 10px; padding: 4px 12px; border-radius: 999px;
+    background: #eef2f7; color: var(--ink-muted); font-size: 13px; font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .status-pill {
+    padding: 6px 16px; border-radius: 999px; font-size: 15px; font-weight: 700;
+    background: #e2e8f0; color: #1e293b; transition: background 180ms ease, color 180ms ease;
+    font-variant-numeric: tabular-nums;
+  }
+  .status-pill[data-tone="before"] { background: #fef3c7; color: #92400e; }
+  .status-pill[data-tone="edit"]   { background: #ffedd5; color: #9a3412; }
+  .status-pill[data-tone="after"]  { background: #d1fae5; color: #065f46; }
+
+  /* Main Toolbar */
+  .toolbar {
+    height: 76px; padding: 0 24px; background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+  }
+  .tb-group { display: flex; align-items: center; gap: 10px; }
+  .btn {
+    height: 44px; padding: 0 18px; border-radius: 10px; border: 1px solid var(--border);
+    background: #ffffff; color: var(--ink); font-size: 15px; font-weight: 700;
+    display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+    transition: transform 90ms ease, background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  }
+  .btn .kbd {
+    font-size: 12px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
+    background: #f1f5f9; color: #475569; font-family: Consolas, monospace;
+  }
+  .btn-primary { background: #0f172a; color: #fff; border-color: #0f172a; }
+  .btn-primary .kbd { background: rgba(255,255,255,0.16); color: #e2e8f0; }
+  .btn-danger {
+    background: #ffffff; color: #b45309; border-color: #fcd34d;
+  }
+  .btn-danger[data-ready="true"] {
+    background: #f59e0b; color: #ffffff; border-color: #d97706;
+    box-shadow: 0 6px 18px rgba(245, 158, 11, 0.34);
+  }
+  .btn-danger[data-ready="true"] .kbd { background: rgba(255,255,255,0.24); color: #fff; }
+  .btn-danger[data-pressed="true"] { transform: scale(0.95); background: #d97706; }
+
+  .readout-box {
+    display: flex; align-items: center; gap: 20px; padding: 8px 18px;
+    background: #f8fafc; border: 1px solid var(--border); border-radius: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ro-item { display: flex; flex-direction: column; }
+  .ro-label { font-size: 11px; font-weight: 700; color: var(--ink-muted); letter-spacing: 0.04em; }
+  .ro-val { font-size: 20px; font-weight: 800; font-family: Consolas, monospace; color: var(--ink); }
+  .ro-val.accent-amber { color: #b45309; }
+  .ro-val.accent-teal  { color: #0f766e; }
+
+  /* Stereo Peak VU Meter */
+  .vu-wrap { display: flex; flex-direction: column; gap: 5px; width: 210px; }
+  .vu-row { display: flex; align-items: center; gap: 8px; }
+  .vu-ch { font-size: 11px; font-weight: 800; color: var(--ink-muted); width: 12px; font-family: Consolas, monospace; }
+  .vu-bar-bg { flex: 1; height: 10px; border-radius: 5px; background: #e2e8f0; overflow: hidden; }
+  .vu-bar-fill { height: 100%; width: 2%; border-radius: 5px; background: linear-gradient(90deg, #14b8a6 0%, #22c55e 72%, #f59e0b 92%, #ef4444 100%); }
+
+  /* Hero Waveform Workspace */
+  .workspace {
+    flex: 1; padding: 20px 24px 16px; display: flex; flex-direction: column; gap: 14px;
+    min-height: 0;
+  }
+  .track-card {
+    flex: 1; background: var(--track-bg); border-radius: 16px;
+    border: 1px solid #263142; overflow: hidden; position: relative;
+    display: flex; flex-direction: column;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+  }
+  .track-header {
+    height: 44px; padding: 0 20px; background: #1a2230;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    display: flex; align-items: center; justify-content: space-between;
+    color: #e2e8f0; font-size: 14px; font-weight: 700;
+  }
+  .track-meta { color: #94a3b8; font-weight: 600; font-family: Consolas, monospace; font-size: 13px; }
+  .canvas-stage { flex: 1; position: relative; min-height: 0; }
+  #wave-canvas { width: 100%; height: 100%; display: block; cursor: text; }
+
+  /* Footer Status Bar */
+  .statusbar {
+    height: 44px; padding: 0 24px; background: var(--bg-panel);
+    border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 13px; font-weight: 600; color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .footer-right { display: flex; align-items: center; gap: 18px; }
+  .gain-lock {
+    padding: 3px 10px; border-radius: 6px; background: #ecfdf5; color: #047857;
+    font-weight: 700; font-family: Consolas, monospace;
+  }
+
+  /* Precision Desktop Cursor Overlay */
+  #cursor-overlay {
+    position: fixed; left: 0; top: 0; width: 32px; height: 32px;
+    pointer-events: none; z-index: 9999; display: none;
+    filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.35));
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <header class="titlebar">
+    <div class="brand">
+      <div class="brand-logo">W</div>
+      <span class="brand-name">WaveTrim</span>
+      <span class="file-pill" id="file-label">studio_take_raw.wav · 48 kHz · 16-bit Stereo</span>
+    </div>
+    <div class="status-pill" id="status-pill" data-tone="before">原始录音 · 含多余停顿</div>
+  </header>
+
+  <section class="toolbar">
+    <div class="tb-group">
+      <button class="btn btn-primary" id="btn-play" type="button">播放 <span class="kbd">Space</span></button>
+      <button class="btn btn-danger" id="btn-cut" type="button" data-ready="false">剪除选区 <span class="kbd">Del</span></button>
+      <button class="btn" id="btn-undo" type="button">撤销 <span class="kbd">Ctrl+Z</span></button>
+      <button class="btn" id="btn-export" type="button">导出 WAV</button>
+    </div>
+
+    <div class="readout-box">
+      <div class="ro-item">
+        <span class="ro-label">播放头</span>
+        <span class="ro-val" id="ro-playhead">00:00.00</span>
+      </div>
+      <div class="ro-item">
+        <span class="ro-label">当前选区</span>
+        <span class="ro-val accent-amber" id="ro-sel">—</span>
+      </div>
+      <div class="ro-item">
+        <span class="ro-label">片段总长</span>
+        <span class="ro-val accent-teal" id="ro-dur">04.75 s</span>
+      </div>
+    </div>
+
+    <div class="vu-wrap">
+      <div class="vu-row"><span class="vu-ch">L</span><div class="vu-bar-bg"><div class="vu-bar-fill" id="vu-l"></div></div></div>
+      <div class="vu-row"><span class="vu-ch">R</span><div class="vu-bar-bg"><div class="vu-bar-fill" id="vu-r"></div></div></div>
+    </div>
+  </section>
+
+  <main class="workspace">
+    <div class="track-card">
+      <div class="track-header">
+        <span id="track-title">音轨 1 · 棚内原声实录（波纹剪辑已开启）</span>
+        <span class="track-meta" id="track-meta">峰值 -3.0 dBFS · 过零交叉淡化 8 ms · 增益 0.0 dB</span>
+      </div>
+      <div class="canvas-stage" id="canvas-stage">
+        <canvas id="wave-canvas"></canvas>
+      </div>
+    </div>
+  </main>
+
+  <footer class="statusbar">
+    <span id="footer-hint">拖动波形选中停顿区，按 Delete 执行波纹剪除并自动拼合</span>
+    <div class="footer-right">
+      <span class="gain-lock">同增益对比 · 0.0 dB</span>
+      <span id="footer-samples">48,000 Hz · 228,000 samples</span>
+    </div>
+  </footer>
+</div>
+
+<!-- Crisp desktop pointer / I-beam SVG cursor -->
+<div id="cursor-overlay"></div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('wave-canvas');
+  const ctx = canvas.getContext('2d');
+  const stage = document.getElementById('canvas-stage');
+  const roPlayhead = document.getElementById('ro-playhead');
+  const roSel = document.getElementById('ro-sel');
+  const roDur = document.getElementById('ro-dur');
+  const btnCut = document.getElementById('btn-cut');
+  const btnPlay = document.getElementById('btn-play');
+  const btnUndo = document.getElementById('btn-undo');
+  const btnExport = document.getElementById('btn-export');
+  const statusPill = document.getElementById('status-pill');
+  const fileLabel = document.getElementById('file-label');
+  const footerSamples = document.getElementById('footer-samples');
+  const footerHint = document.getElementById('footer-hint');
+  const vuL = document.getElementById('vu-l');
+  const vuR = document.getElementById('vu-r');
+  const cursorEl = document.getElementById('cursor-overlay');
+
+  const RULER_H = 42;
+  const PAD_X = 28;
+  const MAX_VIEW_DUR = 4.85; // Fixed timeline scale so ripple-cut shortening (4.75s -> 3.04s) is visually dramatic!
+
+  let sr = 48000;
+  let chL = new Float32Array(0);
+  let chR = new Float32Array(0);
+  let undoStack = [];
+  let playheadSec = 0.0;
+  let selStart = null;
+  let selEnd = null;
+  let spliceAtSec = null;
+  let splicePulse = 0.0;
+  let pauseHintAlpha = 0.0;
+  let cutAnim = null; // { startMs, durMs, cut0, cut1, origL, origR }
+  let audioCtx = null;
+  let playingSrc = null;
+  let isPlaying = false;
+  let playStartReal = 0;
+  let playOffset = 0;
+
+  function parseWav16(arrayBuf) {
+    const dv = new DataView(arrayBuf);
+    const channels = dv.getUint16(22, true);
+    const sampleRate = dv.getUint32(24, true);
+    let off = 12;
+    while (off + 8 <= dv.byteLength) {
+      const id = String.fromCharCode(dv.getUint8(off), dv.getUint8(off+1), dv.getUint8(off+2), dv.getUint8(off+3));
+      const sz = dv.getUint32(off + 4, true);
+      if (id === 'data') {
+        const frames = Math.floor(sz / (channels * 2));
+        const L = new Float32Array(frames);
+        const R = new Float32Array(frames);
+        let p = off + 8;
+        for (let i = 0; i < frames; i++) {
+          const vl = dv.getInt16(p, true) / 32768;
+          const vr = channels > 1 ? dv.getInt16(p + 2, true) / 32768 : vl;
+          L[i] = vl; R[i] = vr;
+          p += channels * 2;
+        }
+        return { sampleRate, L, R };
+      }
+      off += 8 + sz;
+    }
+    throw new Error('No data chunk in WAV');
+  }
+
+  function encodeWav16(L, R, sampleRate) {
+    const n = L.length;
+    const buf = new ArrayBuffer(44 + n * 4);
+    const dv = new DataView(buf);
+    const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+    ws(0, 'RIFF'); dv.setUint32(4, 36 + n * 4, true); ws(8, 'WAVE');
+    ws(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 2, true);
+    dv.setUint32(24, sampleRate, true); dv.setUint32(28, sampleRate * 4, true);
+    dv.setUint16(32, 4, true); dv.setUint16(34, 16, true);
+    ws(36, 'data'); dv.setUint32(40, n * 4, true);
+    let p = 44;
+    for (let i = 0; i < n; i++) {
+      dv.setInt16(p, Math.max(-1, Math.min(1, L[i])) * 32767, true);
+      dv.setInt16(p + 2, Math.max(-1, Math.min(1, R[i])) * 32767, true);
+      p += 4;
+    }
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+
+  function durSec() { return chL.length / sr; }
+  function secToX(sec, W) { return PAD_X + (sec / MAX_VIEW_DUR) * (W - PAD_X * 2); }
+  function xToSec(x, W) { return Math.max(0, Math.min(durSec(), ((x - PAD_X) / (W - PAD_X * 2)) * MAX_VIEW_DUR)); }
+
+  function updateReadouts() {
+    const d = durSec();
+    const ph = Math.max(0, Math.min(d, playheadSec));
+    roPlayhead.textContent = `00:${ph.toFixed(2).padStart(5, '0')}`;
+    roDur.textContent = `${d.toFixed(2).padStart(5, '0')} s`;
+    footerSamples.textContent = `${sr.toLocaleString()} Hz · ${chL.length.toLocaleString()} samples`;
+    if (selStart !== null && selEnd !== null && Math.abs(selEnd - selStart) > 0.02) {
+      const a = Math.min(selStart, selEnd), b = Math.max(selStart, selEnd);
+      roSel.textContent = `${(b - a).toFixed(2)} s (${a.toFixed(2)}–${b.toFixed(2)})`;
+      btnCut.dataset.ready = 'true';
+    } else {
+      roSel.textContent = '—';
+      btnCut.dataset.ready = 'false';
+    }
+    // Live RMS VU meter directly from real PCM samples around playhead!
+    const idx = Math.floor(ph * sr);
+    const win = Math.floor(sr * 0.035);
+    let pkL = 0, pkR = 0;
+    if (isPlaying || window.__wtShowMeter) {
+      for (let i = Math.max(0, idx - win); i < Math.min(chL.length, idx + win); i += 4) {
+        const al = Math.abs(chL[i]), ar = Math.abs(chR[i]);
+        if (al > pkL) pkL = al;
+        if (ar > pkR) pkR = ar;
+      }
+    }
+    const dbL = pkL > 1e-5 ? Math.max(0, Math.min(100, (20 * Math.log10(pkL) + 52) / 52 * 100)) : 2;
+    const dbR = pkR > 1e-5 ? Math.max(0, Math.min(100, (20 * Math.log10(pkR) + 52) / 52 * 100)) : 2;
+    vuL.style.width = `${dbL.toFixed(1)}%`;
+    vuR.style.width = `${dbR.toFixed(1)}%`;
+  }
+
+  function drawWaveSegment(L, sStart, sEnd, xStart, xEnd, midY, halfH, colorFill, colorStroke) {
+    const pxW = Math.max(1, Math.round(xEnd - xStart));
+    const totalSamp = sEnd - sStart;
+    if (totalSamp <= 0 || pxW <= 0) return;
+    const step = totalSamp / pxW;
+
+    ctx.beginPath();
+    for (let px = 0; px < pxW; px++) {
+      const i0 = Math.floor(sStart + px * step);
+      const i1 = Math.max(i0 + 1, Math.min(sEnd, Math.floor(sStart + (px + 1) * step)));
+      let hi = 0;
+      const stride = Math.max(1, Math.floor((i1 - i0) / 48));
+      for (let i = i0; i < i1; i += stride) {
+        const v = Math.abs(L[i]);
+        if (v > hi) hi = v;
+      }
+      const y = midY - Math.max(1.5, hi * halfH);
+      if (px === 0) ctx.moveTo(xStart + px, y); else ctx.lineTo(xStart + px, y);
+    }
+    for (let px = pxW - 1; px >= 0; px--) {
+      const i0 = Math.floor(sStart + px * step);
+      const i1 = Math.max(i0 + 1, Math.min(sEnd, Math.floor(sStart + (px + 1) * step)));
+      let hi = 0;
+      const stride = Math.max(1, Math.floor((i1 - i0) / 48));
+      for (let i = i0; i < i1; i += stride) {
+        const v = Math.abs(L[i]);
+        if (v > hi) hi = v;
+      }
+      ctx.lineTo(xStart + px, midY + Math.max(1.5, hi * halfH));
+    }
+    ctx.closePath();
+    ctx.fillStyle = colorFill;
+    ctx.fill();
+    ctx.strokeStyle = colorStroke;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  }
+
+  function renderCanvas() {
+    const rect = stage.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const W = Math.max(300, Math.round(rect.width));
+    const H = Math.max(200, Math.round(rect.height));
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    // Background & Ruler
+    ctx.fillStyle = '#121822';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#18202e';
+    ctx.fillRect(0, 0, W, RULER_H);
+
+    // Time gridlines (every 0.25s minor, 0.50s labeled major)
+    ctx.font = '700 13px Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    for (let t = 0; t <= MAX_VIEW_DUR + 0.001; t += 0.25) {
+      const x = secToX(t, W);
+      const major = Math.abs((t * 2) - Math.round(t * 2)) < 0.01;
+      ctx.strokeStyle = major ? 'rgba(148,163,184,0.22)' : 'rgba(148,163,184,0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, major ? RULER_H - 12 : RULER_H - 6); ctx.lineTo(x, H); ctx.stroke();
+      if (major) {
+        ctx.fillStyle = '#cbd5e1';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${t.toFixed(1)}s`, x, 17);
+      }
+    }
+
+    const waveTop = RULER_H + 18;
+    const waveBot = H - 22;
+    const waveH = waveBot - waveTop;
+    const midY = waveTop + waveH * 0.5;
+    const halfH = waveH * 0.44;
+
+    // 0 dB / -6 dB / center horizontal guides
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.beginPath(); ctx.moveTo(PAD_X, midY); ctx.lineTo(W - PAD_X, midY); ctx.stroke();
+    ctx.setLineDash([5, 6]);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+    for (const frac of [0.5, -0.5]) {
+      ctx.beginPath(); ctx.moveTo(PAD_X, midY + frac * halfH); ctx.lineTo(W - PAD_X, midY + frac * halfH); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Active clip region backdrop
+    let clipEndX = secToX(durSec(), W);
+    if (cutAnim) {
+      const p = Math.min(1, (performance.now() - cutAnim.startMs) / cutAnim.durMs);
+      const ease = 1 - Math.pow(1 - p, 3);
+      const curGap = (cutAnim.cut1 - cutAnim.cut0) * (1 - ease);
+      const xA0 = secToX(0, W);
+      const xA1 = secToX(cutAnim.cut0, W);
+      const xB0 = secToX(cutAnim.cut0 + curGap, W);
+      const xB1 = secToX(cutAnim.cut0 + curGap + (cutAnim.origL.length / sr - cutAnim.cut1), W);
+      clipEndX = xB1;
+
+      ctx.fillStyle = 'rgba(20, 184, 166, 0.07)';
+      ctx.fillRect(xA0, waveTop, xA1 - xA0, waveH);
+      ctx.fillRect(xB0, waveTop, xB1 - xB0, waveH);
+
+      drawWaveSegment(cutAnim.origL, 0, Math.round(cutAnim.cut0 * sr), xA0, xA1, midY, halfH, 'rgba(20,184,166,0.42)', '#2dd4bf');
+      drawWaveSegment(cutAnim.origL, Math.round(cutAnim.cut1 * sr), cutAnim.origL.length, xB0, xB1, midY, halfH, 'rgba(20,184,166,0.42)', '#2dd4bf');
+
+      if (curGap > 0.015) {
+        ctx.fillStyle = `rgba(245, 158, 11, ${(0.35 * (1 - ease)).toFixed(3)})`;
+        ctx.fillRect(xA1, waveTop, xB0 - xA1, waveH);
+      }
+      if (p >= 1) cutAnim = null;
+    } else if (chL.length > 0) {
+      const x0 = secToX(0, W);
+      ctx.fillStyle = 'rgba(20, 184, 166, 0.07)';
+      ctx.fillRect(x0, waveTop, clipEndX - x0, waveH);
+      ctx.strokeStyle = 'rgba(45, 212, 191, 0.25)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x0, waveTop, clipEndX - x0, waveH);
+      drawWaveSegment(chL, 0, chL.length, x0, clipEndX, midY, halfH, 'rgba(20,184,166,0.42)', '#2dd4bf');
+    }
+
+    // Subtle dead-pause diagnostic callout during Before playback when playhead stalls in silence!
+    if (pauseHintAlpha > 0.01 && spliceAtSec === null && selStart === null) {
+      const gx0 = secToX(1.55, W), gx1 = secToX(3.25, W);
+      ctx.save();
+      ctx.globalAlpha = pauseHintAlpha;
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.14)';
+      ctx.fillRect(gx0, waveTop, gx1 - gx0, waveH);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.strokeRect(gx0, waveTop + 1, gx1 - gx0, waveH - 2);
+      ctx.setLineDash([]);
+      const mx = (gx0 + gx1) / 2;
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath(); ctx.roundRect(mx - 115, waveTop + 26, 230, 42, 21); ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '800 20px "PingFang SC", "Microsoft YaHei UI", sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('多余停顿 · 1.70 s', mx, waveTop + 47);
+      ctx.restore();
+    }
+
+    // Active Amber Drag Selection Curtain
+    if (selStart !== null && selEnd !== null && Math.abs(selEnd - selStart) > 0.01 && !cutAnim) {
+      const a = Math.min(selStart, selEnd), b = Math.max(selStart, selEnd);
+      const sx0 = secToX(a, W), sx1 = secToX(b, W);
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.30)';
+      ctx.fillRect(sx0, waveTop, sx1 - sx0, waveH);
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(sx0, waveTop); ctx.lineTo(sx0, waveBot);
+      ctx.moveTo(sx1, waveTop); ctx.lineTo(sx1, waveBot);
+      ctx.stroke();
+
+      // Top & bottom amber handle bars
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(sx0 - 4, waveTop, 8, 22);
+      ctx.fillRect(sx1 - 4, waveTop, 8, 22);
+
+      // Bold selection duration callout pill right inside selection (readable at 390px!)
+      if (sx1 - sx0 > 70) {
+        const mx = (sx0 + sx1) / 2;
+        const lbl = `已选停顿 ${(b - a).toFixed(2)} s`;
+        ctx.font = '800 24px "PingFang SC", "Microsoft YaHei UI", sans-serif';
+        const tw = ctx.measureText(lbl).width;
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath(); ctx.roundRect(mx - tw/2 - 22, waveTop + 28, tw + 44, 48, 24); ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, mx, waveTop + 52);
+      }
+    }
+
+    // Emerald Splice Seam Marker after Ripple Cut
+    if (spliceAtSec !== null && !cutAnim) {
+      const sx = secToX(spliceAtSec, W);
+      ctx.save();
+      if (splicePulse > 0.01) {
+        ctx.fillStyle = `rgba(16, 185, 129, ${(splicePulse * 0.28).toFixed(3)})`;
+        ctx.fillRect(sx - 28 * splicePulse, waveTop, 56 * splicePulse, waveH);
+      }
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath(); ctx.moveTo(sx, waveTop); ctx.lineTo(sx, waveBot); ctx.stroke();
+      ctx.setLineDash([]);
+      const lbl = `已拼合剪点 · ${spliceAtSec.toFixed(2)}s`;
+      ctx.font = '800 20px "PingFang SC", "Microsoft YaHei UI", sans-serif';
+      const tw = ctx.measureText(lbl).width;
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath(); ctx.roundRect(sx - tw/2 - 18, waveTop + 24, tw + 36, 42, 21); ctx.fill();
+      ctx.fillStyle = '#052e16';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, sx, waveTop + 45);
+      ctx.restore();
+    }
+
+    // Coral-Red Playhead Line + Ruler Head
+    const px = secToX(playheadSec, W);
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(px, RULER_H - 2); ctx.lineTo(px, H); ctx.stroke();
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.moveTo(px - 10, RULER_H - 16);
+    ctx.lineTo(px + 10, RULER_H - 16);
+    ctx.lineTo(px, RULER_H + 2);
+    ctx.closePath();
+    ctx.fill();
+
+    updateReadouts();
+  }
+
+  function performRippleCut(animate = true) {
+    if (selStart === null || selEnd === null) return false;
+    const a = Math.min(selStart, selEnd), b = Math.max(selStart, selEnd);
+    if (b - a < 0.02) return false;
+    const i0 = Math.round(a * sr), i1 = Math.round(b * sr);
+    const fadeN = Math.min(Math.round(0.008 * sr), Math.floor(i0 / 2), Math.floor((chL.length - i1) / 2));
+    undoStack.push({ L: chL.slice(), R: chR.slice(), spliceAtSec });
+
+    const origL = chL, origR = chR;
+    const newLen = i0 + (origL.length - i1) - fadeN;
+    const outL = new Float32Array(newLen);
+    const outR = new Float32Array(newLen);
+    outL.set(origL.subarray(0, i0 - fadeN), 0);
+    outR.set(origR.subarray(0, i0 - fadeN), 0);
+    for (let k = 0; k < fadeN; k++) {
+      const w = 0.5 * (1 - Math.cos(Math.PI * k / Math.max(1, fadeN - 1)));
+      outL[i0 - fadeN + k] = origL[i0 - fadeN + k] * (1 - w) + origL[i1 + k] * w;
+      outR[i0 - fadeN + k] = origR[i0 - fadeN + k] * (1 - w) + origR[i1 + k] * w;
+    }
+    outL.set(origL.subarray(i1 + fadeN), i0);
+    outR.set(origR.subarray(i1 + fadeN), i0);
+
+    chL = outL; chR = outR;
+    spliceAtSec = a;
+    playheadSec = a;
+    selStart = null; selEnd = null;
+    fileLabel.textContent = 'studio_take_cut.wav · 已剪除 1.70 s 停顿';
+    footerHint.textContent = '已完成波纹剪除并过零拼合 · 播放头可直跨剪点试听';
+
+    if (animate) {
+      cutAnim = { startMs: performance.now(), durMs: 240, cut0: a, cut1: b, origL, origR };
+    }
+    renderCanvas();
+    return true;
+  }
+
+  // Real interactive mouse drag selection + keyboard Delete + WebAudio playback
+  let dragging = false;
+  canvas.addEventListener('pointerdown', (e) => {
+    const r = canvas.getBoundingClientRect();
+    const s = xToSec(e.clientX - r.left, r.width);
+    selStart = s; selEnd = s; playheadSec = s; dragging = true;
+    renderCanvas();
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const r = canvas.getBoundingClientRect();
+    selEnd = xToSec(e.clientX - r.left, r.width);
+    renderCanvas();
+  });
+  window.addEventListener('pointerup', () => { dragging = false; });
+
+  btnCut.addEventListener('click', () => performRippleCut(true));
+  btnUndo.addEventListener('click', () => {
+    const prev = undoStack.pop();
+    if (!prev) return;
+    chL = prev.L; chR = prev.R; spliceAtSec = prev.spliceAtSec;
+    selStart = null; selEnd = null;
+    fileLabel.textContent = 'studio_take_raw.wav · 48 kHz · 16-bit Stereo';
+    renderCanvas();
+  });
+  btnExport.addEventListener('click', () => {
+    const blob = encodeWav16(chL, chR, sr);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = spliceAtSec !== null ? 'studio_take_cut.wav' : 'studio_take_raw.wav';
+    a.click();
+  });
+
+  function stopPlayback() {
+    if (playingSrc) { try { playingSrc.stop(); } catch {} playingSrc = null; }
+    isPlaying = false;
+    btnPlay.innerHTML = '播放 <span class="kbd">Space</span>';
+  }
+  function startPlayback() {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const buf = audioCtx.createBuffer(2, chL.length, sr);
+    buf.getChannelData(0).set(chL);
+    buf.getChannelData(1).set(chR);
+    playingSrc = audioCtx.createBufferSource();
+    playingSrc.buffer = buf;
+    playingSrc.connect(audioCtx.destination);
+    playOffset = playheadSec >= durSec() - 0.05 ? 0 : playheadSec;
+    playStartReal = audioCtx.currentTime;
+    playingSrc.start(0, playOffset);
+    isPlaying = true;
+    btnPlay.innerHTML = '暂停 <span class="kbd">Space</span>';
+    playingSrc.onended = () => { if (isPlaying) { stopPlayback(); playheadSec = durSec(); renderCanvas(); } };
+  }
+  btnPlay.addEventListener('click', () => isPlaying ? stopPlayback() : startPlayback());
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); performRippleCut(true); }
+    else if (e.code === 'Space') { e.preventDefault(); isPlaying ? stopPlayback() : startPlayback(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); btnUndo.click(); }
+  });
+
+  const SVG_POINTER = `<svg width="28" height="28" viewBox="0 0 28 28"><path d="M5 3 L5 23 L10.5 18 L14.5 26 L17.8 24.4 L13.8 16.5 L21 16.5 Z" fill="#0f172a" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/></svg>`;
+  const SVG_IBEAM = `<svg width="26" height="32" viewBox="0 0 26 32"><path d="M8 4 H18 M13 4 V28 M8 28 H18" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/><path d="M8 4 H18 M13 4 V28 M8 28 H18" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round"/></svg>`;
+
+  // Deterministic automation bridge for 60.000fps capture (drives the EXACT SAME real PCM state!)
+  window.__wt = {
+    ready: false,
+    setPlayhead(sec, meterOn = true) {
+      playheadSec = Math.max(0, Math.min(durSec(), sec));
+      window.__wtShowMeter = meterOn;
+      renderCanvas();
+    },
+    setSelection(a, b) {
+      selStart = a; selEnd = b;
+      renderCanvas();
+    },
+    setPauseHint(alpha) {
+      pauseHintAlpha = alpha;
+      renderCanvas();
+    },
+    setSplicePulse(val) {
+      splicePulse = val;
+      renderCanvas();
+    },
+    setCutPressed(pressed) {
+      btnCut.dataset.pressed = pressed ? 'true' : 'false';
+    },
+    rippleCut() {
+      return performRippleCut(true);
+    },
+    setStatus(text, tone) {
+      statusPill.textContent = text;
+      statusPill.dataset.tone = tone;
+    },
+    setCursor(x, y, mode = 'pointer') {
+      if (x === null) { cursorEl.style.display = 'none'; return; }
+      cursorEl.style.display = 'block';
+      cursorEl.innerHTML = mode === 'ibeam' ? SVG_IBEAM : SVG_POINTER;
+      cursorEl.style.transform = `translate(${x - (mode === 'ibeam' ? 13 : 5)}px, ${y - (mode === 'ibeam' ? 16 : 3)}px)`;
+    },
+    secToClientPoint(sec, yFrac = 0.52) {
+      const r = canvas.getBoundingClientRect();
+      return { x: r.left + secToX(sec, r.width), y: r.top + RULER_H + (r.height - RULER_H) * yFrac };
+    },
+    rectOf(sel) {
+      const r = document.querySelector(sel).getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+    },
+    tick() { renderCanvas(); }
+  };
+
+  async function boot() {
+    const resp = await fetch('/sources/studio_take_raw.wav');
+    const wav = parseWav16(await resp.arrayBuffer());
+    sr = wav.sampleRate; chL = wav.L; chR = wav.R;
+    window.__wt.ready = true;
+    renderCanvas();
+    function loop() {
+      if (isPlaying && audioCtx) {
+        playheadSec = Math.min(durSec(), playOffset + (audioCtx.currentTime - playStartReal));
+        renderCanvas();
+      } else if (cutAnim) {
+        renderCanvas();
+      }
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  }
+  window.addEventListener('resize', renderCanvas);
+  boot();
+})();
+</script>
+</body>
+</html>

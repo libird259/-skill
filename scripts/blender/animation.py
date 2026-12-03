@@ -10,6 +10,39 @@ def _smootherstep(x: float) -> float:
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 
 
+def eval_linear_dolly(u: float, ramp: float = 0.22) -> float:
+    """Straight linear dolly easing: gentle parabolic entry/exit, constant-speed cruise middle."""
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return 1.0
+    r = min(0.42, max(0.04, float(ramp)))
+    v = 1.0 / (1.0 - r)
+    if u < r:
+        return 0.5 * v * (u * u) / r
+    if u > 1.0 - r:
+        w = 1.0 - u
+        return 1.0 - 0.5 * v * (w * w) / r
+    return 0.5 * v * r + v * (u - r)
+
+
+def eval_asym_cruise(u: float, ramp_in: float = 0.14, ramp_out: float = 0.34) -> float:
+    """Asymmetric orbital-arc cruise: quick settle in, confident mid-sweep, long deceleration onto landing detail."""
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return 1.0
+    ri = min(0.40, max(0.04, float(ramp_in)))
+    ro = min(0.55, max(0.06, float(ramp_out)))
+    v = 1.0 / max(1e-6, 1.0 - 0.5 * (ri + ro))
+    if u < ri:
+        return 0.5 * v * (u * u) / ri
+    if u > 1.0 - ro:
+        w = 1.0 - u
+        return 1.0 - 0.5 * v * (w * w) / ro
+    return 0.5 * v * ri + v * (u - ri)
+
+
 def _lerp_vec(a, b, t: float) -> Vector:
     va, vb = Vector(a), Vector(b)
     return va.lerp(vb, t)
@@ -57,29 +90,45 @@ def setup_camera_and_dof(scene, shot: dict) -> tuple[bpy.types.Object, bpy.types
     pad_post = shot["motion_pad_after"]
     dur = max(1, bf_end - bf_start)
 
-    p0, p1 = cam_spec["start_location"], cam_spec["end_location"]
+    p0, p1 = cam_spec.get("start_location"), cam_spec.get("end_location")
     t0, t1 = cam_spec["start_target"], cam_spec["end_target"]
     mid_p = cam_spec.get("mid_location")
     mid_t = cam_spec.get("mid_target")
     arc_y = float(cam_spec.get("arc_offset_y", 0.0))
+    traj = cam_spec.get("trajectory", "spline")
 
-    # Sample densely (every 2 frames + padding outside [1..N]) so sub-frame shutter evaluation is exact!
+    # Sample densely (every frame + padding outside [1..N]) so sub-frame shutter evaluation is exact!
     for bf in range(bf_start - pad_pre, bf_end + pad_post + 1):
         u = (bf - bf_start) / dur
-        s = _smootherstep(u) if 0.0 <= u <= 1.0 else u
-        if mid_p:
-            # Quadratic Bezier spline through start -> mid -> end
-            w0, w1, w2 = (1 - s) ** 2, 2 * (1 - s) * s, s ** 2
-            pos = Vector(p0) * w0 + Vector(mid_p) * w1 + Vector(p1) * w2
-        else:
-            pos = _lerp_vec(p0, p1, s)
-            pos.y += math.sin(max(0.0, min(1.0, s)) * math.pi) * arc_y
-
-        if mid_t:
-            w0, w1, w2 = (1 - s) ** 2, 2 * (1 - s) * s, s ** 2
-            tgt = Vector(t0) * w0 + Vector(mid_t) * w1 + Vector(t1) * w2
-        else:
+        if traj == "shallow_arc":
+            # Generalized orbital perspective-reveal arc (e.g. 12-20 deg sweep onto engraving/detail)
+            s = eval_asym_cruise(u, cam_spec.get("ramp_in", 0.14), cam_spec.get("ramp_out", 0.34)) if 0.0 <= u <= 1.0 else u
+            center = Vector(cam_spec.get("arc_center", [0.0, 0.0, 0.0]))
+            ang = math.radians(float(cam_spec["start_deg"]) + (float(cam_spec["end_deg"]) - float(cam_spec["start_deg"])) * s)
+            rad = float(cam_spec["radius_start"]) + (float(cam_spec["radius_end"]) - float(cam_spec["radius_start"])) * s
+            z_val = float(cam_spec["z_start"]) + (float(cam_spec["z_end"]) - float(cam_spec["z_start"])) * s
+            pos = Vector((center.x + rad * math.sin(ang), center.y - rad * math.cos(ang), z_val))
             tgt = _lerp_vec(t0, t1, s)
+        elif traj == "linear_dolly":
+            # Constant-speed straight rail dolly (soft parabolic ramps, no drift)
+            s = eval_linear_dolly(u, cam_spec.get("ramp", 0.22)) if 0.0 <= u <= 1.0 else u
+            pos = _lerp_vec(p0, p1, s)
+            tgt = _lerp_vec(t0, t1, s)
+        else:
+            s = _smootherstep(u) if 0.0 <= u <= 1.0 else u
+            if mid_p:
+                # Quadratic Bezier spline through start -> mid -> end
+                w0, w1, w2 = (1 - s) ** 2, 2 * (1 - s) * s, s ** 2
+                pos = Vector(p0) * w0 + Vector(mid_p) * w1 + Vector(p1) * w2
+            else:
+                pos = _lerp_vec(p0, p1, s)
+                pos.y += math.sin(max(0.0, min(1.0, s)) * math.pi) * arc_y
+
+            if mid_t:
+                w0, w1, w2 = (1 - s) ** 2, 2 * (1 - s) * s, s ** 2
+                tgt = Vector(t0) * w0 + Vector(mid_t) * w1 + Vector(t1) * w2
+            else:
+                tgt = _lerp_vec(t0, t1, s)
 
         cam.location = pos
         cam.keyframe_insert(data_path="location", frame=bf)

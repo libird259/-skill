@@ -1,0 +1,20 @@
+{
+  "sample_rate": 48000,
+  "raw_duration_sec": 4.75,
+  "cut_duration_sec": 3.042,
+  "pause_start_sec": 1.55,
+  "pause_end_sec": 3.25,
+  "pause_removed_sec": 1.7,
+  "raw_peak_dbfs": -3.0,
+  "cut_peak_dbfs": -3.0,
+  "gain_delta_db": 0.0,
+  "before_play_window": [
+    0.85,
+    5.6
+  ],
+  "after_play_window": [
+    12.1,
+    15.142
+  ],
+  "splice_play_hit_sec": 13.65
+}
