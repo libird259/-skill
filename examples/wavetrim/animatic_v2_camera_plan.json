@@ -1,0 +1,119 @@
+{
+  "schema_version": "3.1",
+  "plan_id": "wavetrim_v2_4shot_animatic",
+  "description": "9.50s 4-shot cinematic redesign: (1) Macro lateral travel into silence -> (2) Pull-back reveal of daylight WaveTrim workspace & selection -> (3) Locked close-up approved 0.50s splice + seam-crossing playback -> (4) Waveform-to-Brand endcard.",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "capture_dpr": 2.5
+  },
+  "motion_blur": {
+    "camera_max_px": 2.0,
+    "camera_speed_deadzone_px_s": 280,
+    "cursor_max_px": 3.0,
+    "cursor_speed_deadzone_px_s": 420,
+    "ui_object_max_px": 2.2,
+    "ui_object_speed_deadzone_px_s": 360,
+    "suppress_on_readable": true
+  },
+  "segments": [
+    {
+      "id": "shot1_macro_travel_into_silence",
+      "mode": "follow_subject",
+      "t_start": 0.00,
+      "t_end": 3.25,
+      "path_type": "linear",
+      "speed_profile": "linear",
+      "readable": false,
+      "three_questions": {
+        "start_focus": "Giant luminous teal peaks of Phrase 1 filling a full-bleed dark macro frame (zero UI chrome)",
+        "motion_reveals": "Linear rightward travel synced with the red playhead lets Phrase 1 retreat left, forcing the viewer to physically wait across a solitary thin silence line until Phrase 2 enters from the far right",
+        "end_focus": "Phrase 2's first peak arrives on the right edge, making the 1.70s silence feel like tangible space"
+      },
+      "from": { "cx": 360, "cy": 626, "scale": 3.10 },
+      "to":   { "cx": 1360, "cy": 626, "scale": 3.10 }
+    },
+    {
+      "id": "shot2_pullback_reveal_workspace",
+      "mode": "control_to_result",
+      "t_start": 3.25,
+      "t_end": 4.05,
+      "path_type": "arc",
+      "arc_offset": [-24, -22],
+      "speed_profile": "asym_cruise",
+      "readable": false,
+      "three_questions": {
+        "start_focus": "Macro view at Phrase 2 arrival on dark waveform canvas",
+        "motion_reveals": "Dramatic pull-back from dark macro into the bright daylight WaveTrim desktop workspace reveals that the silence is a real editable timeline",
+        "end_focus": "Full WaveTrim desktop window settled cleanly at 1.00x proving real software authenticity"
+      },
+      "from": { "cx": 1360, "cy": 626, "scale": 3.10 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    },
+    {
+      "id": "shot2_workspace_select_hold",
+      "mode": "locked_closeup",
+      "t_start": 4.05,
+      "t_end": 4.75,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Full daylight WaveTrim workspace with playhead anchored at 1.55s",
+        "motion_reveals": "Real amber selection curtain sweeps across 1.55s..3.25s inside the authentic desktop editor",
+        "end_focus": "Full 1.70s pause selected cleanly in context"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    },
+    {
+      "id": "shot3_push_into_splice_lock",
+      "mode": "push_in_target",
+      "t_start": 4.75,
+      "t_end": 5.15,
+      "path_type": "arc",
+      "arc_offset": [10, -14],
+      "speed_profile": "asym_cruise",
+      "readable": false,
+      "three_questions": {
+        "start_focus": "Full workspace with 1.70s pause selected",
+        "motion_reveals": "Crisp push-in frames left last cluster, 1.55s anchor, gap, and right first cluster and arrives at 0 px/s BEFORE delete triggers",
+        "end_focus": "Locked precision splice framing ready for solo right-waveform glide"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 1045, "cy": 602, "scale": 1.32 }
+    },
+    {
+      "id": "shot3_locked_splice_and_playback",
+      "mode": "locked_closeup",
+      "t_start": 5.15,
+      "t_end": 7.95,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Rock-steady locked close-up on 1.55s anchor and highlighted right first cluster",
+        "motion_reveals": "Approved staggered 0.50s ripple cut (amber clears -> solo right-waveform docks flush onto 1.55s -> emerald badge appears) followed by linear playhead crossing 1.55s at matched 0.0 dB gain",
+        "end_focus": "Two phrases flowing seamlessly together across 1.55s"
+      },
+      "from": { "cx": 1045, "cy": 602, "scale": 1.32 },
+      "to":   { "cx": 1045, "cy": 602, "scale": 1.32 }
+    },
+    {
+      "id": "shot4_brand_endcard_hold",
+      "mode": "locked_closeup",
+      "t_start": 7.95,
+      "t_end": 9.50,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Tightened teal waveform seamlessly condensing into the WaveTrim brand emblem",
+        "motion_reveals": "Minimalist light editorial canvas replaces tool chrome so brand and one-line promise take 100% visual priority",
+        "end_focus": "WaveTrim · 剪掉多余的停顿。 (1.70s clearly subordinate, unmistakable at 390px)"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    }
+  ]
+}

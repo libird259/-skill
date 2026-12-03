@@ -4,7 +4,22 @@ Use this guide when `track = software` (desktop apps, audio/video editors, code/
 
 ---
 
-## 1. Visual Identity & 4-Layer Independent Choreography
+## 1. Signature Visual Object & 4-Keyframe Phone-Width Gate (Before Full Render)
+
+A great software film never looks like **"four zoom levels of the same application screenshot."** Before building a full master:
+
+1. **Pick One Signature Visual Object** unique to the product (e.g., WaveTrim's waveform-and-silence space; a design tool's live vector/layout frame; a 3D editor's mesh-to-shaded seam).
+2. **Design 4 Distinct Keyframes** with genuinely different shot scale, light/dark weight, and focal center:
+   - **K1 — First Sight (`第一次看见它`)**: Immerse the viewer in the signature visual object (e.g., dark macro lateral travel through an audible silence) without giving away the full app chrome on Frame 1.
+   - **K2 — Understand It (`理解它`)**: Pull back or reframe into the real, authentic workspace—**reserve the fixed full-workspace shot for the single beat where proving software authenticity matters most**.
+   - **K3 — See It Change (`看见它发生变化`)**: Lock the critical boundary (`locked_closeup`, `0 px/s`) and let the single hero UI object complete the decisive edit cleanly.
+   - **K4 — Remember the Brand (`记住产品名`)**: Transition naturally from the signature visual object into a clean brand lockup where product name and one-line promise dominate, with metrics kept secondary.
+3. **Run the 390px Silhouette Gate**: Place K1–K4 side-by-side at `390px` phone width. **If they still look like four crop/zoom levels of the same screenshot, stop and redesign shot scale, contrast, and transitions** (export an 8–10s low-cost animatic first) before committing to a full master.
+4. **Let Camera Movement Carry Meaning**: E.g., lateral travel = waiting/distance; pullback = tool reveal; locked close-up = precision edit; condensation/morph = brand memory. Exact angles, timings, and transitions always come from the product and shot intent.
+
+---
+
+## 2. Visual Identity & 4-Layer Independent Choreography
 
 Break every software canvas scene into **four independently controllable motion layers** (inspired by Mass FX's Adobe Frame.io breakdown and Screen Studio's separate blur/zoom controls) instead of animating everything together on one curve:
 

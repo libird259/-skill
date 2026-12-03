@@ -569,7 +569,7 @@
       ctx.restore();
     }
 
-    // Persistent Pre-Cut Target Splice Anchor (stays rock-steady at 1.55s BEFORE and DURING right-waveform glide!)
+    // Persistent Pre-Cut Target Splice Anchor dashed line (pill drawn above playhead line below!)
     if (targetAnchorSec !== null && targetAnchorAlpha > 0.01 && (spliceAtSec === null || rippleSlide)) {
       const tx = secToX(targetAnchorSec, W);
       ctx.save();
@@ -579,16 +579,6 @@
       ctx.setLineDash([7, 5]);
       ctx.beginPath(); ctx.moveTo(tx, waveTop); ctx.lineTo(tx, waveBot); ctx.stroke();
       ctx.setLineDash([]);
-      const lbl = `拼接点 · ${targetAnchorSec.toFixed(2)}s`;
-      ctx.font = '800 18px "PingFang SC", "Microsoft YaHei UI", sans-serif';
-      const tw = ctx.measureText(lbl).width;
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.18)';
-      ctx.strokeStyle = '#10b981';
-      ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.roundRect(tx - tw/2 - 14, waveBot - 46, tw + 28, 34, 17); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#a7f3d0';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(lbl, tx, waveBot - 29);
       ctx.restore();
     }
 
@@ -610,7 +600,7 @@
       ctx.restore();
     }
 
-    // Emerald Splice Seam Marker (appears ONLY AFTER right waveform has docked!)
+    // Emerald Splice Seam Line & Glow (pill drawn above playhead line below!)
     if (spliceAtSec !== null && !cutAnim && !rippleSlide) {
       const sx = secToX(spliceAtSec, W);
       ctx.save();
@@ -623,21 +613,10 @@
       ctx.setLineDash([7, 5]);
       ctx.beginPath(); ctx.moveTo(sx, waveTop); ctx.lineTo(sx, waveBot); ctx.stroke();
       ctx.setLineDash([]);
-      if (spliceBadgeAlpha > 0.01) {
-        ctx.globalAlpha = spliceBadgeAlpha;
-        const lbl = `已拼合剪点 · ${spliceAtSec.toFixed(2)}s`;
-        ctx.font = '800 20px "PingFang SC", "Microsoft YaHei UI", sans-serif';
-        const tw = ctx.measureText(lbl).width;
-        ctx.fillStyle = '#10b981';
-        ctx.beginPath(); ctx.roundRect(sx - tw/2 - 18, waveTop + 24, tw + 36, 42, 21); ctx.fill();
-        ctx.fillStyle = '#052e16';
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(lbl, sx, waveTop + 45);
-      }
       ctx.restore();
     }
 
-    // Coral-Red Playhead Line + Ruler Head
+    // Coral-Red Playhead Line + Ruler Head (drawn BEFORE floating status pills so red line never slices pill text!)
     const px = secToX(playheadSec, W);
     ctx.strokeStyle = '#ef4444';
     ctx.lineWidth = 3;
@@ -649,6 +628,40 @@
     ctx.lineTo(px, RULER_H + 2);
     ctx.closePath();
     ctx.fill();
+
+    // Persistent Pre-Cut Target Splice Anchor Pill (above playhead line!)
+    if (targetAnchorSec !== null && targetAnchorAlpha > 0.01 && (spliceAtSec === null || rippleSlide)) {
+      const tx = secToX(targetAnchorSec, W);
+      ctx.save();
+      ctx.globalAlpha = targetAnchorAlpha;
+      const lbl = `拼接点 · ${targetAnchorSec.toFixed(2)}s`;
+      ctx.font = '800 18px "PingFang SC", "Microsoft YaHei UI", sans-serif';
+      const tw = ctx.measureText(lbl).width;
+      ctx.fillStyle = '#0d2620';
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect(tx - tw/2 - 14, waveBot - 46, tw + 28, 34, 17); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#a7f3d0';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, tx, waveBot - 29);
+      ctx.restore();
+    }
+
+    // Emerald Splice Seam Pill (above playhead line!)
+    if (spliceAtSec !== null && !cutAnim && !rippleSlide && spliceBadgeAlpha > 0.01) {
+      const sx = secToX(spliceAtSec, W);
+      ctx.save();
+      ctx.globalAlpha = spliceBadgeAlpha;
+      const lbl = `已拼合剪点 · ${spliceAtSec.toFixed(2)}s`;
+      ctx.font = '800 20px "PingFang SC", "Microsoft YaHei UI", sans-serif';
+      const tw = ctx.measureText(lbl).width;
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath(); ctx.roundRect(sx - tw/2 - 18, waveTop + 24, tw + 36, 42, 21); ctx.fill();
+      ctx.fillStyle = '#052e16';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, sx, waveTop + 45);
+      ctx.restore();
+    }
 
     updateReadouts();
   }
