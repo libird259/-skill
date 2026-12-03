@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px; height: 1080px; overflow: hidden;
+    background: transparent !important;
+    font-family: "PingFang SC", "Microsoft YaHei UI", "Segoe UI Variable", -apple-system, sans-serif;
+  }
+  #wordmark {
+    position: absolute; left: 762px; top: 410px;
+    font-size: 108px; font-weight: 900; letter-spacing: -0.03em; line-height: 1.05;
+    color: #0f172a; opacity: 0; white-space: nowrap;
+  }
+  #tagline {
+    position: absolute; left: 0; right: 0; top: 556px; text-align: center;
+    font-size: 46px; font-weight: 800; letter-spacing: -0.015em;
+    color: #0f766e; opacity: 0;
+  }
+  #meta-wrap {
+    position: absolute; left: 0; right: 0; top: 646px;
+    display: flex; justify-content: center; opacity: 0;
+  }
+  #meta-pill {
+    padding: 9px 26px; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.055);
+    border: 1.5px solid rgba(15, 23, 42, 0.09);
+    font-size: 22px; font-weight: 700; color: #475569;
+    font-family: Consolas, "Microsoft YaHei UI", sans-serif;
+  }
+</style>
+</head>
+<body>
+<div id="wordmark">WaveTrim</div>
+<div id="tagline">剪掉多余的停顿。</div>
+<div id="meta-wrap"><div id="meta-pill">已剪除 1.70 s · 前后同增益 0.0 dB</div></div>
+<script>
+const elWord = document.getElementById('wordmark');
+const elTag = document.getElementById('tagline');
+const elMetaWrap = document.getElementById('meta-wrap');
+const elMeta = document.getElementById('meta-pill');
+
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+
+window.__OVERLAY_SET_FRAME__ = (localFrame, tSec, data) => {
+  const c = (data && data.copy) || {};
+  const startF = c.start_frame ?? 1308; // 21.80s
+  const titlePx = c.title_px ?? 108;
+
+  elWord.textContent = c.headline || 'WaveTrim';
+  elWord.style.fontSize = titlePx + 'px';
+  elWord.style.color = c.color || '#0f172a';
+  elTag.textContent = c.sub || '剪掉多余的停顿。';
+  elTag.style.fontSize = (c.sub_px ?? 46) + 'px';
+  elTag.style.color = c.sub_color || '#0f766e';
+  elMeta.textContent = c.footer || '已剪除 1.70 s · 前后同增益 0.0 dB';
+
+  if (localFrame < startF) {
+    elWord.style.opacity = '0';
+    elTag.style.opacity = '0';
+    elMetaWrap.style.opacity = '0';
+    return { blank: true, font_px: titlePx, clears_brand_emblem: true, no_top_clip: true };
+  }
+
+  const tp = clamp01((localFrame - startF) / 44);
+  const eWord = 1 - Math.pow(1 - Math.min(1, tp / 0.65), 3);
+  const eSub = 1 - Math.pow(1 - clamp01((tp - 0.22) / 0.65), 3);
+  const eMeta = 1 - Math.pow(1 - clamp01((tp - 0.42) / 0.58), 3);
+
+  elWord.style.opacity = eWord.toFixed(4);
+  elWord.style.transform = `translateX(${((1 - eWord) * 24).toFixed(2)}px)`;
+  elTag.style.opacity = eSub.toFixed(4);
+  elTag.style.transform = `translateY(${((1 - eSub) * 16).toFixed(2)}px)`;
+  elMetaWrap.style.opacity = eMeta.toFixed(4);
+  elMetaWrap.style.transform = `translateY(${((1 - eMeta) * 12).toFixed(2)}px)`;
+
+  const r = elWord.getBoundingClientRect();
+  return {
+    blank: false,
+    font_px: titlePx,
+    clears_brand_emblem: r.left >= 740,
+    no_top_clip: r.top >= 80,
+    wordmark_bbox: [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)],
+  };
+};
+</script>
+</body>
+</html>

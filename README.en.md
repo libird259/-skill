@@ -67,6 +67,16 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 
 ---
 
+## Three Production Tracks & Verified Examples
+
+| Track | Unified CLI Entrypoint | Blender Required? | Verified Example in This Repo |
+| --- | --- | --- | --- |
+| **Pure Software / Desktop Apps** | `film.py check --track software` → `web_capture` / `native_capture` | **NO** (verified under `APF_DISABLE_BLENDER=1`) | [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md): **24s WaveTrim desktop waveform editor** (1080p60 4-tag BT.709, 15/15 QA PASS, speed-graph camera plan & Workbench/JianYing handoff) |
+| **Pure 3D Hardware** | `film.py check --track hardware` → `cycles_scene` (`shallow_arc` / `linear_dolly`) | **Yes** (Blender 4.5 OptiX + AgX) | `macro_press` hardware shot in [`examples/fan/`](./examples/fan/ASSETS.md), plus 60s cold-start C1 `5.96s` shallow-arc reveal benchmark |
+| **Hardware + Software Hybrid** | `film.py check --track hybrid` → `cycles_scene` + `web_capture` + 32-bit Cryptomatte | **Yes** (Blender 4.5 OptiX + AgX) | [`examples/fan/`](./examples/fan/ASSETS.md): **8s smart-fan linkage benchmark** (100% backwards-compatible `v3.0` contract, 12/12 regression PASS) |
+
+---
+
 ## Quick Start (Windows PowerShell)
 
 ### 0. Clean Isolated Install (with Portability Leak Self-Check)
@@ -74,28 +84,29 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 python scripts/film.py install --dest <target_skills_dir> --force
 ```
 
-### Track A: Pure Software Film (`examples/wavetrim`, Zero Blender)
+### Track A: Pure Software Film (`examples/wavetrim`, 24s, Zero Blender)
 ```powershell
 # 1. Software toolchain check (skips Blender completely)
+$env:APF_DISABLE_BLENDER='1'
 python scripts/film.py check --track software
 
-# 2. Generate redistributable 48 kHz same-gain studio audio
+# 2. Generate redistributable 48 kHz same-gain 24s audio (full 4.75s Before + full 3.04s After, 0.0 dB delta)
 python examples/wavetrim/sources/generate_studio_take.py
 
-# 3. Plan -> 60Hz clean-plate web capture -> editable RGBA title -> passthrough assembly -> 15-gate QA
-python scripts/film.py plan          --project examples/wavetrim/film.json --out build/wavetrim
-python scripts/film.py capture       --project examples/wavetrim/film.json --out build/wavetrim
+# 3. Build 60Hz clean plate (with real-PCM waveform-to-emblem morph) -> RGBA brand lockup -> 1080p60 BT.709 assembly -> 15-gate QA
+python scripts/film.py build         --project examples/wavetrim/film.json --out build/wavetrim
 python scripts/film.py build-overlay --project examples/wavetrim/film.json --out build/wavetrim
 python scripts/film.py build-edit    --project examples/wavetrim/film.json --out build/wavetrim
 python scripts/film.py qa            --project examples/wavetrim/film.json --out build/wavetrim --label delivery
 
-# 4. (Optional) Export editable clean-plate + layers to video-shotcraft Workbench or Windows JianYing
-python scripts/film.py export-workbench --project examples/wavetrim/film.json --out build/wavetrim
-python scripts/film.py export-jianying  --project examples/wavetrim/film.json --out build/wavetrim --draft-name WaveTrim_18s_60fps
+# 4. (Optional) Export editable clean-plate + brand layer + camera plan to video-shotcraft Workbench or Windows JianYing
+python scripts/film.py export-workbench --project examples/wavetrim/film.json --out build/wavetrim --export-out build/wavetrim/workbench_project
+python scripts/film.py export-jianying  --project examples/wavetrim/film.json --out build/wavetrim --export-out build/wavetrim/jianying_draft --draft-name WaveTrim_24s_60fps
 ```
 
-### Track B: 3D Hardware & Hybrid Linkage (`examples/fan`, Cycles OptiX + Cryptomatte)
+### Track B: 3D Hardware & Hybrid Linkage (`examples/fan`, 8s, Cycles OptiX + Cryptomatte)
 ```powershell
+# Use --track hardware for pure 3D hardware, or --track hybrid for hardware+software linkage
 python scripts/film.py check --track hybrid
 python scripts/film.py plan          --project examples/fan/film.json --out build/fan_run
 python scripts/film.py capture       --project examples/fan/film.json --out build/fan_run
@@ -111,7 +122,7 @@ python scripts/film.py qa            --project examples/fan/film.json --out buil
 # Original 12-case 8s fan regression suite (verifies 100% backwards compatibility)
 python scripts/run_qa_suite.py --build build/fan_run --project examples/fan/film.json --out build/qa_suite_fan
 
-# v3.1 6-case false-pass & native_capture suite (20Hz moving phone, 60Hz+1Hz, +3dB boost, 5.96s C1, native_capture)
+# v3.1 9-case false-pass & native_capture suite (20Hz/30Hz moving phone, 60Hz+1Hz, +3dB boost, 5.96s C1, native_capture, 4K mislabeled as 1080p + missing BT.709 tags)
 python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out build/qa_suite_v31
 ```
 

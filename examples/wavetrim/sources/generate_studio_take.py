@@ -141,26 +141,27 @@ def main():
     cut = np.vstack([part_a[:-fade_n], splice_head, part_b[fade_n:]])
     save_wav(SRC / "studio_take_cut.wav", cut)
 
-    # --- 3. Assemble 18.000000s Film Audio Track (Exact Same 0.0 dB Gain Before & After!) ---
-    film_dur = 18.000
+    # --- 3. Assemble 24.000000s Film Audio Track (Exact Same 0.0 dB Gain Full Before & Full After!) ---
+    film_dur = 24.000
     film = np.zeros((int(round(film_dur * SR)), 2), dtype=np.float64)
-    # Before playback: 0.850s .. 5.600s (100% raw unmasked!)
-    b0 = int(round(0.850 * SR))
+    # FULL Before playback: 0.250s .. 5.000s (100% raw unmasked, includes full 1.70s pause at 1.80-3.50s!)
+    b0 = int(round(0.250 * SR))
     film[b0 : b0 + len(raw)] += raw
 
     # Subtle tactile UI feedback clicks ONLY during quiet edit window (never masking playback!)
-    add_mono_to_stereo(film, 6.25, synth_ui_click(960.0, 0.024, 0.14), pan=0.0)   # Drag start
-    add_mono_to_stereo(film, 7.50, synth_ui_click(1180.0, 0.022, 0.11), pan=0.0)  # Drag release
-    add_mono_to_stereo(film, 8.20, synth_ui_click(1520.0, 0.042, 0.22), pan=0.0)  # Delete ripple-cut trigger!
+    add_mono_to_stereo(film, 9.35, synth_ui_click(960.0, 0.024, 0.14), pan=0.0)   # Drag start
+    add_mono_to_stereo(film, 11.20, synth_ui_click(1180.0, 0.022, 0.11), pan=0.0)  # Drag release
+    add_mono_to_stereo(film, 14.00, synth_ui_click(1520.0, 0.042, 0.22), pan=0.0)  # Delete ripple-cut trigger!
 
-    # After playback: 10.000s .. 13.042s (100% cut unmasked, IDENTICAL 0.0 dB gain! Crosses 1.55s seam at 11.55s!)
-    a0 = int(round(10.000 * SR))
+    # FULL After playback: 16.250s .. 19.292s (100% cut unmasked, IDENTICAL 0.0 dB gain! Crosses 1.55s seam at 17.80s!)
+    a0 = int(round(16.250 * SR))
     film[a0 : a0 + len(cut)] += cut
 
-    save_wav(SRC / "wavetrim_18s_audio.wav", film)
+    save_wav(SRC / "wavetrim_24s_audio.wav", film)
 
     meta = {
         "sample_rate": SR,
+        "film_duration_sec": film_dur,
         "raw_duration_sec": round(len(raw) / SR, 4),
         "cut_duration_sec": round(len(cut) / SR, 4),
         "pause_start_sec": 1.550,
@@ -169,9 +170,9 @@ def main():
         "raw_peak_dbfs": round(20 * math.log10(float(np.max(np.abs(raw)))), 2),
         "cut_peak_dbfs": round(20 * math.log10(float(np.max(np.abs(cut)))), 2),
         "gain_delta_db": round(20 * math.log10(float(np.max(np.abs(cut))) / float(np.max(np.abs(raw)))), 3),
-        "before_play_window": [0.850, round(0.850 + len(raw) / SR, 4)],
-        "after_play_window": [10.000, round(10.000 + len(cut) / SR, 4)],
-        "splice_play_hit_sec": round(10.000 + 1.550, 4),
+        "before_play_window": [0.250, round(0.250 + len(raw) / SR, 4)],
+        "after_play_window": [16.250, round(16.250 + len(cut) / SR, 4)],
+        "splice_play_hit_sec": round(16.250 + 1.550, 4),
     }
     (SRC / "audio_manifest.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     print("[OK] Generated redistributable studio audio + exact same-gain 18s film track:")

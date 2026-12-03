@@ -1,6 +1,6 @@
 {
   "schema_version": "3.1",
-  "project_id": "wavetrim_18s_software",
+  "project_id": "wavetrim_24s_software",
   "track": "software",
   "fps": 60,
   "resolution": [1920, 1080],
@@ -27,87 +27,87 @@
     {
       "id": "wavetrim_canvas",
       "kind": "web_capture",
-      "description": "18.00s real WaveTrim browser audio editor clean-plate capture at monotonic 60.000fps (ZERO Blender). Driven by editable camera_plan + 4-layer staggered ui_choreography (zero simultaneous 9.55s collision).",
-      "duration_frames": 1080,
+      "description": "24.00s real WaveTrim clean-plate capture at monotonic 60.000fps (ZERO Blender). Driven by editable camera_plan_24s_B_fluid.json (fluid drift-chase-brake opening, fast-open-long-settle pullback, locked 0.50s splice, full before/after playback, and real-PCM waveform-to-emblem morph).",
+      "duration_frames": 1440,
       "ui_source_id": "wavetrim_app",
       "capture_script": "capture_wavetrim_clean_plate.mjs",
-      "camera_plan": "camera_plan_B.json",
-      "ui_choreography": "ui_choreography.json"
+      "camera_plan": "camera_plan_24s_B_fluid.json"
     }
   ],
   "overlays": [
     {
-      "id": "wavetrim_summary_card",
+      "id": "wavetrim_brand_lockup",
       "kind": "foreground_overlay",
-      "description": "Decoupled editable 32-bit transparent RGBA summary card placed in the empty waveform lane freed by ripple-cutting 1.70s of silence (13.60-18.00s). Separable for copy.json, Workbench, and JianYing editing.",
-      "html_path": "overlays/summary_card.html",
+      "description": "Decoupled editable 32-bit transparent RGBA brand lockup ('WaveTrim · 剪掉多余的停顿。') composited beside the condensed real-PCM waveform emblem (21.80-24.00s). Separable for copy.json, Workbench, and JianYing editing.",
+      "html_path": "overlays/brand_lockup.html",
       "plate_shot_id": "wavetrim_canvas",
-      "duration_frames": 1080
+      "duration_frames": 1440
     }
   ],
   "edit": {
-    "master_id": "wavetrim_18s",
-    "description": "18.00s (1080f @ 60fps) pure-software workflow: hear awkward 1.70s pause -> push-in & lock before drag ends -> staggered 4-layer ripple-cut -> cross 1.55s splice seam at exact 0.0 dB same gain -> pull back with editable summary card.",
+    "master_id": "wavetrim_24s",
+    "description": "24.00s (1440f @ 60fps) pure-software flagship: full 4.75s Before (1.70s silence) -> pullback & settle -> cursor-led selection -> locked 0.50s splice -> full 3.04s After at 0.00 dB -> real-PCM waveform-to-brand endcard.",
     "clips": [
       {
         "clip_id": "wavetrim_full_workflow",
         "source_kind": "overlay",
-        "source_id": "wavetrim_summary_card",
+        "source_id": "wavetrim_brand_lockup",
         "src_start_frame": 0,
-        "src_end_frame": 1080,
+        "src_end_frame": 1440,
         "intent": "software_workflow",
-        "max_duration_sec": 20.0,
-        "note": "Continuous single-take pure-software canvas workflow with editable camera_plan, ui_choreography, and foreground summary card."
+        "max_duration_sec": 26.0,
+        "note": "24.00s continuous pure-software workflow derived from full 4.75s Before + full 3.04s After comprehension."
       }
     ],
     "audio": {
       "mode": "passthrough",
-      "source_path": "sources/wavetrim_18s_audio.wav",
+      "source_path": "sources/wavetrim_24s_audio.wav",
       "same_gain_metadata": {
         "raw_wav": "sources/studio_take_raw.wav",
         "cut_wav": "sources/studio_take_cut.wav",
         "deleted_range_sec": [1.55, 3.25],
         "crossfade_sec": 0.008,
-        "before_play_window": [0.85, 5.60],
-        "after_play_window": [10.00, 13.042],
-        "splice_edit_sec": 11.55,
+        "before_play_window": [0.25, 5.00],
+        "after_play_window": [16.25, 19.292],
+        "splice_edit_sec": 17.80,
         "gain_delta_db": 0.0
       }
     }
   },
   "qa_declarations": {
     "theme": "light",
-    "composition_probe_frames": [430, 960],
+    "composition_probe_frames": [525, 863, 1390],
     "intentional_hold_ranges_sec": [
-      [0.0, 0.90],
-      [7.48, 8.20],
-      [9.20, 10.75],
-      [13.05, 18.00]
+      [7.60, 9.40],
+      [11.35, 14.00],
+      [14.70, 15.60],
+      [19.25, 20.65],
+      [22.30, 24.00]
     ],
     "motion_windows": [
       {
-        "label": "Before playhead sweep (60Hz)",
-        "start_sec": 1.50,
+        "label": "Shot 1 fluid macro travel into silence (60Hz)",
+        "start_sec": 0.90,
         "frames": 20,
-        "roi": [180, 260, 640, 600],
+        "roi": [120, 120, 1680, 840],
         "align_roi": false,
         "cadence": "continuous_60hz",
-        "min_diff": 0.08,
+        "min_diff": 0.20,
         "min_active_ratio": 0.85
       },
       {
-        "label": "Amber pause drag selection (60Hz)",
-        "start_sec": 6.60,
+        "label": "Shot 3 amber drag selection (60Hz)",
+        "start_sec": 9.80,
         "frames": 20,
-        "roi": [340, 220, 1100, 660],
+        "roi": [420, 240, 980, 620],
         "align_roi": false,
         "cadence": "continuous_60hz",
-        "min_diff": 0.12,
+        "min_diff": 0.10,
         "min_active_ratio": 0.85
       },
       {
-        "label": "Staggered solo right-waveform glide (60Hz)",
-        "start_sec": 8.40,
+        "label": "Shot 4 approved 0.50s solo right-waveform glide (60Hz)",
+        "start_sec": 14.20,
         "frames": 22,
         "roi": [340, 220, 1380, 680],
         "align_roi": false,
@@ -116,8 +116,8 @@
         "min_active_ratio": 0.85
       },
       {
-        "label": "After playhead crossing splice seam (60Hz)",
-        "start_sec": 11.35,
+        "label": "Shot 5 full After playhead crossing 1.55s seam (60Hz)",
+        "start_sec": 17.55,
         "frames": 20,
         "roi": [260, 220, 920, 660],
         "align_roi": false,
@@ -132,32 +132,32 @@
       "source_cut_wav": "sources/studio_take_cut.wav",
       "deleted_range_sec": [1.55, 3.25],
       "crossfade_sec": 0.008,
-      "before_voiced_sec": [0.89, 2.35],
-      "after_voiced_sec": [10.04, 11.50],
-      "before_voiced_sec_2": [4.13, 5.55],
-      "after_voiced_sec_2": [11.58, 13.00],
-      "splice_edit_sec": 11.55,
+      "before_voiced_sec": [0.29, 1.75],
+      "after_voiced_sec": [16.29, 17.75],
+      "before_voiced_sec_2": [3.53, 4.95],
+      "after_voiced_sec_2": [17.83, 19.25],
+      "splice_edit_sec": 17.80,
       "wav_peak_tol_db": 0.10,
       "wav_rms_tol_db": 0.10,
       "aac_peak_tol_db": 0.45,
       "aac_rms_tol_db": 0.45
     },
     "legibility_checks": {
-      "stamps_sec": [0.40, 2.50, 6.20, 7.60, 8.28, 8.60, 11.55, 16.20],
+      "stamps_sec": [1.00, 2.67, 8.75, 10.60, 14.38, 17.80, 21.50, 23.20],
       "min_font_px_390": 9.0,
       "check_outer_bleed": false,
       "telemetry_assertions": [
         {
-          "overlay_id": "wavetrim_summary_card",
-          "key": "clears_trimmed_waveform",
+          "overlay_id": "wavetrim_brand_lockup",
+          "key": "clears_brand_emblem",
           "expected": true,
-          "message": "Summary card must sit cleanly in the empty right lane (x >= 1190) without overlapping the 0-3.04s trimmed waveform"
+          "message": "Brand wordmark must sit cleanly to the right of the condensed waveform emblem"
         },
         {
-          "overlay_id": "wavetrim_summary_card",
+          "overlay_id": "wavetrim_brand_lockup",
           "key": "no_top_clip",
           "expected": true,
-          "message": "Summary card must not clip top boundary"
+          "message": "Brand lockup must not clip top boundary"
         }
       ]
     }

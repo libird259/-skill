@@ -1,5 +1,6 @@
 {
   "sample_rate": 48000,
+  "film_duration_sec": 24.0,
   "raw_duration_sec": 4.75,
   "cut_duration_sec": 3.042,
   "pause_start_sec": 1.55,
@@ -9,12 +10,12 @@
   "cut_peak_dbfs": -3.0,
   "gain_delta_db": 0.0,
   "before_play_window": [
-    0.85,
-    5.6
+    0.25,
+    5.0
   ],
   "after_play_window": [
-    10.0,
-    13.042
+    16.25,
+    19.292
   ],
-  "splice_play_hit_sec": 11.55
+  "splice_play_hit_sec": 17.8
 }

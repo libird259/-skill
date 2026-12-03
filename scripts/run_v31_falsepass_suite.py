@@ -252,23 +252,34 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
     # ------------------------------------------------------------------
     # Case 3: WaveTrim After-cut secretly boosted +3.0 dB -> MUST FAIL same_gain_before_after_audit
     # ------------------------------------------------------------------
-    if wavetrim_build and (wavetrim_build / "mp4" / "wavetrim_18s_master.mp4").exists():
+    wt_plan_src = wavetrim_build / "edit-plan.json" if wavetrim_build else None
+    if wt_plan_src and wt_plan_src.exists():
+        wt_plan_raw = json.loads(wt_plan_src.read_text(encoding="utf-8"))
+        wt_mid = wt_plan_raw["edit"]["master_id"]
+        wt_dur_sec = float(wt_plan_raw["edit"]["total_duration_sec"])
+        wt_master_mp4 = wavetrim_build / "mp4" / f"{wt_mid}_master.mp4"
+    else:
+        wt_mid, wt_dur_sec, wt_master_mp4 = "wavetrim_24s", 24.0, None
+
+    if wt_master_mp4 and wt_master_mp4.exists():
         c3_dir = out_root / "case03_after_plus_3db"
         if c3_dir.exists():
             shutil.rmtree(c3_dir)
         c3_dir.mkdir(parents=True, exist_ok=True)
-        for rel in [
+        rel_list = [
             "edit-plan.json",
             "edit/edit_frame_map.json",
-            "edit/wavetrim_18s_video_only.cache_key",
+            f"edit/{wt_mid}_video_only.cache_key",
             "audio/mix_manifest.json",
             "audio/stem_bgm.wav",
             "audio/stem_foley.wav",
             "audio/master_mix.wav",
-            "mp4/wavetrim_18s_master.mp4",
-            "mp4/wavetrim_18s_foley_only.mp4",
-            "overlays/wavetrim_summary_card/overlay_manifest.json",
-        ]:
+            f"mp4/{wt_mid}_master.mp4",
+            f"mp4/{wt_mid}_foley_only.mp4",
+        ]
+        for ov in wt_plan_raw.get("overlays") or []:
+            rel_list.append(f"{ov.get('overlay_rel_dir', 'overlays/' + ov['id'])}/overlay_manifest.json")
+        for rel in rel_list:
             sp = wavetrim_build / rel
             if sp.exists():
                 dp = c3_dir / rel
@@ -279,8 +290,8 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
         sr = 48000
         wt_plan = json.loads((c3_dir / "edit-plan.json").read_text(encoding="utf-8"))
         sga3 = (wt_plan.get("qa_declarations") or {}).get("same_gain_audit") or {}
-        aft_t0 = float((sga3.get("after_voiced_sec") or [10.00])[0]) - 0.15
-        aft_t1 = float((sga3.get("after_voiced_sec_2") or sga3.get("after_voiced_sec") or [13.05])[1]) + 0.25
+        aft_t0 = float((sga3.get("after_voiced_sec") or [16.25])[0]) - 0.15
+        aft_t1 = float((sga3.get("after_voiced_sec_2") or sga3.get("after_voiced_sec") or [19.30])[1]) + 0.25
         st = qa_mod.decode_audio_stereo(ffmpeg, c3_dir / "audio" / "master_mix.wav", sr=sr)
         boost = 10.0 ** (3.0 / 20.0)
         s0, s1 = max(0, int(aft_t0 * sr)), min(len(st), int(aft_t1 * sr))
@@ -289,13 +300,13 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
         bad_wav = c3_dir / "audio" / "master_mix.wav"
         _write_wav(bad_wav, st_boosted, sr)
 
-        bad_mp4 = c3_dir / "mp4" / "wavetrim_18s_master.mp4"
+        bad_mp4 = c3_dir / "mp4" / f"{wt_mid}_master.mp4"
         tmp_mp4 = c3_dir / "mp4" / ".tmp_boost.mp4"
         subprocess.run([
             ffmpeg, "-y", "-v", "error",
             "-i", str(bad_mp4), "-i", str(bad_wav),
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-            "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-t", "18.000000",
+            "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", "-t", f"{wt_dur_sec:.6f}",
             "-movflags", "+faststart", str(tmp_mp4),
         ], check=True)
         tmp_mp4.replace(bad_mp4)
@@ -564,6 +575,37 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
         "actual": "REJECT" if caught_err else "PASS",
         "matched": bool(caught_err),
         "error_message": caught_err,
+    }
+
+    # ------------------------------------------------------------------
+    # Case 9: Release-path trap — 4K (3840x2160) MP4 mislabeled as 1080p AND missing color_primaries/color_transfer -> MUST FAIL Gate 2
+    # ------------------------------------------------------------------
+    c9_dir = out_root / "case09_bad_4k_missing_bt709"
+    if c9_dir.exists():
+        shutil.rmtree(c9_dir)
+    shutil.copytree(c2_build, c9_dir)
+    bad_4k_mp4 = c9_dir / "mp4" / "case02_master.mp4"
+    tmp_4k = c9_dir / "mp4" / ".tmp_4k_bad.mp4"
+    subprocess.run([
+        ffmpeg, "-y", "-v", "error",
+        "-i", str(bad_4k_mp4),
+        "-vf", "scale=3840:2160:flags=bilinear,format=yuv420p,setparams=range=limited:color_primaries=unknown:color_trc=unknown:colorspace=bt709",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-r", "60",
+        "-colorspace", "bt709", "-color_range", "tv",
+        "-bsf:v", "h264_metadata=colour_primaries=2:transfer_characteristics=2",
+        "-c:a", "copy", "-movflags", "+faststart", str(tmp_4k),
+    ], check=True)
+    tmp_4k.replace(bad_4k_mp4)
+    r9 = qa_mod.run_qa(out_dir=c9_dir, report_dir=reports_dir, case_label="v31_09_bad_4k_missing_bt709", save_locating_frames=False)
+    g2_9 = next(g for g in r9["gates"] if g["gate_id"] == "video_container_cfr_bt709")
+    s9 = g2_9["summary"]
+    caught_res = "3840x2160" in s9
+    caught_tags = ("color_primaries" in s9) and ("color_transfer" in s9)
+    results["09_bad_4k_mislabeled_1080p_missing_bt709"] = {
+        "expected": "FAIL",
+        "actual": r9["overall_status"],
+        "matched": (r9["overall_status"] == "FAIL" and g2_9["status"] == "FAIL" and caught_res and caught_tags),
+        "gate2_summary": s9,
     }
 
     all_ok = all(v["matched"] for v in results.values())

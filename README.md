@@ -69,6 +69,16 @@
 
 ---
 
+## 三类产品轨道与已验证示例
+
+| 产品类型 | 唯一入口命令轨道 | 需要 Blender？ | 本仓库已实际验证的示例 |
+| --- | --- | --- | --- |
+| **纯软件 / 桌面应用** | `film.py check --track software` → `web_capture` / `native_capture` | **不需要**（支持 `APF_DISABLE_BLENDER=1`） | [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md)：**24 秒 WaveTrim 桌面波形剪辑器**（1080p60 4-tag BT.709，15/15 QA PASS，含 Workbench / 剪映交接与速度曲线相机轨） |
+| **纯硬件外观展示** | `film.py check --track hardware` → `cycles_scene`（`shallow_arc` / `linear_dolly`） | **需要**（Blender 4.5 OptiX + AgX） | [`examples/fan/`](./examples/fan/ASSETS.md) 中的 `macro_press` 微距镜头，及本地 60 秒旗舰冷启动 C1 5.96s 浅弧外观开场基准 |
+| **软硬联动设备** | `film.py check --track hybrid` → `cycles_scene` + `web_capture` + 32 位 Cryptomatte | **需要**（Blender 4.5 OptiX + AgX） | [`examples/fan/`](./examples/fan/ASSETS.md)：**8 秒智能风扇软硬联动**（旧版 `v3.0` 契约零改动兼容，12/12 回归 PASS） |
+
+---
+
 ## 快速安装与上手（Windows PowerShell）
 
 ### 0. 干净安装到隔离目录（含防泄漏自检）
@@ -76,29 +86,29 @@
 python scripts/film.py install --dest <目标skills目录> --force
 ```
 
-### 场景 A：纯软件宣传片（`examples/wavetrim`，零 Blender）
+### 轨道 A：纯软件宣传片（`examples/wavetrim`，24 秒，零 Blender）
 ```powershell
 # 1. 检查纯软件工具链（自动跳过 Blender）
+$env:APF_DISABLE_BLENDER='1'
 python scripts/film.py check --track software
 
-# 2. 生成可再分发 48 kHz 同增益测试音频
+# 2. 生成可再分发 48 kHz 同增益 24 秒原声（剪前 4.75s + 剪后 3.04s，0.0 dB 差值）
 python examples/wavetrim/sources/generate_studio_take.py
 
-# 3. 规划 -> 60Hz 无字底片采集 -> 透明标题层 -> 同增益装配 -> 15 门禁 QA
-python scripts/film.py plan          --project examples/wavetrim/film.json --out build/wavetrim
-python scripts/film.py capture       --project examples/wavetrim/film.json --out build/wavetrim
+# 3. 规划 -> 60Hz 无字底片采集（含真实 PCM 波峰收束）-> 透明品牌层 -> 1080p60 BT.709 装配 -> 15 门禁 QA
+python scripts/film.py build         --project examples/wavetrim/film.json --out build/wavetrim
 python scripts/film.py build-overlay --project examples/wavetrim/film.json --out build/wavetrim
 python scripts/film.py build-edit    --project examples/wavetrim/film.json --out build/wavetrim
 python scripts/film.py qa            --project examples/wavetrim/film.json --out build/wavetrim --label delivery
 
-# 4. （可选）导出至 video-shotcraft 工作台或 Windows 剪映二次改标题/移图层
-python scripts/film.py export-workbench --project examples/wavetrim/film.json --out build/wavetrim
-python scripts/film.py export-jianying  --project examples/wavetrim/film.json --out build/wavetrim --draft-name WaveTrim_18s_60fps
+# 4. （可选）导出至 video-shotcraft 工作台或 Windows 剪映二次改标题/移图层/改相机轨
+python scripts/film.py export-workbench --project examples/wavetrim/film.json --out build/wavetrim --export-out build/wavetrim/workbench_project
+python scripts/film.py export-jianying  --project examples/wavetrim/film.json --out build/wavetrim --export-out build/wavetrim/jianying_draft --draft-name WaveTrim_24s_60fps
 ```
 
-### 场景 B：3D 硬件与软硬联动（`examples/fan`，Cycles OptiX + Cryptomatte）
+### 轨道 B：纯硬件外观与软硬联动（`examples/fan`，8 秒，Cycles OptiX + Cryptomatte）
 ```powershell
-# 1. 检查硬件/联动工具链（验证 Blender OptiX + AgX）
+# 1. 检查硬件/联动工具链（纯硬件可用 --track hardware；软硬联动用 --track hybrid）
 python scripts/film.py check --track hybrid
 
 # 2. 规划 -> UI 采集 -> 分批 Cycles 渲染 -> 32 位遮罩与透明排版 -> 混音装配 -> QA
@@ -116,7 +126,7 @@ python scripts/film.py qa            --project examples/fan/film.json --out buil
 # 8 秒旧版风扇 12 组正反例回归（验证旧项目 100% 兼容）
 python scripts/run_qa_suite.py --build build/fan_run --project examples/fan/film.json --out build/qa_suite_fan
 
-# v3.1 新增 6 组假通过与原生录屏导入回归（20Hz 移动手机屏 / 60Hz+1Hz / 剪后+3dB / 5.96s C1 / native_capture）
+# v3.1 新增 9 组防误放行与原生录屏回归（20Hz/30Hz 移动手机屏 / 60Hz+1Hz / 剪后+3dB / 5.96s C1 / native_capture / 4K 错标 1080p + 缺 BT.709 标签）
 python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out build/qa_suite_v31
 ```
 

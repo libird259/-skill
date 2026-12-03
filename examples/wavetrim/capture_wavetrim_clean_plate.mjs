@@ -1,27 +1,26 @@
 #!/usr/bin/env node
 /**
- * WaveTrim 60.000fps Clean-Plate Web Capture (`web_capture` shot kind, ZERO Blender).
+ * WaveTrim 24.00s (1440 frames @ 60.000fps) Clean-Plate Web Capture (`web_capture`, ZERO Blender).
  *
- * Driven by two editable JSON plans:
- *   1. `camera_plan` (`camera_plan_A.json` or `camera_plan_B.json`) -> evaluated by `scripts/software_camera.mjs`
- *   2. `ui_choreography` (`ui_choreography.json`) -> staggered 4-layer UI choreography:
- *        - Left waveform & 1.55s emerald target anchor stay rock-steady
- *        - Playhead anchors honestly at 1.55s on drag start (ZERO 9.55s teleport!)
- *        - Phase 1 (trigger): in-canvas Del press + amber selection pill/curtain clear FIRST
- *        - Phase 2 (hero): SOLO right waveform (led by its first cluster) glides & docks flush onto 1.55s (0 bounce)
- *        - Phase 3 (confirm): emerald seam glow & completion pill fade in ONLY AFTER dock settles
- *        - Independent motion blur budgets for camera, cursor, and sliding UI object (0 px on readable/landing beats)
+ * Driven by editable `camera_plan_24s_B_fluid.json` + `scripts/software_camera.mjs` speed-graph engine:
+ *   - 0.00-5.20s: Dark macro lateral travel (`fluid_drift_chase_brake`) across full 4.75s raw take (1.70s silence)
+ *   - 5.20-9.00s: `fast_open_long_settle` pullback revealing daylight WaveTrim workspace + 1.65s calm landing hold
+ *   - 9.00-13.95s: Cursor leads amber selection 1.55-3.25s + staggered push-in + 2.50s steady read hold
+ *   - 13.95-16.00s: Locked close-up (`0 px/s`) approved 0.50s solo right-waveform glide & zero-bounce dock
+ *   - 16.00-20.60s: Locked full After playback (full 3.04s cut take at 0.00 dB, crosses 1.55s seam at 17.80s) + tail
+ *   - 20.60-24.00s: Real-PCM [1.12-1.98s] waveform physically condenses into dark-teal brand emblem (title-free clean plate;
+ *                   brand wordmark & tagline composite as decoupled editable `foreground_overlay`!).
  *
- * Supports optional `--camera-plan <path> --start-frame <f0> --end-frame <f1>` for fast A/B sample rendering!
+ * Captures at 2.0x internal Retina DPR while scaling CDP output strictly to exact 1920x1080 PNG frames.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-function arg(flag, fallback = null) {
+function arg(flag, fb = null) {
   const i = process.argv.indexOf(flag);
-  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fb;
 }
 
 const planPath = path.resolve(arg('--plan'));
@@ -36,56 +35,170 @@ const shot = plan.shots.find(s => s.id === shotId);
 if (!shot) throw new Error(`Shot '${shotId}' not found`);
 const TOTAL_FRAMES = Number(shot.duration_frames);
 const FPS = Number(plan.fps);
-const START_FRAME = Math.max(0, Number(arg('--start-frame', '0')));
-const END_FRAME = Math.min(TOTAL_FRAMES, Number(arg('--end-frame', String(TOTAL_FRAMES))));
+const W = Number(plan.resolution[0] || 1920);
+const H = Number(plan.resolution[1] || 1080);
 
 const camPlanPath = path.resolve(
   arg('--camera-plan') ||
-  (shot.camera_plan_rel ? path.join(projectRoot, shot.camera_plan_rel) : path.join(projectRoot, 'camera_plan_B.json'))
+  (shot.camera_plan_rel ? path.join(projectRoot, shot.camera_plan_rel) : path.join(projectRoot, 'camera_plan_24s_B_fluid.json'))
 );
-const choreoPath = path.resolve(
-  arg('--choreography') ||
-  (shot.ui_choreography_rel ? path.join(projectRoot, shot.ui_choreography_rel) : path.join(projectRoot, 'ui_choreography.json'))
-);
-
 const cameraPlan = JSON.parse(fs.readFileSync(camPlanPath, 'utf-8'));
-const choreo = JSON.parse(fs.readFileSync(choreoPath, 'utf-8'));
+const DPR = Number(cameraPlan.canvas?.capture_dpr || 2.0);
 
 const { runCaptureSession, sleep } = await import(
   pathToFileURL(path.join(skillDir, 'scripts', 'capture_ui_60fps_template.mjs')).href
 );
-const {
-  evaluateCameraAt,
-  evaluateMotionBlur,
-  evalSpeedCurve,
-  auditCameraPlan,
-  clamp01,
-  lerp,
-} = await import(
+const { evaluateCameraAt, evaluateMotionBlur, evalSpeedCurve, auditCameraPlan, clamp01, lerp } = await import(
   pathToFileURL(path.join(skillDir, 'scripts', 'software_camera.mjs')).href
 );
 
-// Preflight audit on the editable camera plan
 const camAudit = auditCameraPlan(cameraPlan, FPS, TOTAL_FRAMES);
-if (!camAudit.ok) {
-  throw new Error(`Camera plan audit FAILED (${camPlanPath}): ${camAudit.issues.join('; ')}`);
-}
-if (camAudit.warnings.length) {
-  console.warn('[WaveTrim camera audit warnings]', camAudit.warnings);
-}
+if (!camAudit.ok) throw new Error(`Camera plan audit failed: ${camAudit.issues.join('; ')}`);
 
-const htmlSource = fs.readFileSync(path.join(projectRoot, 'app', 'index.html'), 'utf-8');
-const W = Number(cameraPlan.canvas?.width || 1920);
-const H = Number(cameraPlan.canvas?.height || 1080);
-const DPR = Number(cameraPlan.canvas?.capture_dpr || 2.0);
 const smoothstep = (a, b, x) => { const u = clamp01((x - a) / Math.max(1e-6, b - a)); return u * u * (3 - 2 * u); };
+
+// Title-free real-PCM Waveform-to-Emblem morph canvas (brand wordmark lives in decoupled `overlays/brand_lockup.html`!)
+let htmlSource = fs.readFileSync(path.join(projectRoot, 'app', 'index.html'), 'utf-8');
+const morphOverlaySnippet = `
+<canvas id="brand-morph-canvas" width="3840" height="2160" style="position:fixed;inset:0;width:1920px;height:1080px;z-index:10000;pointer-events:none;display:none;"></canvas>
+<script>
+window.__wtMorph = {
+  render(bgAlpha, morphP, camVx, camVy, camVw, camVh) {
+    const cv = document.getElementById('brand-morph-canvas');
+    if (bgAlpha <= 0.001 && morphP <= 0.001) { cv.style.display = 'none'; return; }
+    cv.style.display = 'block';
+    const ctx = cv.getContext('2d');
+    const W = 1920, H = 1080;
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    const grad = ctx.createRadialGradient(W * 0.5, H * 0.46, 40, W * 0.5, H * 0.5, W * 0.65);
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.62, '#f1f5f9');
+    grad.addColorStop(1, '#e2e8f0');
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, bgAlpha));
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+
+    const info = window.__wt.getPCM();
+    const { chL, sr, canvasRect, RULER_H, PAD_X, MAX_VIEW_DUR } = info;
+    const tA = 1.12, tB = 1.98;
+    const sA = Math.max(0, Math.round(tA * sr));
+    const sB = Math.min(chL.length, Math.round(tB * sr));
+
+    const secToCanvasX = (sec) => canvasRect.left + PAD_X + (sec / MAX_VIEW_DUR) * (canvasRect.width - PAD_X * 2);
+    const waveTopClient = canvasRect.top + RULER_H + 18;
+    const waveBotClient = canvasRect.bottom - 22;
+    const toScreenX = (cx) => ((cx - camVx) / camVw) * W;
+    const toScreenY = (cy) => ((cy - camVy) / camVh) * H;
+
+    const srcX0 = toScreenX(secToCanvasX(tA));
+    const srcX1 = toScreenX(secToCanvasX(tB));
+    const srcY0 = toScreenY(waveTopClient);
+    const srcY1 = toScreenY(waveBotClient);
+    const srcCx = (srcX0 + srcX1) * 0.5;
+    const srcCy = (srcY0 + srcY1) * 0.5;
+    const srcW = Math.max(40, srcX1 - srcX0);
+    const srcH = Math.max(40, srcY1 - srcY0);
+
+    const dstW = 126, dstH = 90;
+    const dstCx = 668, dstCy = 468;
+
+    const p = Math.max(0, Math.min(1, morphP));
+    const arcY = -Math.sin(p * Math.PI) * 52;
+    const curCx = srcCx + (dstCx - srcCx) * p;
+    const curCy = srcCy + (dstCy - srcCy) * p + arcY;
+    const curW = srcW + (dstW - srcW) * p;
+    const curH = srcH + (dstH - srcH) * p;
+    const curX = curCx - curW * 0.5;
+    const curY = curCy - curH * 0.5;
+    const radius = 10 + 14 * p;
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0.12, Math.min(1, 0.15 + 0.85 * Math.pow(p, 0.7)));
+    if (p > 0.25) {
+      ctx.shadowColor = 'rgba(15, 23, 42, ' + (0.20 * p).toFixed(3) + ')';
+      ctx.shadowBlur = 38 * p;
+      ctx.shadowOffsetY = 16 * p;
+    }
+    const boxGrad = ctx.createLinearGradient(curX, curY, curX + curW, curY + curH);
+    boxGrad.addColorStop(0, '#0f172a');
+    boxGrad.addColorStop(1, '#132a36');
+    ctx.fillStyle = boxGrad;
+    ctx.beginPath();
+    ctx.roundRect(curX, curY, curW, curH, radius);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = 'rgba(45, 212, 191, ' + (0.22 + 0.36 * p).toFixed(3) + ')';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(curX + 2, curY + 2, curW - 4, curH - 4, Math.max(2, radius - 2));
+    ctx.clip();
+
+    const padIn = 10 * p;
+    const wX0 = curX + padIn;
+    const wW = Math.max(20, curW - padIn * 2);
+    const midY = curCy;
+    const halfH = (curH - padIn * 2) * (0.43 - 0.04 * p);
+    const nBins = Math.max(28, Math.min(220, Math.round(wW * (1.0 - 0.55 * p))));
+    const sampStep = Math.max(1, (sB - sA) / nBins);
+
+    ctx.beginPath();
+    for (let i = 0; i <= nBins; i++) {
+      const a = Math.floor(sA + i * sampStep);
+      const b = Math.min(sB, Math.max(a + 1, Math.floor(sA + (i + 1) * sampStep)));
+      let hi = 0;
+      const stride = Math.max(1, Math.floor((b - a) / 24));
+      for (let k = a; k < b; k += stride) {
+        const v = Math.abs(chL[k]);
+        if (v > hi) hi = v;
+      }
+      const x = wX0 + (i / nBins) * wW;
+      const y = midY - Math.max(1.5, hi * halfH);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    for (let i = nBins; i >= 0; i--) {
+      const a = Math.floor(sA + i * sampStep);
+      const b = Math.min(sB, Math.max(a + 1, Math.floor(sA + (i + 1) * sampStep)));
+      let hi = 0;
+      const stride = Math.max(1, Math.floor((b - a) / 24));
+      for (let k = a; k < b; k += stride) {
+        const v = Math.abs(chL[k]);
+        if (v > hi) hi = v;
+      }
+      const x = wX0 + (i / nBins) * wW;
+      ctx.lineTo(x, midY + Math.max(1.5, hi * halfH));
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(20, 184, 166, ' + (0.46 + 0.16 * p).toFixed(3) + ')';
+    ctx.fill();
+    ctx.strokeStyle = '#5eead4';
+    ctx.lineWidth = 1.6 + 1.2 * p;
+    ctx.stroke();
+
+    const spliceFrac = (1.55 - tA) / (tB - tA);
+    const sx = wX0 + spliceFrac * wW;
+    ctx.strokeStyle = '#10b981';
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(sx, curY + 8); ctx.lineTo(sx, curY + curH - 8); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+};
+</script>
+</body>`;
+htmlSource = htmlSource.replace('</body>', morphOverlaySnippet);
 
 fs.mkdirSync(outDir, { recursive: true });
 const seqHash = crypto.createHash('sha256');
 const tStart = Date.now();
-
-const AT = choreo.audio_timeline;
-const L = choreo.layers;
 
 await runCaptureSession({
   htmlSource,
@@ -94,7 +207,6 @@ await runCaptureSession({
   workDir: path.dirname(outDir),
   windowSize: `${W},${H}`,
   async runShots({ cdp, evalJS, setViewport, DT }) {
-    // 2.0x Retina DPR keeps waveform peaks, ruler labels, and close-up zoom razor-sharp!
     await setViewport(W, H, DPR, false);
     for (let i = 0; i < 60; i++) {
       if (await evalJS('Boolean(window.__wt && window.__wt.ready)')) break;
@@ -109,35 +221,28 @@ await runCaptureSession({
 
     const ptPause0 = await evalJS('window.__wt.secToClientPoint(1.55, 0.54)');
     const ptPause1 = await evalJS('window.__wt.secToClientPoint(3.25, 0.54)');
-    const pxPerSec = (ptPause1.x - ptPause0.x) / (AT.pause_end_sec - AT.pause_start_sec);
+    const pxPerSec = (ptPause1.x - ptPause0.x) / 1.70;
 
     let cutInitiated = false;
-    let prevCam = evaluateCameraAt(cameraPlan, Math.max(0, (START_FRAME - 1) / FPS));
+    let prevCam = evaluateCameraAt(cameraPlan, 0);
     let prevCur = null;
-    let prevSlideProgress = 0;
+    let prevSlide = 0;
 
-    // If starting mid-timeline (A/B window), ensure selection state is clean before START_FRAME
-    const emitCount = END_FRAME - START_FRAME;
-    for (let f = START_FRAME; f < END_FRAME; f++) {
+    for (let f = 0; f < TOTAL_FRAMES; f++) {
       const t = f / FPS;
       const vMs = f * DT;
       const dtSec = 1 / FPS;
-
-      // 1. Camera evaluation & velocity
       const cam = evaluateCameraAt(cameraPlan, t);
 
-      // 2. Cursor evaluation (Layer 4 — independent curve & velocity!)
       let cur = null;
-      if (t >= L.cursor.enter_start_sec && t < L.cursor.drag_start_sec) {
-        const p = evalSpeedCurve('asym_cruise', clamp01((t - L.cursor.enter_start_sec) / (L.cursor.enter_end_sec - L.cursor.enter_start_sec)));
+      if (t >= 9.00 && t < 9.35) {
+        const p = evalSpeedCurve('asym_cruise', clamp01((t - 9.00) / 0.35));
         cur = { x: lerp(ptPause0.x - 130, ptPause0.x, p), y: lerp(ptPause0.y + 95, ptPause0.y, p), mode: 'ibeam', dragging: false };
-      } else if (t >= L.cursor.drag_start_sec && t < L.cursor.drag_end_sec) {
-        // Drag handle follows input smoothly without bounce
-        const p = evalSpeedCurve('asym_cruise', clamp01((t - L.cursor.drag_start_sec) / (L.cursor.drag_end_sec - L.cursor.drag_start_sec)));
+      } else if (t >= 9.35 && t < 11.20) {
+        const p = evalSpeedCurve('asym_cruise', clamp01((t - 9.35) / 1.85));
         cur = { x: lerp(ptPause0.x, ptPause1.x, p), y: ptPause0.y, mode: 'ibeam', dragging: true };
-      } else if (t >= L.cursor.drag_end_sec && t < L.cursor.fade_out_sec) {
-        // Cursor gently parks slightly right/below handle — NEVER whips camera away to toolbar!
-        const p = smoothstep(L.cursor.drag_end_sec, L.cursor.drag_end_sec + 0.30, t);
+      } else if (t >= 11.20 && t < 14.12) {
+        const p = smoothstep(11.20, 11.55, t);
         cur = { x: lerp(ptPause1.x, ptPause1.x + 28, p), y: lerp(ptPause0.y, ptPause0.y + 42, p), mode: 'pointer', dragging: false };
       }
 
@@ -145,193 +250,165 @@ await runCaptureSession({
         ? { vx: (cur.x - prevCur.x) / dtSec, vy: (cur.y - prevCur.y) / dtSec }
         : { vx: 0, vy: 0 };
 
-      // 3. Right waveform hero slide evaluation (Layer 2 — SOLO hero motion!)
-      let slideProgress = 0;
+      let slideP = 0;
       let uiVelPxS = 0;
-      if (t >= L.right_waveform_hero.glide_start_sec && t <= L.right_waveform_hero.glide_end_sec) {
-        const u = clamp01((t - L.right_waveform_hero.glide_start_sec) / (L.right_waveform_hero.glide_end_sec - L.right_waveform_hero.glide_start_sec));
-        slideProgress = evalSpeedCurve(L.right_waveform_hero.curve || 'precision_dock', u);
-        const dSlide = Math.max(0, slideProgress - prevSlideProgress);
-        const rawVel = (dSlide * (AT.pause_end_sec - AT.pause_start_sec) * pxPerSec) / dtSec;
-        // Clamp UI motion blur strictly to 0 in final 28% of dock so waveform peaks & splice seam land razor-sharp!
+      if (t >= 14.15 && t <= 14.65) {
+        const u = clamp01((t - 14.15) / 0.50);
+        slideP = evalSpeedCurve('precision_dock', u);
+        const rawVel = (Math.max(0, slideP - prevSlide) * 1.70 * pxPerSec) / dtSec;
         uiVelPxS = u < 0.72 ? rawVel : 0;
-      } else if (t > L.right_waveform_hero.glide_end_sec) {
-        slideProgress = 1.0;
+      } else if (t > 14.65) {
+        slideP = 1.0;
       }
 
-      // 4. Separate Motion Blur budgets
       const blurs = evaluateMotionBlur(cameraPlan, prevCam, cam, dtSec, curVel, uiVelPxS);
 
-      // 5. Drive the 4 independent UI layers on the real WaveTrim app
-      const anchorAlpha = (t >= L.selection_and_anchor.anchor_reveal_start_sec && t < L.splice_confirmation.badge_fade_start_sec)
-        ? smoothstep(L.selection_and_anchor.anchor_reveal_start_sec, L.selection_and_anchor.anchor_reveal_end_sec, t)
-        : 0.0;
-
-      const rightFocusAlpha = (t >= L.right_waveform_hero.focus_highlight_start_sec && t <= L.right_waveform_hero.focus_highlight_end_sec)
-        ? smoothstep(L.right_waveform_hero.focus_highlight_start_sec, L.right_waveform_hero.focus_highlight_start_sec + 0.25, t)
-          * (1 - smoothstep(L.right_waveform_hero.glide_end_sec - 0.06, L.right_waveform_hero.focus_highlight_end_sec, t))
-        : 0.0;
-
-      if (t < AT.before_start_sec) {
+      if (t < 0.25) {
         await evalJS(`
-          window.__wt.setStatus('原始录音 · 含多余停顿（04.75 s）', 'before');
+          window.__wtMorph.render(0, 0, 0, 0, 1920, 1080);
+          window.__wt.setStatus('原始录音 · 04.75 s', 'before');
           window.__wt.setPlayhead(0.0, false);
           window.__wt.setPauseHint(0);
           window.__wt.setTargetAnchor(null, 0);
           window.__wt.setRightClusterFocus(0);
           window.__wt.setDelKeyHint(0, false);
         `);
-      } else if (t < AT.before_end_sec) {
-        const ph = Math.min(4.75, t - AT.before_start_sec);
-        const hintIn = smoothstep(1.58, 1.88, ph);
-        const hintOut = 1 - smoothstep(3.30, 3.65, ph);
-        const hint = ph >= 1.55 && ph <= 3.70 ? hintIn * hintOut : 0;
+      } else if (t < 5.00) {
+        const ph = Math.min(4.75, t - 0.25);
         await evalJS(`
-          window.__wt.setStatus('剪前试听 · 04.75 s（注意中段 1.70 s 停顿）', 'before');
+          window.__wtMorph.render(0, 0, 0, 0, 1920, 1080);
+          window.__wt.setStatus('剪前试听 · 04.75 s（聆听中段停顿）', 'before');
           window.__wt.setPlayhead(${ph.toFixed(6)}, true);
-          window.__wt.setPauseHint(${hint.toFixed(4)});
+          window.__wt.setPauseHint(0);
           window.__wt.setTargetAnchor(null, 0);
           window.__wt.setRightClusterFocus(0);
           window.__wt.setDelKeyHint(0, false);
         `);
-      } else if (t < L.cursor.drag_start_sec) {
-        // Playhead settles honestly at 1.55s BEFORE drag begins (zero teleport later!)
-        const ph = lerp(4.75, AT.pause_start_sec, smoothstep(5.65, 6.08, t));
+      } else if (t < 9.35) {
+        const ph = lerp(4.75, 1.55, smoothstep(7.75, 8.35, t));
+        const ancA = smoothstep(8.25, 8.70, t);
         await evalJS(`
-          window.__wt.setStatus('定位多余停顿 · 1.55 s – 3.25 s', 'edit');
+          window.__wtMorph.render(0, 0, 0, 0, 1920, 1080);
+          window.__wt.setStatus('WaveTrim · 真实可编辑时间轴', 'edit');
           window.__wt.setPlayhead(${ph.toFixed(6)}, false);
-          window.__wt.setPauseHint(${(1 - smoothstep(5.60, 5.95, t)).toFixed(4)});
-          window.__wt.setTargetAnchor(${AT.pause_start_sec}, ${anchorAlpha.toFixed(4)});
+          window.__wt.setTargetAnchor(1.55, ${ancA.toFixed(4)});
           window.__wt.setRightClusterFocus(0);
           window.__wt.setDelKeyHint(0, false);
         `);
-      } else if (t < L.cursor.drag_end_sec) {
-        // Dragging right boundary 1.55s -> 3.25s while playhead & 1.55s anchor stay 100% locked!
-        const p = evalSpeedCurve('asym_cruise', clamp01((t - L.cursor.drag_start_sec) / (L.cursor.drag_end_sec - L.cursor.drag_start_sec)));
-        const selB = lerp(AT.pause_start_sec, AT.pause_end_sec, p);
+      } else if (t < 11.20) {
+        const p = evalSpeedCurve('asym_cruise', clamp01((t - 9.35) / 1.85));
+        const selB = lerp(1.55, 3.25, p);
+        const rf = smoothstep(10.80, 11.20, t);
         await evalJS(`
-          window.__wt.setStatus('框选停顿区间 · ${(selB - AT.pause_start_sec).toFixed(2)} s', 'edit');
-          window.__wt.setPauseHint(0);
-          window.__wt.setPlayhead(${AT.pause_start_sec}, false);
-          window.__wt.setTargetAnchor(${AT.pause_start_sec}, ${anchorAlpha.toFixed(4)});
-          window.__wt.setSelection(${AT.pause_start_sec}, ${selB.toFixed(6)}, 1.0, 1.0);
-          window.__wt.setRightClusterFocus(${rightFocusAlpha.toFixed(4)});
+          window.__wtMorph.render(0, 0, 0, 0, 1920, 1080);
+          window.__wt.setStatus('框选停顿区间 · ${(selB - 1.55).toFixed(2)} s', 'edit');
+          window.__wt.setPlayhead(1.55, false);
+          window.__wt.setTargetAnchor(1.55, 1.0);
+          window.__wt.setSelection(1.55, ${selB.toFixed(6)}, 1.0, 1.0);
+          window.__wt.setRightClusterFocus(${rf.toFixed(4)});
           window.__wt.setDelKeyHint(0, false);
         `);
-      } else if (t < L.selection_and_anchor.curtain_clear_start_sec) {
-        // Rock-steady Target Hold: viewer sees 1.55s anchor + 1.70s gap + highlighted right first cluster!
-        const hintAlpha = smoothstep(L.selection_and_anchor.target_hold_end_sec - 0.35, L.selection_and_anchor.target_hold_end_sec - 0.12, t);
+      } else if (t < 13.95) {
+        const delA = smoothstep(13.25, 13.65, t);
         await evalJS(`
+          window.__wtMorph.render(0, 0, 0, 0, 1920, 1080);
           window.__wt.setStatus('已选多余停顿 · 1.70 s', 'edit');
-          window.__wt.setPlayhead(${AT.pause_start_sec}, false);
-          window.__wt.setTargetAnchor(${AT.pause_start_sec}, 1.0);
-          window.__wt.setSelection(${AT.pause_start_sec}, ${AT.pause_end_sec}, 1.0, 1.0);
-          window.__wt.setRightClusterFocus(${rightFocusAlpha.toFixed(4)});
-          window.__wt.setDelKeyHint(${hintAlpha.toFixed(4)}, false);
+          window.__wt.setPlayhead(1.55, false);
+          window.__wt.setTargetAnchor(1.55, 1.0);
+          window.__wt.setSelection(1.55, 3.25, 1.0, 1.0);
+          window.__wt.setRightClusterFocus(1.0);
+          window.__wt.setDelKeyHint(${delA.toFixed(4)}, false);
         `);
-      } else if (t < L.right_waveform_hero.glide_start_sec) {
-        // PHASE 1 (Staggered Trigger): Del key presses -> selection pill & amber curtain clear BEFORE right waveform launches!
-        const clearP = smoothstep(L.selection_and_anchor.curtain_clear_start_sec, L.selection_and_anchor.curtain_clear_end_sec, t);
-        const pressed = t >= L.selection_and_anchor.del_key_press_sec && t <= L.selection_and_anchor.del_key_release_sec;
-        const delAlpha = 1 - smoothstep(L.selection_and_anchor.del_key_press_sec + 0.08, L.right_waveform_hero.glide_start_sec, t);
+      } else if (t < 14.15) {
+        const clr = smoothstep(13.95, 14.15, t);
+        const pressed = t >= 13.97 && t <= 14.12;
+        const delA = 1 - smoothstep(14.04, 14.15, t);
         await evalJS(`
+          window.__wtMorph.render(0, 0, 0, 0, 1920, 1080);
           window.__wt.setStatus('执行波纹剪除 · Del', 'edit');
-          window.__wt.setPlayhead(${AT.pause_start_sec}, false);
-          window.__wt.setTargetAnchor(${AT.pause_start_sec}, 1.0);
-          window.__wt.setSelection(${AT.pause_start_sec}, ${AT.pause_end_sec}, ${(1 - clearP * 0.92).toFixed(4)}, ${(1 - Math.min(1, clearP * 1.4)).toFixed(4)});
-          window.__wt.setRightClusterFocus(${rightFocusAlpha.toFixed(4)});
-          window.__wt.setDelKeyHint(${delAlpha.toFixed(4)}, ${pressed});
+          window.__wt.setPlayhead(1.55, false);
+          window.__wt.setTargetAnchor(1.55, 1.0);
+          window.__wt.setSelection(1.55, 3.25, ${(1 - clr * 0.92).toFixed(4)}, ${(1 - Math.min(1, clr * 1.4)).toFixed(4)});
+          window.__wt.setRightClusterFocus(1.0);
+          window.__wt.setDelKeyHint(${delA.toFixed(4)}, ${pressed});
         `);
-      } else if (t < L.splice_confirmation.dock_settle_sec + 0.001) {
-        // PHASE 2 (SOLO HERO MOTION): ONLY right waveform glides smoothly & docks flush onto 1.55s!
+      } else if (t < 14.65 + 0.001) {
         if (!cutInitiated) {
           cutInitiated = true;
-          // Ensure selection exists even when starting mid-timeline
           await evalJS(`
-            window.__wt.setSelection(${AT.pause_start_sec}, ${AT.pause_end_sec}, 0, 0);
+            window.__wt.setSelection(1.55, 3.25, 0, 0);
             window.__wt.beginChoreographedCut();
             window.__wt.setDelKeyHint(0, false);
           `);
         }
+        const rf = 1 - smoothstep(14.58, 14.65, t);
         await evalJS(`
-          window.__wt.setStatus('右侧波形靠拢拼合 · 1.55 s', 'edit');
-          window.__wt.setPlayhead(${AT.pause_start_sec}, false);
-          window.__wt.setTargetAnchor(${AT.pause_start_sec}, 1.0);
-          window.__wt.setRightClusterFocus(${rightFocusAlpha.toFixed(4)});
-          window.__wt.setRippleSlideProgress(${slideProgress.toFixed(6)}, ${blurs.uiObjectBlurPx.toFixed(2)});
+          window.__wtMorph.render(0, 0, 0, 0, 1920, 1080);
+          window.__wt.setPlayhead(1.55, false);
+          window.__wt.setTargetAnchor(1.55, 1.0);
+          window.__wt.setRightClusterFocus(${rf.toFixed(4)});
+          window.__wt.setRippleSlideProgress(${slideP.toFixed(6)}, ${blurs.uiObjectBlurPx.toFixed(2)});
         `);
-      } else if (t < L.splice_confirmation.rewind_start_sec) {
-        // PHASE 3 (CONFIRMATION AFTER DOCK): waveform is 100% settled -> emerald glow & badge fade in!
-        if (!cutInitiated) {
-          cutInitiated = true;
-          await evalJS(`window.__wt.setSelection(${AT.pause_start_sec}, ${AT.pause_end_sec}, 0, 0); window.__wt.beginChoreographedCut();`);
-        }
-        const badgeA = smoothstep(L.splice_confirmation.badge_fade_start_sec, L.splice_confirmation.badge_fade_end_sec, t);
-        const dockPulse = t >= L.splice_confirmation.badge_fade_start_sec
-          ? Math.sin(clamp01((t - L.splice_confirmation.badge_fade_start_sec) / 0.42) * Math.PI) * 0.95
-          : 0.0;
+      } else if (t < 16.25) {
+        const badgeA = smoothstep(14.74, 15.02, t);
+        const dockPulse = t >= 14.74 ? Math.sin(clamp01((t - 14.74) / 0.45) * Math.PI) * 0.90 : 0;
+        const ph = lerp(1.55, 0.0, smoothstep(15.55, 16.15, t));
         await evalJS(`
-          window.__wt.setRippleSlideProgress(1.0, 0.0);
-          window.__wt.setRightClusterFocus(${rightFocusAlpha.toFixed(4)});
-          window.__wt.setTargetAnchor(null, 0);
-          window.__wt.setPlayhead(${AT.pause_start_sec}, false);
-          window.__wt.setSpliceBadge(${badgeA.toFixed(4)}, ${dockPulse.toFixed(4)});
-          window.__wt.setStatus('波纹剪除完成 · 04.75 s → 03.04 s', 'after');
-        `);
-      } else if (t < AT.after_start_sec) {
-        // Playhead smoothly glides 1.55s -> 0.00s preparing for After playback
-        const ph = lerp(AT.pause_start_sec, 0.0, smoothstep(L.splice_confirmation.rewind_start_sec, L.splice_confirmation.rewind_end_sec, t));
-        await evalJS(`
+          window.__wtMorph.render(0, 0, 0, 0, 1920, 1080);
           window.__wt.setRippleSlideProgress(1.0, 0.0);
           window.__wt.setRightClusterFocus(0);
           window.__wt.setTargetAnchor(null, 0);
-          window.__wt.setSpliceBadge(1.0, 0.0);
           window.__wt.setPlayhead(${ph.toFixed(6)}, false);
-          window.__wt.setStatus('剪后对比 · 同增益 0.0 dB（即将回放）', 'after');
+          window.__wt.setSpliceBadge(${badgeA.toFixed(4)}, ${dockPulse.toFixed(4)});
+          window.__wt.setStatus('波纹剪除完成 · 04.75 s → 03.04 s', 'after');
         `);
-      } else if (t < AT.after_end_sec) {
-        // Real After playback at linear audio clock crossing the 1.55s seam!
-        const ph = Math.min(3.042, t - AT.after_start_sec);
-        const distSplice = Math.abs(ph - AT.pause_start_sec);
-        const pulse = distSplice < 0.34 ? Math.pow(1 - distSplice / 0.34, 1.8) : 0;
+      } else if (t < 19.292) {
+        const ph = Math.min(3.042, t - 16.25);
+        const dist = Math.abs(ph - 1.55);
+        const pulse = dist < 0.34 ? Math.pow(1 - dist / 0.34, 1.8) : 0;
         await evalJS(`
+          window.__wtMorph.render(0, 0, 0, 0, 1920, 1080);
           window.__wt.setSpliceBadge(1.0, ${pulse.toFixed(4)});
           window.__wt.setPlayhead(${ph.toFixed(6)}, true);
-          window.__wt.setStatus('剪后回放 · 越过 1.55 s 剪点，节奏紧扣', 'after');
+          window.__wt.setStatus('剪后原速试听 · 同增益 0.0 dB', 'after');
         `);
-      } else {
+      } else if (t < 20.60) {
         await evalJS(`
+          window.__wtMorph.render(0, 0, 0, 0, 1920, 1080);
           window.__wt.setSpliceBadge(1.0, 0.0);
           window.__wt.setPlayhead(3.042, false);
-          window.__wt.setStatus('剪辑完成 · 04.75 s → 03.04 s · 同增益 0.0 dB', 'after');
+        `);
+      } else {
+        const bgA = smoothstep(20.60, 21.20, t);
+        const mP = evalSpeedCurve('fast_open_long_settle', clamp01((t - 20.85) / 1.15));
+        await evalJS(`
+          window.__wt.setPlayhead(3.042, false);
+          window.__wtMorph.render(${bgA.toFixed(4)}, ${mP.toFixed(4)}, ${cam.vx.toFixed(2)}, ${cam.vy.toFixed(2)}, ${cam.vw.toFixed(2)}, ${cam.vh.toFixed(2)});
         `);
       }
 
-      // Apply independent cursor & camera motion blur
       if (cur) {
         await evalJS(`window.__wt.setCursor(${cur.x.toFixed(2)}, ${cur.y.toFixed(2)}, '${cur.mode}', ${blurs.cursorBlurPx.toFixed(2)})`);
       } else {
         await evalJS('window.__wt.setCursor(null)');
       }
       await evalJS(`window.__wt.setCameraMotionBlur(${blurs.cameraBlurPx.toFixed(2)})`);
-
       await evalJS(`window.__stepToVTime(${vMs.toFixed(4)})`);
-      const res = await cdp.send('Page.captureScreenshot', {
-        format: 'png',
-        clip: { x: cam.vx, y: cam.vy, width: cam.vw, height: cam.vh, scale: W / cam.vw },
-      });
+
+      // Divide clip scale by DPR so CDP emits exact 1920x1080 PNGs supersampled from the 2.0x Retina canvas!
+      const clipRect = t >= 20.60
+        ? { x: 0, y: 0, width: W, height: H, scale: 1 / DPR }
+        : { x: cam.vx, y: cam.vy, width: cam.vw, height: cam.vh, scale: (W / cam.vw) / DPR };
+      const res = await cdp.send('Page.captureScreenshot', { format: 'png', clip: clipRect });
       const buf = Buffer.from(res.data, 'base64');
-      const outIdx = (START_FRAME === 0 && END_FRAME === TOTAL_FRAMES) ? (f + 1) : (f - START_FRAME + 1);
-      fs.writeFileSync(path.join(outDir, `frame_${String(outIdx).padStart(4, '0')}.png`), buf);
+      fs.writeFileSync(path.join(outDir, `frame_${String(f + 1).padStart(4, '0')}.png`), buf);
       seqHash.update(buf);
 
       prevCam = cam;
       prevCur = cur;
-      prevSlideProgress = slideProgress;
-
-      const done = f - START_FRAME + 1;
-      if (done % 180 === 0 || done === emitCount) {
-        console.log(`[WaveTrim web_capture:${cameraPlan.plan_id}] ${done}/${emitCount} (${((Date.now() - tStart) / 1000).toFixed(1)}s)`);
+      prevSlide = slideP;
+      if ((f + 1) % 240 === 0 || f === TOTAL_FRAMES - 1) {
+        console.log(`[WaveTrim 24s clean-plate] ${f + 1}/${TOTAL_FRAMES} (${((Date.now() - tStart) / 1000).toFixed(1)}s)`);
       }
     }
   },
@@ -344,17 +421,14 @@ const manifest = {
   camera_plan_id: cameraPlan.plan_id,
   camera_plan_path: path.relative(projectRoot, camPlanPath).replace(/\\/g, '/'),
   camera_audit: camAudit,
-  choreography_path: path.relative(projectRoot, choreoPath).replace(/\\/g, '/'),
   cache_key: cacheKey,
   width: W,
   height: H,
   dpr: DPR,
   fps: FPS,
-  start_frame: START_FRAME,
-  end_frame: END_FRAME,
-  frame_count: END_FRAME - START_FRAME,
+  frame_count: TOTAL_FRAMES,
   sequence_sha256: seqHash.digest('hex'),
   elapsed_sec: Number(((Date.now() - tStart) / 1000).toFixed(2)),
 };
 fs.writeFileSync(path.join(outDir, 'capture_manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
-console.log(`[WaveTrim web_capture:${cameraPlan.plan_id}] DONE (${manifest.frame_count} frames in ${manifest.elapsed_sec}s) -> ${outDir}`);
+console.log(`[WaveTrim 24s clean-plate] DONE (${TOTAL_FRAMES} frames @ ${W}x${H} in ${manifest.elapsed_sec}s) -> ${outDir}`);
