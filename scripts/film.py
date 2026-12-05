@@ -306,6 +306,7 @@ def run_capture(plan: dict, out_dir: Path, shot_id: str | None) -> None:
             ui_spec = plan["ui_sources"][ub["ui_source_id"]]
             expected_sig = hashlib.sha256(json.dumps({
                 "html_sha256": ui_spec["html_sha256"],
+                "dependencies_sha256": ui_spec.get("dependencies_sha256"),
                 "width": ui_spec["width"],
                 "height": ui_spec["height"],
                 "dpr": ui_spec["dpr"],

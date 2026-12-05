@@ -5,7 +5,7 @@
 - **Audio source**: Redistributable 48 kHz 16-bit stereo studio rhythmic acoustic take generated deterministically by `sources/generate_studio_take.py` (original project code, MIT License).
   - `sources/studio_take_raw.wav` (`4.750 s`, peak `-3.0 dBFS`): Phrase 1 (`0.04–1.55 s`) + awkward dead pause (`1.55–3.25 s`, `1.70 s`) + Phrase 2 (`3.25–4.75 s`).
   - `sources/studio_take_cut.wav` (`3.042 s`, peak `-3.0 dBFS`, **`0.00 dB` gain delta**): exact ripple cut `[1.55, 3.25]` with `8 ms` cosine crossfade.
-  - `sources/wavetrim_18s_audio.wav` (`18.000 s`): Before playback (`0.85–5.60 s`) + subtle UI click cues (`6.25 / 7.50 / 8.20 s`) + After playback (`10.00–13.042 s`, splice crossing at `11.550 s`, identical `0.00 dB` gain, unmasked).
+  - `sources/wavetrim_24s_audio.wav` (`24.000 s`): Full Before playback (`0.25–5.00 s`) + clean transition + full After playback (`16.25–19.292 s`, splice crossing at `17.800 s`, identical `0.00 dB` gain, unmasked) + tail (`sources/wavetrim_18s_audio.wav` retained for 18s A/B legacy comparison).
 
 ## 2. Upstream Reference Adaptation (`video-shotcraft`) & A/B Camera Proof
 - **Upstream repository**: `Vincentwei1021/video-shotcraft` (`version 1.0.0`, **Apache-2.0**, Copyright 2026 Wei Yihao)

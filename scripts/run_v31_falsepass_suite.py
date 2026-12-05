@@ -608,6 +608,277 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
         "gate2_summary": s9,
     }
 
+    # ------------------------------------------------------------------
+    # Case 10: Web dependency cache invalidation (CSS red->blue updates MP4; no-op hits cache; unrelated shot hits cache)
+    # ------------------------------------------------------------------
+    c10_proj = out_root / "case10_web_cache_proj"
+    c10_build = out_root / "case10_web_cache_build"
+    if c10_proj.exists():
+        shutil.rmtree(c10_proj)
+    if c10_build.exists():
+        shutil.rmtree(c10_build)
+    c10_proj.mkdir(parents=True)
+    (c10_proj / "style.css").write_text("#box { position: fixed; inset: 120px; background: rgb(220, 38, 38); }\n", encoding="utf-8")
+    (c10_proj / "index.html").write_text(
+        """<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head>
+<body style="margin:0;background:#111;"><div id="box"></div>
+<script>
+const cv = document.createElement('canvas'); cv.width = 1920; cv.height = 1080;
+window.__FILM_SET_FRAME__ = async () => {
+  const ctx = cv.getContext('2d');
+  const col = getComputedStyle(document.getElementById('box')).backgroundColor;
+  ctx.fillStyle = '#111111'; ctx.fillRect(0,0,1920,1080);
+  ctx.fillStyle = col; ctx.fillRect(120,120,1680,840);
+  return cv;
+};
+</script></body></html>""",
+        encoding="utf-8",
+    )
+    (c10_proj / "other.html").write_text(
+        """<!doctype html><html><head><meta charset="utf-8"></head><body><script>
+const cv = document.createElement('canvas'); cv.width = 1920; cv.height = 1080;
+window.__FILM_SET_FRAME__ = async () => {
+  const ctx = cv.getContext('2d'); ctx.fillStyle = '#0f172a'; ctx.fillRect(0,0,1920,1080); return cv;
+};
+</script></body></html>""",
+        encoding="utf-8",
+    )
+    _synth_clean_bed_wav(c10_proj / "bed10.wav", 2.0)
+    (c10_proj / "film.json").write_text(json.dumps({
+        "schema_version": "3.1", "project_id": "case10_web_cache", "track": "software",
+        "fps": 60, "resolution": [1920, 1080], "audio_sample_rate": 48000,
+        "ui_sources": {
+            "app_main": {"html_path": "index.html", "static_root": ".", "width": 1920, "height": 1080, "dpr": 1, "clock_mode": "virtual_60hz"},
+            "app_other": {"html_path": "other.html", "static_root": ".", "width": 1920, "height": 1080, "dpr": 1, "clock_mode": "virtual_60hz"},
+        },
+        "shots": [
+            {"id": "main_shot", "kind": "web_capture", "duration_frames": 60, "ui_source_id": "app_main"},
+            {"id": "other_shot", "kind": "web_capture", "duration_frames": 60, "ui_source_id": "app_other"},
+        ],
+        "edit": {
+            "master_id": "c10",
+            "clips": [
+                {"clip_id": "c10a", "source_kind": "shot", "source_id": "main_shot", "src_start_frame": 0, "src_end_frame": 60},
+                {"clip_id": "c10b", "source_kind": "shot", "source_id": "other_shot", "src_start_frame": 0, "src_end_frame": 60},
+            ],
+            "audio": {"mode": "passthrough", "source_path": "bed10.wav"},
+        },
+    }, indent=2), encoding="utf-8")
+
+    film_cli = [sys.executable, str(SCRIPT_DIR / "film.py")]
+    subprocess.run([*film_cli, "build", "--project", str(c10_proj / "film.json"), "--out", str(c10_build)], check=True)
+    subprocess.run([*film_cli, "build-edit", "--project", str(c10_proj / "film.json"), "--out", str(c10_build)], check=True)
+    p10_1 = json.loads((c10_build / "edit-plan.json").read_text(encoding="utf-8"))
+
+    # Edit ONLY style.css -> blue
+    (c10_proj / "style.css").write_text("#box { position: fixed; inset: 120px; background: rgb(37, 99, 235); }\n", encoding="utf-8")
+    out10_2 = subprocess.run([*film_cli, "build", "--project", str(c10_proj / "film.json"), "--out", str(c10_build)], check=True, capture_output=True, text=True)
+    subprocess.run([*film_cli, "build-edit", "--project", str(c10_proj / "film.json"), "--out", str(c10_build)], check=True)
+    p10_2 = json.loads((c10_build / "edit-plan.json").read_text(encoding="utf-8"))
+    png10 = c10_build / "decoded_f30_blue.png"
+    subprocess.run([ffmpeg, "-v", "error", "-y", "-i", str(c10_build / "mp4/c10_master.mp4"), "-vf", "select=eq(n\\,30)", "-vframes", "1", str(png10)], check=True)
+    px_blue = Image.open(png10).getpixel((960, 540))
+
+    # Add dummy file inside build out_dir & re-run unchanged -> must HIT caches
+    (c10_build / "temp_scratch.txt").write_text("ignore me", encoding="utf-8")
+    out10_3 = subprocess.run([*film_cli, "capture", "--project", str(c10_proj / "film.json"), "--out", str(c10_build)], check=True, capture_output=True, text=True)
+    out10_3e = subprocess.run([*film_cli, "assemble", "--project", str(c10_proj / "film.json"), "--out", str(c10_build)], check=True, capture_output=True, text=True)
+    p10_3 = json.loads((c10_build / "edit-plan.json").read_text(encoding="utf-8"))
+
+    c10_ok = (
+        p10_1["shots"][0]["cache_key"] != p10_2["shots"][0]["cache_key"]
+        and p10_1["shots"][1]["cache_key"] == p10_2["shots"][1]["cache_key"]
+        and "[capture:web] Cache HIT" in out10_2.stdout
+        and px_blue[2] > 180 and px_blue[0] < 70
+        and p10_2["shots"][0]["cache_key"] == p10_3["shots"][0]["cache_key"]
+        and "[assemble] Video cache HIT" in out10_3e.stdout
+        and out10_3.stdout.count("[capture:web] Cache HIT") == 2
+    )
+    results["10_web_dependency_cache_invalidation"] = {
+        "expected": "PASS",
+        "actual": "PASS" if c10_ok else "FAIL",
+        "matched": c10_ok,
+        "main_keys": [p10_1["shots"][0]["cache_key"], p10_2["shots"][0]["cache_key"], p10_3["shots"][0]["cache_key"]],
+        "other_keys": [p10_1["shots"][1]["cache_key"], p10_2["shots"][1]["cache_key"]],
+        "decoded_pixel_after_css_edit": list(px_blue),
+    }
+
+    # ------------------------------------------------------------------
+    # Case 11: Curved (catmull_rom + via) delayed zoom_window [3,4] + trajectory_checks gate
+    # ------------------------------------------------------------------
+    node_bin = shutil.which("node") or "node"
+    c11_proj = out_root / "case11_curved_zoom_proj"
+    c11_build = out_root / "case11_curved_zoom_build"
+    if c11_proj.exists():
+        shutil.rmtree(c11_proj)
+    if c11_build.exists():
+        shutil.rmtree(c11_build)
+    c11_proj.mkdir(parents=True)
+    c11_cam_plan = {
+        "schema_version": "3.1",
+        "plan_id": "curved_zoom_4s",
+        "canvas": {"width": 1920, "height": 1080},
+        "segments": [{
+            "id": "curve_move_then_zoom",
+            "mode": "follow_subject",
+            "t_start": 0.0,
+            "t_end": 4.0,
+            "path_type": "catmull_rom",
+            "speed_profile": "linear",
+            "pan_window": [0.0, 4.0],
+            "zoom_window": [3.0, 4.0],
+            "via": [{"cx": 960, "cy": 360}],
+            "from": {"cx": 360, "cy": 540, "scale": 1.0},
+            "to": {"cx": 1560, "cy": 540, "scale": 3.0},
+            "motion_contract": {
+                "follow_target": "teal target marker",
+                "why_start_now": "lead motion immediately along arc",
+                "peak_speed_at_sec": 3.5,
+                "settle_before_read_sec": 4.0,
+            },
+            "three_questions": {"start_focus": "left", "motion_reveals": "curved pan then 3x push", "end_focus": "right 3x"},
+        }],
+    }
+    (c11_proj / "camera_plan.json").write_text(json.dumps(c11_cam_plan, indent=2), encoding="utf-8")
+    cam_mjs_url = (SCRIPT_DIR / "software_camera.mjs").resolve().as_uri()
+    c11_eval = json.loads(subprocess.check_output([
+        node_bin, "-e",
+        f"import({json.dumps(cam_mjs_url)}).then(({{ evaluateCameraAt }}) => {{"
+        f"const p = JSON.parse(require('fs').readFileSync({json.dumps(str(c11_proj / 'camera_plan.json'))}, 'utf8'));"
+        "const arr = []; for (let f=0; f<=240; f++) { const c = evaluateCameraAt(p, f/60); arr.push({f, cx:c.cx, cy:c.cy, scale:c.scale}); }"
+        "console.log(JSON.stringify(arr));});"
+    ], text=True))
+    max_early_scale_err = max(abs(r["scale"] - 1.0) for r in c11_eval[:181])
+    end_scale = c11_eval[240]["scale"]
+    mid_cy_moved = abs(c11_eval[120]["cy"] - 360.0) < 1e-3 and abs(c11_eval[120]["cx"] - 960.0) < 1e-3
+
+    # Also render a 4s/60fps preview video centering camera at (cx, cy) with `scale` so trajectory CV check verifies decoded MP4!
+    _synth_clean_bed_wav(c11_proj / "bed11.wav", 4.0)
+    seq11 = c11_proj / "src_frames"
+    seq11.mkdir()
+    for row in c11_eval[:240]:
+        im = Image.new("RGB", (1920, 1080), (14, 18, 28))
+        dr = ImageDraw.Draw(im)
+        # Keep marker in screen motion matching (cx, cy) while sizing by exact `scale`!
+        rad = int(round(48 * row["scale"]))
+        mx = int(round(360 + (row["cx"] - 360) * 0.85))
+        my = int(round(row["cy"] + 180))
+        dr.ellipse((mx - rad, my - rad, mx + rad, my + rad), fill=(20, 184, 166))
+        im.save(seq11 / f"frame_{row['f'] + 1:04d}.png")
+    c11_film = {
+        "schema_version": "3.1", "project_id": "case11_curved_zoom", "track": "software",
+        "fps": 60, "resolution": [1920, 1080], "audio_sample_rate": 48000,
+        "shots": [{
+            "id": "curve_shot", "kind": "native_capture", "duration_frames": 240,
+            "source_sequence_dir": "src_frames", "source_pattern": "frame_%04d.png",
+        }],
+        "edit": {
+            "master_id": "c11",
+            "clips": [{"clip_id": "c11", "source_kind": "shot", "source_id": "curve_shot", "src_start_frame": 0, "src_end_frame": 240, "intent": "continuous_reveal", "max_duration_sec": 5.0}],
+            "audio": {"mode": "passthrough", "source_path": "bed11.wav"},
+        },
+        "qa_declarations": {
+            "theme": "dark",
+            "trajectory_checks": [{
+                "label": "Catmull-Rom 3s pan + [3,4]s 1x->3x zoom",
+                "start_sec": 0.0, "end_sec": 4.0,
+                "target_rgb": [20, 184, 166], "rgb_tol": 48,
+                "expected_move_start_sec": 0.02, "move_start_tol_sec": 0.12,
+                "expected_scale_start_sec": 3.05, "scale_start_tol_sec": 0.15,
+                "expected_settle_sec": 3.98, "settle_tol_sec": 0.15,
+            }],
+            "legibility_checks": {"stamps_sec": [0.5, 2.0, 3.5], "check_outer_bleed": False},
+        },
+    }
+    (c11_proj / "film.json").write_text(json.dumps(c11_film, indent=2), encoding="utf-8")
+    p11 = plan_mod.compile_plan(c11_proj / "film.json", c11_build)
+    film_mod.run_capture(p11, c11_build, None)
+    film_mod.run_mix(p11, c11_build, None)
+    film_mod.run_assemble(p11, c11_build)
+    r11 = qa_mod.run_qa(out_dir=c11_build, project_path=c11_proj / "film.json", report_dir=reports_dir, case_label="v31_11_curved_zoom_trajectory", save_locating_frames=False)
+    g11_traj = next(g for g in r11["gates"] if g["gate_id"] == "object_trajectory_audit")
+    c11_ok = (max_early_scale_err < 1e-6 and abs(end_scale - 3.0) < 1e-6 and mid_cy_moved and r11["overall_status"] == "PASS" and g11_traj["status"] == "PASS")
+    results["11_curved_zoom_window_and_trajectory"] = {
+        "expected": "PASS",
+        "actual": r11["overall_status"],
+        "matched": c11_ok,
+        "max_early_scale_err_f0_180": max_early_scale_err,
+        "end_scale": end_scale,
+        "trajectory_summary": g11_traj["summary"],
+    }
+
+    # ------------------------------------------------------------------
+    # Case 12: 5-case motion_contract audit matrix (omit whole, omit field, out-of-range, valid moving, legal hold)
+    # ------------------------------------------------------------------
+    c12_root = out_root / "case12_contract_matrix"
+    if c12_root.exists():
+        shutil.rmtree(c12_root)
+    c12_root.mkdir(parents=True)
+    c12_cases = [
+        ("omit_whole", "REVIEW", {
+            "id": "seg_omit", "mode": "push_in_target", "t_start": 0, "t_end": 2,
+            "path_type": "linear", "speed_profile": "asym_cruise",
+            "from": {"cx": 960, "cy": 540, "scale": 1.0}, "to": {"cx": 1080, "cy": 540, "scale": 1.3},
+            "three_questions": {"start_focus": "a", "motion_reveals": "b", "end_focus": "c"},
+        }),
+        ("omit_field", "REVIEW", {
+            "id": "seg_partial", "mode": "push_in_target", "t_start": 0, "t_end": 2,
+            "path_type": "linear", "speed_profile": "asym_cruise",
+            "from": {"cx": 960, "cy": 540, "scale": 1.0}, "to": {"cx": 1080, "cy": 540, "scale": 1.3},
+            "motion_contract": {"follow_target": "knob", "peak_speed_at_sec": 0.6, "settle_before_read_sec": 1.8},
+            "three_questions": {"start_focus": "a", "motion_reveals": "b", "end_focus": "c"},
+        }),
+        ("time_oob", "REVIEW", {
+            "id": "seg_oob", "mode": "push_in_target", "t_start": 0, "t_end": 2,
+            "path_type": "linear", "speed_profile": "asym_cruise",
+            "from": {"cx": 960, "cy": 540, "scale": 1.0}, "to": {"cx": 1080, "cy": 540, "scale": 1.3},
+            "motion_contract": {"follow_target": "knob", "why_start_now": "ready", "peak_speed_at_sec": 5.5, "settle_before_read_sec": 1.8},
+            "three_questions": {"start_focus": "a", "motion_reveals": "b", "end_focus": "c"},
+        }),
+        ("valid_moving", "PASS", {
+            "id": "seg_valid", "mode": "push_in_target", "t_start": 0, "t_end": 2,
+            "path_type": "linear", "speed_profile": "asym_cruise",
+            "from": {"cx": 960, "cy": 540, "scale": 1.0}, "to": {"cx": 1080, "cy": 540, "scale": 1.3},
+            "motion_contract": {"follow_target": "knob", "why_start_now": "ready", "peak_speed_at_sec": 0.6, "settle_before_read_sec": 1.8},
+            "three_questions": {"start_focus": "a", "motion_reveals": "b", "end_focus": "c"},
+        }),
+        ("legal_hold", "PASS", {
+            "id": "seg_hold", "mode": "locked_closeup", "t_start": 0, "t_end": 2,
+            "path_type": "linear", "speed_profile": "hold", "readable": True,
+            "from": {"cx": 960, "cy": 540, "scale": 1.0}, "to": {"cx": 960, "cy": 540, "scale": 1.0},
+            "three_questions": {"start_focus": "a", "motion_reveals": "b", "end_focus": "c"},
+        }),
+    ]
+    c12_sub = {}
+    for cname, exp_st, seg_obj in c12_cases:
+        cp_f = c12_root / f"{cname}_plan.json"
+        cp_f.write_text(json.dumps({"schema_version": "3.1", "canvas": {"width": 1920, "height": 1080}, "segments": [seg_obj]}, indent=2), encoding="utf-8")
+        pr = subprocess.run([node_bin, str(SCRIPT_DIR / "software_camera.mjs"), "--plan", str(cp_f), "--fps", "60", "--frames", "120", "--audit"], capture_output=True, text=True)
+        aud = json.loads(pr.stdout)
+        exp_rc = 0 if exp_st == "PASS" else 2
+        c12_sub[cname] = {
+            "cli_rc": pr.returncode,
+            "cli_status": aud["status"],
+            "matched": (pr.returncode == exp_rc and aud["status"] == exp_st),
+        }
+    # Verify omit_whole also triggers REVIEW in full film.py qa report
+    c12_omit_build = c12_root / "qa_omit_build"
+    shutil.copytree(c2_build, c12_omit_build)
+    p12 = json.loads((c12_omit_build / "edit-plan.json").read_text(encoding="utf-8"))
+    p12["project_root"] = str(c12_root)
+    p12["shots"][0]["camera_plan_rel"] = "omit_whole_plan.json"
+    (c12_omit_build / "edit-plan.json").write_text(json.dumps(p12, indent=2), encoding="utf-8")
+    r12 = qa_mod.run_qa(out_dir=c12_omit_build, report_dir=reports_dir, case_label="v31_12_omit_contract_review", save_locating_frames=False)
+    g12_dm = next(g for g in r12["gates"] if g["gate_id"] == "director_motion_contract_audit")
+    c12_ok = all(v["matched"] for v in c12_sub.values()) and r12["overall_status"] == "REVIEW" and g12_dm["status"] == "REVIEW" and "seg_omit" in g12_dm["summary"] and "motion_contract" in g12_dm["summary"]
+    results["12_motion_contract_5_case_matrix"] = {
+        "expected": "PASS_AND_REVIEW",
+        "actual": r12["overall_status"] if c12_ok else "FAIL",
+        "matched": c12_ok,
+        "cli_matrix": c12_sub,
+        "qa_gate_summary": g12_dm["summary"],
+    }
+
     all_ok = all(v["matched"] for v in results.values())
     summary = {"all_cases_matched_expected": all_ok, "cases": results}
     (out_root / "v31_falsepass_suite_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")

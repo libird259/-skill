@@ -6,6 +6,10 @@ Use this guide when `track = software` (desktop apps, audio/video editors, code/
 
 ## 1. Signature Visual Object & 4-Keyframe Phone-Width Gate (Before Full Render)
 
+Start pre-production with three audience-first questions:
+- **"Who is this film for? What problem did they previously run into? Which exact moment lets them see or hear the difference for themselves?"** *(这条片给谁看？他原来遇到了什么麻烦？哪一刻能让他亲自看见或听见产品带来的差别？)*
+- Never hardcode fixed shot counts, fixed total durations, or mandatory live-action scenes. Let creative decisions grow from the product and its proof.
+
 A great software film never looks like **"four zoom levels of the same application screenshot."** Before building a full master:
 
 1. **Pick One Signature Visual Object** unique to the product (e.g., WaveTrim's waveform-and-silence space; a design tool's live vector/layout frame; a 3D editor's mesh-to-shaded seam).
@@ -87,13 +91,13 @@ Ask one silent first-watch question: **Can your eyes stay locked on the moving h
 ```powershell
 $env:APF_DISABLE_BLENDER='1'
 python scripts/film.py check --track software
-node   scripts/software_camera.mjs --plan examples/wavetrim/camera_plan_B.json --fps 60 --frames 1080 --audit
-python scripts/film.py build         --project examples/wavetrim/film.json --out build/wavetrim_rc1
-python scripts/film.py build-overlay --project examples/wavetrim/film.json --out build/wavetrim_rc1
-python scripts/film.py build-edit    --project examples/wavetrim/film.json --out build/wavetrim_rc1
-python scripts/film.py qa            --project examples/wavetrim/film.json --out build/wavetrim_rc1 --label delivery
-python scripts/film.py export-workbench --project examples/wavetrim/film.json --out build/wavetrim_rc1 --export-out build/wavetrim_rc1/workbench_project
-python scripts/film.py export-jianying  --project examples/wavetrim/film.json --out build/wavetrim_rc1 --export-out build/wavetrim_rc1/jianying_draft --draft-name WaveTrim_18s_60fps
+node   scripts/software_camera.mjs --plan examples/wavetrim/camera_plan_24s_B_fluid.json --fps 60 --frames 1440 --audit
+python scripts/film.py build         --project examples/wavetrim/film.json --out build/wavetrim
+python scripts/film.py build-overlay --project examples/wavetrim/film.json --out build/wavetrim
+python scripts/film.py build-edit    --project examples/wavetrim/film.json --out build/wavetrim
+python scripts/film.py qa            --project examples/wavetrim/film.json --out build/wavetrim --label delivery
+python scripts/film.py export-workbench --project examples/wavetrim/film.json --out build/wavetrim --export-out build/wavetrim/workbench_project
+python scripts/film.py export-jianying  --project examples/wavetrim/film.json --out build/wavetrim --export-out build/wavetrim/jianying_draft --draft-name WaveTrim_24s_60fps
 ```
 
 Confirm two intuitive acceptance questions directly on the finished 1080p60 MP4 (and at `390px` mobile width):

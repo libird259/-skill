@@ -211,18 +211,25 @@ export function evaluateCameraAt(plan, t) {
     }
     const u = clamp01((t - seg.t_start) / Math.max(1e-6, seg.t_end - seg.t_start));
     const isHold = seg.mode === 'locked_closeup' || seg.speed_profile === 'hold';
+    const panU = seg.pan_window
+      ? clamp01((t - seg.pan_window[0]) / Math.max(1e-6, seg.pan_window[1] - seg.pan_window[0]))
+      : u;
+    const zoomU = seg.zoom_window
+      ? clamp01((t - seg.zoom_window[0]) / Math.max(1e-6, seg.zoom_window[1] - seg.zoom_window[0]))
+      : u;
     const p = isHold ? 0 : evalSpeedCurve(seg.speed_profile || 'asym_cruise', u);
 
     // Optional staggered channel timing (`pan_window`, `zoom_window`) so pan and zoom can start/settle independently!
-    const pPan = isHold ? 0 : (seg.pan_window
-      ? evalSpeedCurve(seg.pan_speed_profile || seg.speed_profile || 'asym_cruise', clamp01((t - seg.pan_window[0]) / Math.max(1e-6, seg.pan_window[1] - seg.pan_window[0])))
+    const pPan = isHold ? 0 : ((seg.pan_window || seg.pan_speed_profile)
+      ? evalSpeedCurve(seg.pan_speed_profile || seg.speed_profile || 'asym_cruise', panU)
       : p);
-    const pZoom = isHold ? 0 : (seg.zoom_window
-      ? evalSpeedCurve(seg.zoom_speed_profile || seg.speed_profile || 'asym_cruise', clamp01((t - seg.zoom_window[0]) / Math.max(1e-6, seg.zoom_window[1] - seg.zoom_window[0])))
+    const pZoom = isHold ? 0 : ((seg.zoom_window || seg.zoom_speed_profile)
+      ? evalSpeedCurve(seg.zoom_speed_profile || seg.speed_profile || 'asym_cruise', zoomU)
       : p);
 
     const a = seg.from;
     const b = seg.to || seg.from;
+    const hasViaCatmull = seg.path_type === 'catmull_rom' && Array.isArray(seg.via) && seg.via.length > 0;
 
     if (seg.path_type === 'arc' && seg.arc_offset) {
       // Quadratic Bezier shallow arc through midpoint + perpendicular/explicit arc_offset
@@ -231,7 +238,8 @@ export function evaluateCameraAt(plan, t) {
       const om = 1 - pPan;
       cx = om * om * a.cx + 2 * om * pPan * mx + pPan * pPan * b.cx;
       cy = om * om * a.cy + 2 * om * pPan * my + pPan * pPan * b.cy;
-    } else if (seg.path_type === 'catmull_rom' && Array.isArray(seg.via) && seg.via.length > 0) {
+      scale = Math.max(1.0, lerp(a.scale ?? 1, b.scale ?? 1, pZoom));
+    } else if (hasViaCatmull) {
       const pts = [a, ...seg.via, b];
       const scaled = pPan * (pts.length - 1);
       const idx = Math.min(pts.length - 2, Math.floor(scaled));
@@ -242,12 +250,32 @@ export function evaluateCameraAt(plan, t) {
       const q3 = pts[Math.min(pts.length - 1, idx + 2)];
       cx = catmullRom1D(q0.cx, q1.cx, q2.cx, q3.cx, localU);
       cy = catmullRom1D(q0.cy, q1.cy, q2.cy, q3.cy, localU);
-      scale = Math.max(1.0, catmullRom1D(q0.scale ?? 1, q1.scale ?? 1, q2.scale ?? 1, q3.scale ?? 1, localU));
+
+      const hasIndependentZoom = Boolean(seg.zoom_window || seg.zoom_speed_profile);
+      if (!hasIndependentZoom) {
+        // Preserve legacy coupled behavior when no independent zoom_window / zoom_speed_profile is declared
+        scale = Math.max(1.0, catmullRom1D(q0.scale ?? 1, q1.scale ?? 1, q2.scale ?? 1, q3.scale ?? 1, localU));
+      } else {
+        const viaScalePts = seg.via.filter(v => v && v.scale !== undefined && v.scale !== null);
+        if (viaScalePts.length === 0) {
+          scale = Math.max(1.0, lerp(a.scale ?? 1, b.scale ?? 1, pZoom));
+        } else {
+          const zPts = [a.scale ?? 1, ...viaScalePts.map(v => Number(v.scale)), b.scale ?? 1];
+          const zScaled = pZoom * (zPts.length - 1);
+          const zIdx = Math.min(zPts.length - 2, Math.floor(zScaled));
+          const zLocalU = zScaled - zIdx;
+          scale = Math.max(1.0, catmullRom1D(
+            zPts[Math.max(0, zIdx - 1)],
+            zPts[zIdx],
+            zPts[zIdx + 1],
+            zPts[Math.min(zPts.length - 1, zIdx + 2)],
+            zLocalU,
+          ));
+        }
+      }
     } else {
       cx = lerp(a.cx, b.cx, pPan);
       cy = lerp(a.cy, b.cy, pPan);
-    }
-    if (seg.path_type !== 'catmull_rom' || !Array.isArray(seg.via) || seg.via.length === 0) {
       scale = Math.max(1.0, lerp(a.scale ?? 1, b.scale ?? 1, pZoom));
     }
     tiltX = lerp(a.tilt_x || 0, b.tilt_x || 0, pZoom);
@@ -306,38 +334,261 @@ export function evaluateMotionBlur(plan, camPrev, camCurr, dtSec, cursorVel = { 
 }
 
 /**
- * Audit a camera plan for:
- *   1. Valid director modes and 3-question storyboard brief per segment
- *   2. Light-perspective return-to-orthographic before readable/locked beats
- *   3. Mechanical keyframe braking (speed dropping near 0 at non-hold intermediate junctions)
+ * Audit a camera plan (supports both `segments` and `waypoints` plans) for:
+ *   1. Valid director modes, finite timestamps, and 3-question storyboard brief
+ *   2. Required 4-field `motion_contract` on every moving shot/transition, with finite timestamps,
+ *      explicit `time_base` (`timeline_sec` | `segment_local_sec`), and bounds checking -> REVIEW if missing/invalid
+ *      (Legal holds / `locked_closeup` / `intentional_hold` are exempt)
+ *   3. Light-perspective return-to-orthographic before readable/locked beats
+ *   4. Mechanical keyframe braking (speed dropping near 0 at non-hold intermediate junctions)
  */
 export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
   const issues = [];
   const warnings = [];
-  const segs = plan.segments || [];
+  const reviewItems = [];
+  const unitReports = [];
+
+  const isWaypointPlan = Array.isArray(plan.waypoints) && plan.waypoints.length >= 2;
+  const segs = Array.isArray(plan.segments) ? plan.segments : [];
+  const planType = isWaypointPlan ? 'waypoints' : 'segments';
+  const contractOwnership = isWaypointPlan
+    ? 'waypoints[i].motion_contract owns the outgoing moving span [waypoints[i].t, waypoints[i+1].t] (terminal waypoint excluded)'
+    : 'segments[i].motion_contract owns moving segment [segments[i].t_start, segments[i].t_end]';
+
+  const units = [];
+  if (isWaypointPlan) {
+    const wps = plan.waypoints;
+    for (let i = 0; i < wps.length - 1; i++) {
+      const p1 = wps[i];
+      const p2 = wps[i + 1];
+      const samePose =
+        Math.abs((p1.cx ?? 0) - (p2.cx ?? 0)) < 1e-4 &&
+        Math.abs((p1.cy ?? 0) - (p2.cy ?? 0)) < 1e-4 &&
+        Math.abs((p1.scale ?? 1) - (p2.scale ?? 1)) < 1e-4 &&
+        Math.abs((p1.tilt_x || 0) - (p2.tilt_x || 0)) < 1e-4 &&
+        Math.abs((p1.tilt_y || 0) - (p2.tilt_y || 0)) < 1e-4;
+      const mode = p1.mode || (samePose ? 'locked_closeup' : 'push_in_target');
+      const speedProfile = p1.speed_profile || 'continuous_through';
+      const isHold = mode === 'locked_closeup' || speedProfile === 'hold' || Boolean(p1.intentional_hold) || samePose;
+      units.push({
+        id: p1.id || `wp_${i}`,
+        owner: `waypoints[${i}]`,
+        mode,
+        speed_profile: speedProfile,
+        is_hold: isHold,
+        t_start: Number(p1.t),
+        t_end: Number(p2.t),
+        readable: p1.readable !== false && isHold ? true : Boolean(p1.readable),
+        from: p1,
+        to: p2,
+        three_questions: p1.three_questions,
+        motion_contract: p1.motion_contract,
+        intentional_pause_at_end: Boolean(p1.intentional_pause_at_end || p1.brake || p2.brake),
+      });
+    }
+  } else {
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      const mode = s.mode || 'locked_closeup';
+      const speedProfile = s.speed_profile || 'asym_cruise';
+      const isHold = mode === 'locked_closeup' || speedProfile === 'hold' || Boolean(s.intentional_hold);
+      units.push({
+        id: s.id || `seg_${i}`,
+        owner: `segments[${i}]`,
+        mode,
+        speed_profile: speedProfile,
+        is_hold: isHold,
+        t_start: Number(s.t_start),
+        t_end: Number(s.t_end),
+        readable: s.readable !== undefined ? Boolean(s.readable) : (mode === 'locked_closeup'),
+        from: s.from,
+        to: s.to || s.from,
+        pan_window: s.pan_window,
+        zoom_window: s.zoom_window,
+        three_questions: s.three_questions,
+        motion_contract: s.motion_contract,
+        intentional_pause_at_end: Boolean(s.intentional_pause_at_end),
+      });
+    }
+  }
+
+  const pushReview = (u, field, code, message, remediation) => {
+    warnings.push(`${u.id} (${u.owner}) [${field}]: ${message}`);
+    reviewItems.push({
+      target_id: u.id,
+      owner: u.owner,
+      span_sec: [u.t_start, u.t_end],
+      field,
+      code,
+      status: 'REVIEW',
+      message,
+      remediation,
+    });
+  };
 
   let maxT = 0;
-  for (const s of segs) {
-    maxT = Math.max(maxT, Number(s.t_end || 0));
-    if (!DIRECTOR_MODES.includes(s.mode)) {
-      issues.push(`Segment '${s.id}' has unknown mode '${s.mode}' (allowed: ${DIRECTOR_MODES.join(', ')})`);
+  for (const u of units) {
+    if (!Number.isFinite(u.t_start) || !Number.isFinite(u.t_end) || u.t_end <= u.t_start) {
+      issues.push(`${u.owner} '${u.id}' has invalid time span [${u.t_start}, ${u.t_end}]`);
+    } else {
+      maxT = Math.max(maxT, u.t_end);
     }
-    const q = s.three_questions || {};
-    if (!q.start_focus || !q.motion_reveals || !q.end_focus) {
-      warnings.push(`Segment '${s.id}' missing one or more 3-question storyboard fields (start_focus/motion_reveals/end_focus)`);
+    if (!DIRECTOR_MODES.includes(u.mode)) {
+      issues.push(`${u.owner} '${u.id}' has unknown mode '${u.mode}' (allowed: ${DIRECTOR_MODES.join(', ')})`);
     }
-    const isMovingSeg = s.mode !== 'locked_closeup' && s.speed_profile !== 'hold';
-    if (isMovingSeg && s.motion_contract) {
-      const mc = s.motion_contract;
-      for (const reqKey of ['follow_target', 'why_start_now', 'peak_speed_at_sec', 'settle_before_read_sec']) {
-        if (mc[reqKey] === undefined || mc[reqKey] === null || mc[reqKey] === '') {
-          warnings.push(`Segment '${s.id}' motion_contract missing '${reqKey}'`);
+    if ((u.readable || u.mode === 'locked_closeup') && (Math.abs(u.from?.tilt_x || 0) > 0.1 || Math.abs(u.from?.tilt_y || 0) > 0.1)) {
+      issues.push(`${u.owner} '${u.id}' starts a readable/locked beat while light_perspective tilt is non-zero!`);
+    }
+
+    const q = u.three_questions || {};
+    const missingQ = ['start_focus', 'motion_reveals', 'end_focus'].filter((k) => !q[k]);
+    if (missingQ.length > 0) {
+      pushReview(
+        u,
+        'three_questions',
+        'MISSING_THREE_QUESTIONS',
+        `missing 3-question storyboard field(s): ${missingQ.join(', ')}`,
+        `Add three_questions: { start_focus, motion_reveals, end_focus } on ${u.owner} '${u.id}'.`,
+      );
+    }
+
+    // Check optional pan_window / zoom_window bounds
+    for (const wKey of ['pan_window', 'zoom_window']) {
+      if (u[wKey] !== undefined && u[wKey] !== null) {
+        const win = u[wKey];
+        const validWin = Array.isArray(win) && win.length === 2
+          && typeof win[0] === 'number' && typeof win[1] === 'number'
+          && Number.isFinite(win[0]) && Number.isFinite(win[1])
+          && win[1] > win[0]
+          && win[0] >= u.t_start - 1e-4 && win[1] <= u.t_end + 1e-4;
+        if (!validWin) {
+          pushReview(
+            u,
+            wKey,
+            'INVALID_CHANNEL_WINDOW',
+            `${wKey}=${JSON.stringify(win)} must be [start, end] with finite numbers inside [${u.t_start}, ${u.t_end}]`,
+            `Set ${wKey} to finite timeline seconds inside [${u.t_start}, ${u.t_end}].`,
+          );
         }
       }
     }
-    if ((s.readable || s.mode === 'locked_closeup') && (Math.abs(s.from?.tilt_x || 0) > 0.1 || Math.abs(s.from?.tilt_y || 0) > 0.1)) {
-      issues.push(`Segment '${s.id}' starts a readable/locked beat while light_perspective tilt is non-zero!`);
+
+    const unitFailures = [];
+    if (u.is_hold) {
+      unitReports.push({
+        target_id: u.id,
+        owner: u.owner,
+        kind: 'hold',
+        mode: u.mode,
+        span_sec: [u.t_start, u.t_end],
+        contract_status: 'NOT_REQUIRED_HOLD',
+      });
+      continue;
     }
+
+    const mc = u.motion_contract;
+    const remTemplate = `Add motion_contract on ${u.owner} ('${u.id}'): { follow_target, why_start_now, peak_speed_at_sec, settle_before_read_sec } (time_base: 'timeline_sec' in [${u.t_start}, ${u.t_end}] or 'segment_local_sec' in [0, ${(u.t_end - u.t_start).toFixed(2)}]).`;
+
+    if (!mc || typeof mc !== 'object' || Array.isArray(mc)) {
+      unitFailures.push('motion_contract');
+      pushReview(
+        u,
+        'motion_contract',
+        'MISSING_MOTION_CONTRACT',
+        `moving ${u.mode} shot/transition omits entire motion_contract (follow_target, why_start_now, peak_speed_at_sec, settle_before_read_sec)`,
+        remTemplate,
+      );
+    } else {
+      for (const reqStr of ['follow_target', 'why_start_now']) {
+        if (typeof mc[reqStr] !== 'string' || mc[reqStr].trim() === '') {
+          unitFailures.push(reqStr);
+          pushReview(
+            u,
+            `motion_contract.${reqStr}`,
+            'MISSING_CONTRACT_FIELD',
+            `motion_contract.${reqStr} is missing or empty`,
+            `Set a concise non-empty string for ${u.owner}.motion_contract.${reqStr}.`,
+          );
+        }
+      }
+
+      const rawTb = mc.time_base ?? plan.time_base ?? 'timeline_sec';
+      const validTimeBases = new Set(['timeline_sec', 'segment_local_sec', 'local_sec']);
+      let winLo = u.t_start;
+      let winHi = u.t_end;
+      if (!validTimeBases.has(rawTb)) {
+        unitFailures.push('time_base');
+        pushReview(
+          u,
+          'motion_contract.time_base',
+          'INVALID_TIME_BASE',
+          `unsupported time_base '${rawTb}' (expected 'timeline_sec' or 'segment_local_sec')`,
+          `Set motion_contract.time_base to 'timeline_sec' (range [${u.t_start}, ${u.t_end}]) or 'segment_local_sec' (range [0, ${(u.t_end - u.t_start).toFixed(2)}]).`,
+        );
+      } else if (rawTb === 'segment_local_sec' || rawTb === 'local_sec') {
+        winLo = 0;
+        winHi = Math.max(0, u.t_end - u.t_start);
+      }
+
+      const parsedTimes = {};
+      for (const reqTime of ['peak_speed_at_sec', 'settle_before_read_sec']) {
+        const val = mc[reqTime];
+        if (val === undefined || val === null || val === '') {
+          unitFailures.push(reqTime);
+          pushReview(
+            u,
+            `motion_contract.${reqTime}`,
+            'MISSING_CONTRACT_FIELD',
+            `motion_contract.${reqTime} is missing`,
+            `Set finite ${rawTb} number inside [${winLo}, ${winHi}] on ${u.owner}.motion_contract.${reqTime}.`,
+          );
+        } else if (typeof val !== 'number' || !Number.isFinite(val)) {
+          unitFailures.push(reqTime);
+          pushReview(
+            u,
+            `motion_contract.${reqTime}`,
+            'NON_FINITE_TIME',
+            `motion_contract.${reqTime}=${JSON.stringify(val)} must be a finite number (time_base=${rawTb})`,
+            `Replace ${reqTime} with a finite number inside [${winLo}, ${winHi}].`,
+          );
+        } else if (val < winLo - 1e-4 || val > winHi + 1e-4) {
+          unitFailures.push(reqTime);
+          pushReview(
+            u,
+            `motion_contract.${reqTime}`,
+            'TIME_OUT_OF_RANGE',
+            `motion_contract.${reqTime}=${val}s lies outside valid ${rawTb} interval [${Number(winLo.toFixed(4))}, ${Number(winHi.toFixed(4))}]s`,
+            `Adjust ${reqTime} into [${Number(winLo.toFixed(4))}, ${Number(winHi.toFixed(4))}]s (or declare time_base: 'segment_local_sec' if using 0-based local seconds).`,
+          );
+        } else {
+          parsedTimes[reqTime] = val;
+        }
+      }
+
+      if (parsedTimes.peak_speed_at_sec !== undefined && parsedTimes.settle_before_read_sec !== undefined) {
+        if (parsedTimes.settle_before_read_sec < parsedTimes.peak_speed_at_sec - 1e-4) {
+          unitFailures.push('settle_before_read_sec');
+          pushReview(
+            u,
+            'motion_contract.settle_before_read_sec',
+            'SETTLE_BEFORE_PEAK',
+            `settle_before_read_sec (${parsedTimes.settle_before_read_sec}s) occurs earlier than peak_speed_at_sec (${parsedTimes.peak_speed_at_sec}s)`,
+            `Ensure settle_before_read_sec >= peak_speed_at_sec within [${winLo}, ${winHi}]s.`,
+          );
+        }
+      }
+    }
+
+    unitReports.push({
+      target_id: u.id,
+      owner: u.owner,
+      kind: 'moving',
+      mode: u.mode,
+      span_sec: [u.t_start, u.t_end],
+      time_base: mc?.time_base ?? plan.time_base ?? 'timeline_sec',
+      contract_status: unitFailures.length === 0 ? 'PASS' : 'REVIEW',
+      missing_or_invalid_fields: unitFailures,
+    });
   }
 
   const nFrames = totalFrames || Math.max(2, Math.round(maxT * fps));
@@ -350,14 +601,12 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
     prev = cur;
   }
 
-  // Check junctions between consecutive non-hold moving segments for unintentional full stops
+  // Check junctions between consecutive non-hold moving units for unintentional full stops
   const brakingJunctions = [];
-  for (let i = 0; i < segs.length - 1; i++) {
-    const a = segs[i];
-    const b = segs[i + 1];
-    const aMoving = a.mode !== 'locked_closeup' && a.speed_profile !== 'hold';
-    const bMoving = b.mode !== 'locked_closeup' && b.speed_profile !== 'hold';
-    if (aMoving && bMoving && !a.intentional_pause_at_end) {
+  for (let i = 0; i < units.length - 1; i++) {
+    const a = units[i];
+    const b = units[i + 1];
+    if (!a.is_hold && !b.is_hold && !a.intentional_pause_at_end) {
       const jf = Math.min(speeds.length - 2, Math.max(1, Math.round(a.t_end * fps) - 1));
       const vBefore = speeds[Math.max(0, jf - 4)]?.v ?? 0;
       const vAt = speeds[jf]?.v ?? 0;
@@ -370,18 +619,32 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
           v_at_junction: vAt,
           v_after: vAfter,
         });
-        warnings.push(
-          `Mechanical brake-to-zero detected between '${a.id}' and '${b.id}' at t=${a.t_end}s (v=${vBefore} -> ${vAt} -> ${vAfter} px/s). Use 'catmull_rom' or 'ease_in_to_cruise'/'cruise_to_settle' unless a reading pause is intended.`
+        pushReview(
+          a,
+          'braking_junction',
+          'MECHANICAL_BRAKE_TO_ZERO',
+          `mechanical brake-to-zero detected between '${a.id}' and '${b.id}' at t=${a.t_end}s (v=${vBefore} -> ${vAt} -> ${vAfter} px/s)`,
+          `Use 'catmull_rom' or 'ease_in_to_cruise'/'cruise_to_settle' across '${a.id}' -> '${b.id}', or set intentional_pause_at_end: true.`,
         );
       }
     }
   }
 
+  const status = issues.length > 0 ? 'FAIL' : (reviewItems.length > 0 || warnings.length > 0 ? 'REVIEW' : 'PASS');
   return {
     ok: issues.length === 0,
+    status,
+    plan_type: planType,
+    contract_ownership: contractOwnership,
+    unit_count: units.length,
     segment_count: segs.length,
+    waypoint_count: isWaypointPlan ? plan.waypoints.length : 0,
+    moving_unit_count: units.filter((u) => !u.is_hold).length,
+    hold_unit_count: units.filter((u) => u.is_hold).length,
     max_speed_px_s: Number(Math.max(0, ...speeds.map(x => x.v)).toFixed(1)),
     braking_junctions: brakingJunctions,
+    unit_reports: unitReports,
+    review_items: reviewItems,
     issues,
     warnings,
   };
@@ -404,5 +667,6 @@ if (isMain) {
   const frames = arg('--frames', null) ? Number(arg('--frames')) : null;
   const rep = auditCameraPlan(plan, fps, frames);
   console.log(JSON.stringify(rep, null, 2));
-  if (!rep.ok) process.exit(1);
+  if (!rep.ok || rep.status === 'FAIL') process.exit(1);
+  if (rep.status === 'REVIEW') process.exit(2);
 }

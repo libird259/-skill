@@ -62,8 +62,11 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
    - **Storyboarding**: Borrow shot-card motion grammar on demand (e.g., `timeline-travel.md`) while keeping the target product's own design tokens and zero copied TSX code.
    - **Post-Delivery Layer Editing**: `film.py export-workbench` and `film.py export-jianying` generate a title-free clean plate, live editable title/card layers, separate sample-aligned audio tracks, and `handoff_manifest.json` directly from `edit-plan.json`. Standard production and QA remain 100% standalone when neither tool is installed.
 5. **Independent Software Camera Track & 4-Layer Motion Choreography (`scripts/software_camera.mjs`)**
+   - Start pre-production by answering: **"Who is this film for? What problem did they previously run into? Which exact moment lets them see or hear the difference for themselves?"**—without hardcoding fixed shot counts, runtimes, or live-action footage.
    - Separates **camera (`camera_plan.json`)**, **cursor/gesture**, **UI objects (`ui_choreography.json`)**, and **status/copy overlays** across 5 software director modes (`push_in_target`, `follow_subject`, `control_to_result`, `locked_closeup`, and `light_perspective` returning to `0°` before reading/dragging).
-   - Decouples spatial paths (`linear`/`arc`/`catmull_rom`) from speed curves (`asym_cruise`/`precision_dock`/`linear`/`hold`) with `--audit` catching unintended brake-to-zero waypoint stops; controls camera, cursor, and UI motion blur independently (`0 px` on readable/landing beats); validated by WaveTrim's 6.5s controlled A/B comparison.
+   - Decouples spatial paths (`linear`/`arc`/`catmull_rom` + independent `pan_window`/`zoom_window` even on intermediate `via` waypoints) from speed curves (`fluid_drift_chase_brake`/`fast_open_long_settle`/`asym_cruise`/`precision_dock`/`linear`/`hold`); enforces the 4-field `motion_contract` across both segment and waypoint plans (`REVIEW` in CLI & QA reports when missing or out-of-bounds, while legal holds stay exempt); recursively hashes external CSS/JS/fonts/images, local capture-script inputs, and explicit `dependencies` into shot & assembly cache keys while ignoring `build/`/temp artifacts.
+6. **v3.1.1 Calibrated Cadence Reporting & Trajectory Audit**
+   - `screen_motion_cadence_audit` separates **container framerate**, **measurement window**, **active ROI change ratio**, and **estimated change rate (`active_ratio * container_fps`)** from speed-curve conformance. Optional `trajectory_checks` verify when tracked targets begin translating, start zooming, and settle in decoded frames, keeping ease aesthetics in `1.0x` human review.
 
 ---
 
@@ -135,7 +138,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 - [`scripts/film.py`](./scripts/film.py): Single public CLI entrypoint
 - [`references/`](./references/): Render contract (`render_contract.md`), art direction (`marcom_art_direction.md`), pure-software canvas craft (`software_canvas_film.md`), and continuous-dolly shaders (`hybrid_webgl_shaders.md`)
 - [`examples/fan/`](./examples/fan/ASSETS.md): 8s hardware+software linkage benchmark (runs untouched under v3.1)
-- [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md): 18s pure-software desktop audio editor showcase (zero Blender, interactive app, same-gain passthrough)
+- [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md): 24s pure-software desktop audio editor showcase (zero Blender, interactive app, same-gain passthrough, real-PCM brand morph)
 
 ## Requirements & Upstream Attribution
 

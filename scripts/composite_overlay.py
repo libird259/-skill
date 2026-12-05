@@ -83,10 +83,12 @@ def composite_overlay(plan: dict, out_dir: Path, overlay_id: str) -> dict:
             if not (matte_dir / f"matte_{i:04d}.png").exists():
                 raise FileNotFoundError(f"Missing matte frame {matte_dir / f'matte_{i:04d}.png'}")
 
+        shot_by_id = {s["id"]: s for s in plan.get("shots", [])}
         comp_key = hashlib.sha256(json.dumps({
             "overlay_sha256": ov_manifest["sequence_sha256"],
             "matte_sha256": matte_manifest["sequence_sha256"],
             "plate_shot_id": plate_sid,
+            "plate_shot_cache_key": shot_by_id.get(plate_sid, {}).get("cache_key"),
             "kind": ov["kind"],
         }, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
@@ -123,9 +125,11 @@ def composite_overlay(plan: dict, out_dir: Path, overlay_id: str) -> dict:
             if not (plate_dir / (plate_pat % i)).exists():
                 raise FileNotFoundError(f"Missing plate frame {plate_dir / (plate_pat % i)}")
 
+        shot_by_id = {s["id"]: s for s in plan.get("shots", [])}
         comp_key = hashlib.sha256(json.dumps({
             "overlay_sha256": ov_manifest["sequence_sha256"],
             "plate_shot_id": plate_sid,
+            "plate_shot_cache_key": shot_by_id.get(plate_sid, {}).get("cache_key"),
             "kind": ov["kind"],
         }, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
