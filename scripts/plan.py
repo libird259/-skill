@@ -13,9 +13,27 @@ from pathlib import Path
 import argparse
 import hashlib
 import json
+import os
+import re
+import shutil
+import subprocess
 
+SCRIPT_DIR = Path(__file__).resolve().parent
 HARDWARE_SHOT_KINDS = ("cycles_scene", "hardware_macro", "dual_device_studio")
 ALL_SHOT_KINDS = (*HARDWARE_SHOT_KINDS, "web_capture", "native_capture")
+
+EXCLUDED_DIR_NAMES = {
+    "build", "out", "dist", "__pycache__", ".git", "node_modules", ".cache", ".tmp", ".pytest_cache",
+}
+EXCLUDED_PREFIXES = (".chrome_", ".cdp_60fps_")
+EXCLUDED_FILE_NAMES = {"edit-plan.json", "render_metrics.json"}
+ASSET_EXT_RE = r"(?:css|js|mjs|cjs|json|svg|png|jpe?g|webp|gif|avif|woff2?|ttf|otf|eot|wav|mp3|ogg|flac|m4a|mp4|webm)"
+HTML_ATTR_RE = re.compile(r"""(?:href|xlink:href|src|poster|data)\s*=\s*["']([^"'\n]+)["']""", re.IGNORECASE)
+CSS_URL_RE = re.compile(r"""url\(\s*["']?([^"')\s\n]+)["']?\s*\)""", re.IGNORECASE)
+CSS_IMPORT_RE = re.compile(r"""@import\s+(?:url\(\s*)?["']([^"'\n]+)["']\s*\)?""", re.IGNORECASE)
+JS_IMPORT_RE = re.compile(r"""(?:import\s+[^;]*?from\s*|import\s*\(\s*)["']([^"'\n]+)["']""")
+ASSET_STR_RE = re.compile(rf"""["']([^"'\n]+?\.{ASSET_EXT_RE}(?:[?#][^"'\n]*)?)["']""", re.IGNORECASE)
+PATH_JOIN_RE = re.compile(r"""path\.(?:join|resolve)\(\s*[^,)]+((?:\s*,\s*["'][^"'\n]+["'])+)\s*\)""")
 
 
 def sha256_file(path: Path) -> str:
@@ -35,6 +53,174 @@ def rel_posix(path: Path, base: Path) -> str:
         return path.resolve().relative_to(base.resolve()).as_posix()
     except ValueError:
         return path.resolve().as_posix()
+
+
+def _is_ignored_dep_path(path: Path, project_root: Path, out_dir: Path | None) -> bool:
+    rp = path.resolve()
+    if out_dir is not None:
+        ro = out_dir.resolve()
+        if rp == ro or rp.is_relative_to(ro):
+            return True
+    try:
+        rel_parts = rp.relative_to(project_root.resolve()).parts
+    except ValueError:
+        rel_parts = rp.parts
+    for part in rel_parts[:-1]:
+        if part in EXCLUDED_DIR_NAMES or part.startswith(EXCLUDED_PREFIXES):
+            return True
+    name = rp.name
+    if name in EXCLUDED_FILE_NAMES:
+        return True
+    if name.startswith(("qa_report_", "verify_")) and name.endswith((".json", ".md")):
+        return True
+    if name.endswith((".tmp", ".pyc")) or ".tmp." in name:
+        return True
+    return False
+
+
+def _resolve_local_ref(
+    ref: str,
+    base_dir: Path,
+    static_root: Path | None,
+    project_root: Path,
+    out_dir: Path | None,
+) -> Path | None:
+    s = ref.strip()
+    if not s or s.startswith(("#", "//", "http://", "https://", "data:", "blob:", "mailto:", "javascript:", "__")):
+        return None
+    s = s.split("#", 1)[0].split("?", 1)[0].strip()
+    if not s:
+        return None
+    if os.path.isabs(s) and not s.startswith("/"):
+        return None
+
+    roots: list[Path] = []
+    rel_s = s.lstrip("/")
+    if s.startswith("/"):
+        if static_root is not None:
+            roots.append(static_root / rel_s)
+        roots.append(project_root / rel_s)
+        roots.append(base_dir / rel_s)
+    else:
+        roots.append(base_dir / s)
+        if static_root is not None:
+            roots.append(static_root / s)
+        roots.append(project_root / s)
+
+    p_root = project_root.resolve()
+    s_root = static_root.resolve() if static_root is not None else None
+    for cand in roots:
+        try:
+            rc = cand.resolve()
+        except OSError:
+            continue
+        if not (rc.is_relative_to(p_root) or (s_root is not None and rc.is_relative_to(s_root))):
+            continue
+        if rc.exists() and rc.is_file() and not _is_ignored_dep_path(rc, project_root, out_dir):
+            return rc
+    return None
+
+
+def _extract_refs_from_file(fp: Path) -> list[str]:
+    ext = fp.suffix.lower()
+    if ext not in (".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".svg"):
+        return []
+    text = fp.read_text(encoding="utf-8", errors="ignore")
+    refs: list[str] = []
+    if ext in (".html", ".htm", ".svg"):
+        refs.extend(HTML_ATTR_RE.findall(text))
+        refs.extend(CSS_IMPORT_RE.findall(text))
+        refs.extend(CSS_URL_RE.findall(text))
+        refs.extend(JS_IMPORT_RE.findall(text))
+        refs.extend(ASSET_STR_RE.findall(text))
+    elif ext == ".css":
+        refs.extend(CSS_IMPORT_RE.findall(text))
+        refs.extend(CSS_URL_RE.findall(text))
+    elif ext in (".js", ".mjs", ".cjs"):
+        refs.extend(JS_IMPORT_RE.findall(text))
+        refs.extend(ASSET_STR_RE.findall(text))
+        for m in PATH_JOIN_RE.finditer(text):
+            segs = re.findall(r"""["']([^"'\n]+)["']""", m.group(1))
+            if segs:
+                refs.append("/".join(segs))
+    return refs
+
+
+def _expand_explicit_deps(
+    patterns: list[str] | None,
+    project_root: Path,
+    out_dir: Path | None,
+) -> list[Path]:
+    found: list[Path] = []
+    for raw in patterns or []:
+        pat = str(raw).strip()
+        if not pat:
+            continue
+        if any(ch in pat for ch in ("*", "?", "[")):
+            cands = sorted(project_root.glob(pat))
+        else:
+            cands = [(project_root / pat)]
+        for c in cands:
+            try:
+                rc = c.resolve()
+            except OSError:
+                continue
+            if rc.is_file() and not _is_ignored_dep_path(rc, project_root, out_dir):
+                found.append(rc)
+            elif rc.is_dir() and not _is_ignored_dep_path(rc, project_root, out_dir):
+                for sub in sorted(rc.rglob("*")):
+                    if sub.is_file() and not _is_ignored_dep_path(sub, project_root, out_dir):
+                        found.append(sub.resolve())
+    return found
+
+
+def _collect_dependency_digests(
+    entry_files: list[Path],
+    static_root: Path | None,
+    project_root: Path,
+    out_dir: Path | None,
+    explicit_patterns: list[str] | None = None,
+    exclude_files: set[Path] | None = None,
+) -> tuple[list[dict], str]:
+    """Deterministically resolve and digest frontend + capture-script + explicit dependencies."""
+    excl = {p.resolve() for p in (exclude_files or set())}
+    visited: set[Path] = set()
+    queue: list[Path] = [p.resolve() for p in entry_files if p.exists() and p.is_file()]
+    explicit_resolved = _expand_explicit_deps(explicit_patterns, project_root, out_dir)
+    for ep in explicit_resolved:
+        queue.append(ep)
+
+    collected: dict[str, str] = {}
+    while queue:
+        cur = queue.pop(0).resolve()
+        if cur in visited or _is_ignored_dep_path(cur, project_root, out_dir):
+            continue
+        visited.add(cur)
+        if cur not in excl:
+            collected[rel_posix(cur, project_root)] = sha256_file(cur)
+        for ref in _extract_refs_from_file(cur):
+            dep = _resolve_local_ref(ref, cur.parent, static_root, project_root, out_dir)
+            if dep is not None and dep not in visited:
+                queue.append(dep)
+
+    deps = [{"path": k, "sha256": collected[k]} for k in sorted(collected)]
+    return deps, sha256_obj(deps)
+
+
+def _audit_camera_plan_file(cp_path: Path, fps: int, dur: int) -> dict | None:
+    node = shutil.which("node")
+    cam_script = SCRIPT_DIR / "software_camera.mjs"
+    if not node or not cam_script.exists():
+        return None
+    proc = subprocess.run(
+        [node, str(cam_script), "--plan", str(cp_path), "--fps", str(fps), "--frames", str(dur), "--audit"],
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    if proc.returncode not in (0, 2) and not proc.stdout.strip():
+        raise RuntimeError(f"software_camera.mjs --audit failed on {cp_path}: {proc.stderr.strip()}")
+    if proc.stdout.strip():
+        return json.loads(proc.stdout)
+    return None
 
 
 def compile_plan(film_path: Path, out_dir: Path) -> dict:
@@ -72,24 +258,35 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "spec": p_data,
         }
 
-    # Digest all declared UI HTML sources (supports static_root & virtual_60hz clock_mode)
+    # Digest all declared UI HTML sources (supports static_root, external CSS/JS/font/img deps & explicit declarations)
     ui_compiled = {}
     for uid, uspec in (film.get("ui_sources") or {}).items():
         html_file = (project_root / uspec["html_path"]).resolve()
         if not html_file.exists():
             raise FileNotFoundError(f"UI source '{uid}' HTML missing: {html_file}")
         static_rel = None
+        s_dir = None
         if uspec.get("static_root"):
             s_dir = (project_root / uspec["static_root"]).resolve()
             if not s_dir.exists():
                 raise FileNotFoundError(f"UI source '{uid}' static_root missing: {s_dir}")
             static_rel = rel_posix(s_dir, project_root)
+        ui_deps, ui_deps_sha = _collect_dependency_digests(
+            [html_file],
+            static_root=s_dir,
+            project_root=project_root,
+            out_dir=out_dir,
+            explicit_patterns=uspec.get("dependencies") or uspec.get("watch_files"),
+            exclude_files={html_file},
+        )
         ui_compiled[uid] = {
             **uspec,
             "clock_mode": uspec.get("clock_mode", "frame_callback"),
             "html_rel": rel_posix(html_file, project_root),
             "static_root_rel": static_rel,
             "html_sha256": sha256_file(html_file),
+            "dependencies": ui_deps,
+            "dependencies_sha256": ui_deps_sha,
         }
 
     # Compile shots onto unified half-open global timeline [in, out)
@@ -171,6 +368,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "ui_sources": {
                     ub["ui_source_id"]: {
                         "html_sha256": ui_compiled[ub["ui_source_id"]]["html_sha256"],
+                        "dependencies_sha256": ui_compiled[ub["ui_source_id"]]["dependencies_sha256"],
                         "width": ui_compiled[ub["ui_source_id"]]["width"],
                         "height": ui_compiled[ub["ui_source_id"]]["height"],
                         "dpr": ui_compiled[ub["ui_source_id"]]["dpr"],
@@ -215,10 +413,14 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             uid = shot.get("ui_source_id")
             cap_script_rel = None
             cap_script_sha = None
+            cap_script_path = None
             cam_plan_rel = None
             cam_plan_sha = None
+            cam_plan_audit = None
+            cam_engine_sha = None
             ui_choreo_rel = None
             ui_choreo_sha = None
+            excl_shot_deps: set[Path] = set()
             if uid:
                 if uid not in ui_compiled:
                     raise KeyError(f"web_capture shot '{sid}' references unknown ui_source_id '{uid}'")
@@ -226,22 +428,43 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 cs = (project_root / shot["capture_script"]).resolve()
                 if not cs.exists():
                     raise FileNotFoundError(f"web_capture shot '{sid}' capture_script missing: {cs}")
+                cap_script_path = cs
                 cap_script_rel = rel_posix(cs, project_root)
                 cap_script_sha = sha256_file(cs)
+                excl_shot_deps.add(cs)
             if shot.get("camera_plan"):
                 cp = (project_root / shot["camera_plan"]).resolve()
                 if not cp.exists():
                     raise FileNotFoundError(f"web_capture shot '{sid}' camera_plan missing: {cp}")
                 cam_plan_rel = rel_posix(cp, project_root)
                 cam_plan_sha = sha256_file(cp)
+                cam_plan_audit = _audit_camera_plan_file(cp, fps, dur)
+                cam_eng = SCRIPT_DIR / "software_camera.mjs"
+                if cam_eng.exists():
+                    cam_engine_sha = sha256_file(cam_eng)
+                excl_shot_deps.add(cp)
             if shot.get("ui_choreography"):
                 uc = (project_root / shot["ui_choreography"]).resolve()
                 if not uc.exists():
                     raise FileNotFoundError(f"web_capture shot '{sid}' ui_choreography missing: {uc}")
                 ui_choreo_rel = rel_posix(uc, project_root)
                 ui_choreo_sha = sha256_file(uc)
+                excl_shot_deps.add(uc)
             if not uid and not cap_script_rel:
                 raise ValueError(f"web_capture shot '{sid}' must specify 'ui_source_id' and/or 'capture_script'")
+
+            ui_sroot = (
+                (project_root / ui_compiled[uid]["static_root_rel"]).resolve()
+                if (uid and ui_compiled[uid].get("static_root_rel")) else None
+            )
+            shot_deps, shot_deps_sha = _collect_dependency_digests(
+                [cap_script_path] if cap_script_path else [],
+                static_root=ui_sroot,
+                project_root=project_root,
+                out_dir=out_dir,
+                explicit_patterns=shot.get("dependencies") or shot.get("watch_files") or shot.get("input_files"),
+                exclude_files=excl_shot_deps,
+            )
 
             compiled_events = []
             for ev in shot.get("events", []):
@@ -260,7 +483,9 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "ui_source": ui_compiled[uid] if uid else None,
                 "capture_script_sha256": cap_script_sha,
                 "camera_plan_sha256": cam_plan_sha,
+                "camera_engine_sha256": cam_engine_sha,
                 "ui_choreography_sha256": ui_choreo_sha,
+                "dependencies_sha256": shot_deps_sha,
                 "resolution": film["resolution"],
                 "fps": fps,
             }
@@ -282,8 +507,11 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "capture_script_sha256": cap_script_sha,
                 "camera_plan_rel": cam_plan_rel,
                 "camera_plan_sha256": cam_plan_sha,
+                "camera_plan_audit": cam_plan_audit,
                 "ui_choreography_rel": ui_choreo_rel,
                 "ui_choreography_sha256": ui_choreo_sha,
+                "dependencies": shot_deps,
+                "dependencies_sha256": shot_deps_sha,
                 "camera": shot.get("camera", {}),
                 "events": compiled_events,
                 "ui_bindings": [],
@@ -369,6 +597,14 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         if not ov_html.exists():
             raise FileNotFoundError(f"Overlay '{oid}' HTML not found: {ov_html}")
         ov_html_sha = sha256_file(ov_html)
+        ov_deps, ov_deps_sha = _collect_dependency_digests(
+            [ov_html],
+            static_root=None,
+            project_root=project_root,
+            out_dir=out_dir,
+            explicit_patterns=ov.get("dependencies") or ov.get("watch_files"),
+            exclude_files={ov_html},
+        )
         ov_copy = copy_data.get("overlays", {}).get(oid, {})
         plate_sid = ov.get("plate_shot_id")
         if plate_sid and plate_sid not in shot_by_id:
@@ -389,6 +625,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "id": oid,
             "kind": ov["kind"],
             "html_sha256": ov_html_sha,
+            "dependencies_sha256": ov_deps_sha,
             "copy": ov_copy,
             "product_specs": specs_data,
             "duration_frames": dur,
@@ -402,6 +639,8 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "description": ov.get("description", ""),
             "html_rel": rel_posix(ov_html, project_root),
             "html_sha256": ov_html_sha,
+            "dependencies": ov_deps,
+            "dependencies_sha256": ov_deps_sha,
             "plate_shot_id": plate_sid,
             "duration_frames": dur,
             "duration_sec": round(dur / fps, 4),
@@ -617,6 +856,14 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     plan_file = out_dir / "edit-plan.json"
     plan_file.write_text(json.dumps(plan, indent=2, ensure_ascii=False), encoding="utf-8")
+    for s in compiled_shots:
+        ca = s.get("camera_plan_audit")
+        if ca and ca.get("status") in ("REVIEW", "FAIL"):
+            print(f"[plan] [{ca['status']}] shot '{s['id']}' camera_plan '{s.get('camera_plan_rel')}':")
+            for item in (ca.get("review_items") or []):
+                print(f"  - {item.get('target_id')} [{item.get('field')}]: {item.get('message')}")
+            for iss in (ca.get("issues") or []):
+                print(f"  - ISSUE: {iss}")
     return plan
 
 

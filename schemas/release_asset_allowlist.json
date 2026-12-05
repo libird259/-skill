@@ -6,7 +6,11 @@
   },
   "approved_public_samples": {
     "wavetrim_24s_1080p60_bt709.mp4": {
-      "sha256": "483c7ed44645406862d7d885d5216b29d24a3138688612a8a3b64f3d022cf74b",
+      "sha256": "58e6732c7c2100d3f2c32c2208e74fea8097667cfff04f3f874aa92663c7f2e3",
+      "allowed_sha256s": [
+        "58e6732c7c2100d3f2c32c2208e74fea8097667cfff04f3f874aa92663c7f2e3",
+        "483c7ed44645406862d7d885d5216b29d24a3138688612a8a3b64f3d022cf74b"
+      ],
       "audio_clearance": "original_synthesized_redistributable_mit"
     },
     "snowtuft_fan_8s_foley_only_1080p60_bt709.mp4": {

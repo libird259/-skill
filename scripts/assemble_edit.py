@@ -138,8 +138,24 @@ def _assert_seq_exists(seq_dir: Path, pattern_fmt: str, start_num: int, count: i
 
 def video_clips_cache_key(plan: dict, clean_plate: bool = False) -> str:
     ed = plan["edit"]
+    shot_by_id = {s["id"]: s for s in plan.get("shots", [])}
+    ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
+    clip_sigs = []
+    for cl in ed["clips"]:
+        sig = dict(cl)
+        if cl.get("source_kind") == "overlay":
+            ov = ov_by_id.get(cl["source_id"], {})
+            plate_sid = ov.get("plate_shot_id")
+            if clean_plate and plate_sid:
+                sig["source_cache_key"] = None
+            sig["plate_shot_id"] = plate_sid
+            sig["plate_shot_cache_key"] = shot_by_id.get(plate_sid, {}).get("cache_key") if plate_sid else None
+            sig["matte_cache_key"] = None if clean_plate else ov.get("matte_cache_key")
+            sig["overlay_kind"] = ov.get("kind")
+            sig["background_color"] = ov.get("background_color")
+        clip_sigs.append(sig)
     payload = {
-        "clips": ed["clips"],
+        "clips": clip_sigs,
         "fps": int(plan["fps"]),
         "resolution": plan["resolution"],
         "color_chain": "rgb_to_bt709_tv_vui4_v2",

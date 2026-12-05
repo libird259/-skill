@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import math
+import shutil
 import struct
 import subprocess
 import sys
@@ -748,11 +749,25 @@ def run_qa(
             if cur_vkey != exp_vkey:
                 c_errs.append(f"stale video cache: video_only.cache_key='{cur_vkey}' != expected '{exp_vkey}'")
         if project_path and project_path.exists():
+            proj_root_g8 = project_path.resolve().parent
             cur_film_sha = sha256_file(project_path)
             if cur_film_sha != plan.get("film_sha256"):
                 c_errs.append(
                     f"film.json modified since edit-plan.json was compiled (plan={plan.get('film_sha256', '')[:12]} vs disk={cur_film_sha[:12]})"
                 )
+            for uid, uspec in (plan.get("ui_sources") or {}).items():
+                h_rel = uspec.get("html_rel")
+                if h_rel and (proj_root_g8 / h_rel).exists() and sha256_file(proj_root_g8 / h_rel) != uspec.get("html_sha256"):
+                    c_errs.append(f"ui_source '{uid}' HTML ({h_rel}) modified on disk since compile_plan")
+                for dep in (uspec.get("dependencies") or []):
+                    dp = proj_root_g8 / dep["path"]
+                    if dp.exists() and sha256_file(dp) != dep["sha256"]:
+                        c_errs.append(f"ui_source '{uid}' dependency '{dep['path']}' modified on disk since compile_plan")
+            for s in (plan.get("shots") or []):
+                for dep in (s.get("dependencies") or []):
+                    dp = proj_root_g8 / dep["path"]
+                    if dp.exists() and sha256_file(dp) != dep["sha256"]:
+                        c_errs.append(f"shot '{s['id']}' dependency '{dep['path']}' modified on disk since compile_plan")
 
         add_gate(
             "cache_freshness_and_manifest_integrity",
@@ -1278,15 +1293,19 @@ def run_qa(
                             s_ratio = round(s_act / len(s_diffs), 3)
                             src_audit = {
                                 "source_dir": str(sdir),
+                                "container_fps": fps,
                                 "active": s_act,
                                 "total_steps": len(s_diffs),
                                 "active_ratio": s_ratio,
+                                "active_change_ratio": s_ratio,
+                                "active_change_pct": round(s_ratio * 100.0, 1),
                                 "effective_hz": round(s_ratio * fps, 1),
+                                "estimated_change_rate_hz": round(s_ratio * fps, 1),
                                 "sample_diffs": s_diffs[:12],
                             }
                             if cadence == "continuous_60hz" and s_ratio < min_active_ratio:
                                 mw_fails.append(
-                                    f"'{lbl}' source UI sequence shows low-Hz stutter (~{s_ratio*fps:.1f} Hz, active={s_act}/{len(s_diffs)})"
+                                    f"'{lbl}' source UI sequence shows low-Hz stutter (container={fps}fps, active={s_act}/{len(s_diffs)} [{round(s_ratio*100,1)}%], est_change_rate={s_ratio*fps:.1f}Hz)"
                                 )
                                 mw_times.append(ss)
 
@@ -1298,7 +1317,9 @@ def run_qa(
                 active_flags = [d > min_diff for d in diffs]
                 active_cnt = sum(1 for a in active_flags if a)
                 active_ratio = round(active_cnt / max(1, len(diffs)), 3)
+                active_pct = round(active_ratio * 100.0, 1)
                 eff_hz = round(active_ratio * fps, 1)
+                win_end = round(ss + actual_n / fps, 4)
 
                 # Longest consecutive held/duplicate run
                 max_hold = 0
@@ -1310,10 +1331,17 @@ def run_qa(
                     else:
                         cur_hold = 0
 
+                frame_by_frame_updated = (
+                    bool(active_ratio >= min_active_ratio and max_hold <= max_hold_allowed)
+                    if cadence == "continuous_60hz"
+                    else None
+                )
                 row = {
                     "label": lbl,
                     "start_sec": ss,
+                    "measurement_window_sec": [round(ss, 4), win_end],
                     "frames": actual_n,
+                    "container_fps": fps,
                     "roi": roi,
                     "align_roi": align_roi,
                     "cadence": cadence,
@@ -1321,7 +1349,13 @@ def run_qa(
                     "active_steps": active_cnt,
                     "total_steps": len(diffs),
                     "active_ratio": active_ratio,
+                    "active_change_ratio": active_ratio,
+                    "active_change_pct": active_pct,
+                    "frame_by_frame_updated": frame_by_frame_updated,
                     "effective_hz": eff_hz,
+                    "estimated_change_rate_hz": eff_hz,
+                    "metric_meaning": "estimated_change_rate_hz = active_change_ratio * container_fps (measures ROI pixel updates only; distinct from container_fps and speed-curve conformance)",
+                    "speed_curve_intent_note": "Cadence check verifies frame-to-frame ROI pixel updates only; speed-curve timing & aesthetic ease still require trajectory_checks and 1.0x human review.",
                     "max_hold_run": max_hold,
                     "sample_diffs": diffs[:15],
                     "sample_shifts": shifts[:8] if align_roi else None,
@@ -1332,7 +1366,7 @@ def run_qa(
                 if cadence == "continuous_60hz":
                     if active_ratio < min_active_ratio or max_hold > max_hold_allowed:
                         mw_fails.append(
-                            f"'{lbl}' decoded ROI cadence failed ({eff_hz} Hz, active={active_cnt}/{len(diffs)}, max_hold_run={max_hold}; align_roi={align_roi})"
+                            f"'{lbl}' decoded ROI cadence failed (window={ss:.2f}-{win_end:.2f}s, container={fps}fps, active={active_cnt}/{len(diffs)} [{active_pct}%], est_change_rate={eff_hz}Hz, max_hold_run={max_hold}; align_roi={align_roi})"
                         )
                         mw_times.append(ss)
                 elif cadence == "periodic_1hz":
@@ -1340,18 +1374,240 @@ def run_qa(
                     max_tr = int(mw.get("max_transitions", max(4, int(actual_n / fps * 3))))
                     if not (min_tr <= active_cnt <= max_tr):
                         mw_fails.append(
-                            f"'{lbl}' periodic_1hz transitions={active_cnt} outside expected [{min_tr}, {max_tr}]"
+                            f"'{lbl}' periodic_1hz transitions={active_cnt} outside expected [{min_tr}, {max_tr}] in window {ss:.2f}-{win_end:.2f}s @ {fps}fps container"
                         )
                         mw_times.append(ss)
 
+            win_descs = [
+                f"{r['label']} [window={r['measurement_window_sec'][0]:.2f}-{r['measurement_window_sec'][1]:.2f}s, container={fps}fps, active={r['active_steps']}/{r['total_steps']} ({r['active_change_pct']}%), est_change_rate={r['effective_hz']}Hz]"
+                for r in mw_rows
+            ]
             add_gate(
                 "screen_motion_cadence_audit",
                 "PASS" if not mw_fails else "FAIL",
-                f"All {len(mw_rows)} declared motion/cadence window(s) passed (" + ", ".join(f"{r['label']}={r['effective_hz']}Hz" for r in mw_rows) + ")."
+                f"All {len(mw_rows)} ROI cadence window(s) passed @ {fps}fps container ("
+                + "; ".join(win_descs)
+                + "); ROI pixel updates verified — speed-curve intent still requires trajectory_checks / 1.0x human review."
                 if not mw_fails else "; ".join(mw_fails),
-                {"windows": mw_rows},
+                {
+                    "container_fps": fps,
+                    "windows": mw_rows,
+                    "human_review_note": "Estimated change rate (active_change_ratio * container_fps) confirms per-frame ROI updates, not speed-curve aesthetics; inspect at 1.0x real speed.",
+                },
                 timestamp_sec=mw_times or None,
             )
+
+    # Gate 14b (Project-Declared): Trackable Object Start / Zoom / Settle Trajectory Audit
+    traj_checks = qa_decl.get("trajectory_checks") or []
+    if traj_checks:
+        if not master_mp4.exists():
+            add_gate("object_trajectory_audit", "MISSING_EVIDENCE", "master_mp4 missing for trajectory audit", {})
+        else:
+            traj_rows = []
+            traj_fails = []
+            traj_times = []
+            for tc_cfg in traj_checks:
+                lbl = tc_cfg["label"]
+                t0 = float(tc_cfg.get("start_sec", 0.0))
+                t1 = float(tc_cfg.get("end_sec", exp_sec))
+                n_cnt = max(2, int(round((t1 - t0) * fps)) + 1)
+                raw_buf = _decode_video_window_rgb(ffmpeg, master_mp4, t0, n_cnt)
+                actual_n = len(raw_buf) // (exp_h * exp_w * 3)
+                frames_arr = raw_buf[: actual_n * exp_h * exp_w * 3].reshape(actual_n, exp_h, exp_w, 3).astype(np.float32)
+
+                roi_t = tc_cfg.get("roi", [0, 0, exp_w, exp_h])
+                rx, ry, rw, rh = [int(v) for v in roi_t]
+                rx = max(0, min(exp_w - 4, rx))
+                ry = max(0, min(exp_h - 4, ry))
+                rw = max(4, min(exp_w - rx, rw))
+                rh = max(4, min(exp_h - ry, rh))
+                patches = frames_arr[:, ry : ry + rh, rx : rx + rw, :]
+
+                min_area = int(tc_cfg.get("min_area_px", 16))
+                if tc_cfg.get("target_rgb") is not None:
+                    trgb = np.array(tc_cfg["target_rgb"], dtype=np.float32)
+                    rtol = float(tc_cfg.get("rgb_tol", 48.0))
+                    masks = np.max(np.abs(patches - trgb), axis=-1) <= rtol
+                else:
+                    luma = 0.299 * patches[..., 0] + 0.587 * patches[..., 1] + 0.114 * patches[..., 2]
+                    if tc_cfg.get("luma_max") is not None:
+                        masks = luma <= float(tc_cfg["luma_max"])
+                    else:
+                        masks = luma >= float(tc_cfg.get("luma_min", 170.0))
+
+                cxs: list[float | None] = []
+                cys: list[float | None] = []
+                diams: list[float | None] = []
+                for idx_f in range(actual_n):
+                    ys_i, xs_i = np.where(masks[idx_f])
+                    if len(xs_i) < min_area:
+                        cxs.append(None)
+                        cys.append(None)
+                        diams.append(None)
+                    else:
+                        cxs.append(float(np.mean(xs_i)) + rx)
+                        cys.append(float(np.mean(ys_i)) + ry)
+                        diams.append(math.sqrt(float(len(xs_i))))
+
+                valid_diams = [d for d in diams[: min(6, len(diams))] if d is not None]
+                base_diam = float(np.median(valid_diams)) if valid_diams else None
+                scale_ratios = [
+                    (round(d / base_diam, 4) if (d is not None and base_diam and base_diam > 0) else None)
+                    for d in diams
+                ]
+
+                move_step_px = float(tc_cfg.get("move_step_px", 1.2))
+                move_init_px = float(tc_cfg.get("move_init_px", 4.0))
+                scale_chg_tol = float(tc_cfg.get("scale_change_tol", 0.08))
+                settle_step_px = float(tc_cfg.get("settle_step_px", 0.8))
+                settle_scale_step = float(tc_cfg.get("settle_scale_step", 0.02))
+
+                step_dists = [0.0]
+                for i in range(1, actual_n):
+                    if cxs[i] is not None and cxs[i - 1] is not None:
+                        step_dists.append(math.hypot(cxs[i] - cxs[i - 1], cys[i] - cys[i - 1]))
+                    else:
+                        step_dists.append(0.0)
+
+                actual_move_start = None
+                for i in range(1, actual_n):
+                    cum = (
+                        math.hypot(cxs[i] - cxs[0], cys[i] - cys[0])
+                        if (cxs[i] is not None and cxs[0] is not None)
+                        else 0.0
+                    )
+                    if step_dists[i] >= move_step_px or cum >= move_init_px:
+                        actual_move_start = round(t0 + i / fps, 4)
+                        break
+
+                actual_scale_start = None
+                for i in range(1, actual_n - 1):
+                    sr_i = scale_ratios[i]
+                    sr_n = scale_ratios[i + 1]
+                    if sr_i is not None and sr_n is not None:
+                        if abs(sr_i - 1.0) >= scale_chg_tol and abs(sr_n - 1.0) >= scale_chg_tol:
+                            actual_scale_start = round(t0 + i / fps, 4)
+                            break
+
+                scale_steps = [0.0]
+                for i in range(1, actual_n):
+                    if scale_ratios[i] is not None and scale_ratios[i - 1] is not None:
+                        scale_steps.append(abs(scale_ratios[i] - scale_ratios[i - 1]))
+                    else:
+                        scale_steps.append(0.0)
+
+                last_active_idx = 0
+                for i in range(1, actual_n):
+                    if step_dists[i] > settle_step_px or scale_steps[i] > settle_scale_step:
+                        last_active_idx = i
+                actual_settle_sec = round(t0 + last_active_idx / fps, 4)
+
+                early_max_scale_dev = None
+                if tc_cfg.get("expected_scale_start_sec") is not None:
+                    exp_zs = float(tc_cfg["expected_scale_start_sec"])
+                    cut_i = max(1, min(actual_n, int(round((exp_zs - t0) * fps))))
+                    devs = [abs(r - 1.0) for r in scale_ratios[:cut_i] if r is not None]
+                    if devs:
+                        early_max_scale_dev = round(max(devs), 4)
+
+                row_t = {
+                    "label": lbl,
+                    "window_sec": [t0, t1],
+                    "frames_checked": actual_n,
+                    "container_fps": fps,
+                    "baseline_diam_px": round(base_diam, 2) if base_diam else None,
+                    "actual_move_start_sec": actual_move_start,
+                    "actual_scale_start_sec": actual_scale_start,
+                    "actual_settle_sec": actual_settle_sec,
+                    "early_max_scale_deviation": early_max_scale_dev,
+                    "end_scale_ratio": next((r for r in reversed(scale_ratios) if r is not None), None),
+                }
+                traj_rows.append(row_t)
+
+                if tc_cfg.get("expected_move_start_sec") is not None:
+                    exp_ms = float(tc_cfg["expected_move_start_sec"])
+                    tol_ms = float(tc_cfg.get("move_start_tol_sec", 0.25))
+                    if actual_move_start is None or abs(actual_move_start - exp_ms) > tol_ms:
+                        traj_fails.append(f"'{lbl}' move start {actual_move_start}s != expected {exp_ms}s (±{tol_ms}s)")
+                        traj_times.append(actual_move_start if actual_move_start is not None else t0)
+
+                if tc_cfg.get("expected_scale_start_sec") is not None:
+                    exp_ss = float(tc_cfg["expected_scale_start_sec"])
+                    tol_ss = float(tc_cfg.get("scale_start_tol_sec", 0.20))
+                    if actual_scale_start is None or abs(actual_scale_start - exp_ss) > tol_ss:
+                        traj_fails.append(f"'{lbl}' scale/zoom start {actual_scale_start}s != expected {exp_ss}s (±{tol_ss}s; early_max_dev={early_max_scale_dev})")
+                        traj_times.append(actual_scale_start if actual_scale_start is not None else exp_ss)
+
+                if tc_cfg.get("expected_settle_sec") is not None:
+                    exp_st = float(tc_cfg["expected_settle_sec"])
+                    tol_st = float(tc_cfg.get("settle_tol_sec", 0.20))
+                    if abs(actual_settle_sec - exp_st) > tol_st:
+                        traj_fails.append(f"'{lbl}' settle time {actual_settle_sec}s != expected {exp_st}s (±{tol_st}s)")
+                        traj_times.append(actual_settle_sec)
+
+            add_gate(
+                "object_trajectory_audit",
+                "PASS" if not traj_fails else "FAIL",
+                f"Verified {len(traj_rows)} trackable object trajectory window(s) ("
+                + "; ".join(f"{r['label']}: move@{r['actual_move_start_sec']}s, zoom@{r['actual_scale_start_sec']}s, settle@{r['actual_settle_sec']}s" for r in traj_rows)
+                + "); aesthetic smoothness remains 1.0x human-reviewed."
+                if not traj_fails else "; ".join(traj_fails),
+                {
+                    "trajectories": traj_rows,
+                    "human_review_note": "Trajectory audit checks start/zoom/settle timestamps quantitatively; ease aesthetics still require 1.0x real-speed human review.",
+                },
+                timestamp_sec=traj_times or None,
+            )
+
+    # Gate 14c (Project-Declared Camera Plans): Director Motion Contract Audit (surfaces REVIEW with shot & field names)
+    cam_shots = [s for s in (plan.get("shots") or []) if s.get("camera_plan_rel") or s.get("camera_plan_audit")]
+    if cam_shots:
+        node_bin = shutil.which("node")
+        cam_script = SCRIPT_DIR / "software_camera.mjs"
+        proj_root = Path(plan.get("project_root", "")) if plan.get("project_root") else None
+        cam_rows = []
+        cam_fails = []
+        cam_reviews = []
+        for cs in cam_shots:
+            audit_doc = None
+            cp_rel = cs.get("camera_plan_rel")
+            cp_file = (proj_root / cp_rel).resolve() if (proj_root and cp_rel) else None
+            if cp_file and cp_file.exists() and node_bin and cam_script.exists():
+                proc = subprocess.run(
+                    [node_bin, str(cam_script), "--plan", str(cp_file), "--fps", str(fps), "--frames", str(cs["duration_frames"]), "--audit"],
+                    capture_output=True, text=True, encoding="utf-8",
+                )
+                if proc.stdout.strip():
+                    audit_doc = json.loads(proc.stdout)
+            if audit_doc is None:
+                audit_doc = cs.get("camera_plan_audit")
+            if audit_doc is None:
+                cam_reviews.append(f"shot '{cs['id']}' camera_plan '{cp_rel}': unable to run audit (no node/cached audit)")
+                continue
+
+            cam_rows.append({"shot_id": cs["id"], "camera_plan_rel": cp_rel, "audit": audit_doc})
+            for iss in (audit_doc.get("issues") or []):
+                cam_fails.append(f"shot '{cs['id']}' ({cp_rel}): {iss}")
+            for r_item in (audit_doc.get("review_items") or []):
+                cam_reviews.append(
+                    f"shot '{cs['id']}' -> {r_item.get('target_id')} [{r_item.get('field')}]: {r_item.get('message')}"
+                )
+            if not audit_doc.get("review_items") and audit_doc.get("warnings"):
+                for w in audit_doc["warnings"]:
+                    cam_reviews.append(f"shot '{cs['id']}': {w}")
+
+        dm_status = "FAIL" if cam_fails else ("REVIEW" if cam_reviews else "PASS")
+        add_gate(
+            "director_motion_contract_audit",
+            dm_status,
+            f"All {len(cam_rows)} camera plan(s) have complete finite motion_contract + 3-question storyboard fields."
+            if dm_status == "PASS" else "; ".join(cam_fails + cam_reviews),
+            {
+                "camera_plans": cam_rows,
+                "human_review_note": "Verify any REVIEW items above by adding missing motion_contract fields or adjusting out-of-range timestamps.",
+            },
+            required=True,
+        )
 
     # Gate 15 (Project-Declared): Same-Gain Before/After Audio Audit (catches +3 dB sneak boost on lossless WAV & decoded AAC!)
     sga = qa_decl.get("same_gain_audit") or {}

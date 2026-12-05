@@ -44,10 +44,13 @@ def verify_release_dir(rel_dir: Path, allowlist_path: Path) -> tuple[bool, list[
         if f.suffix.lower() == ".mp4":
             if f.name not in approved:
                 errors.append(f"UNAPPROVED PUBLIC MP4: {f.name} ({h[:16]}...) not listed in approved_public_samples!")
-            elif approved[f.name]["sha256"] != h:
-                errors.append(
-                    f"PUBLIC MP4 HASH MISMATCH: {f.name} actual={h} != approved={approved[f.name]['sha256']}"
-                )
+            else:
+                entry = approved[f.name]
+                ok_hashes = set(entry.get("allowed_sha256s") or [entry["sha256"]])
+                if h not in ok_hashes:
+                    errors.append(
+                        f"PUBLIC MP4 HASH MISMATCH: {f.name} actual={h} not in approved {sorted(ok_hashes)}"
+                    )
 
     # 2. Scan Skill ZIP for any unapproved audio/video files
     zips = sorted(rel_dir.glob("apple-product-film-*.zip"))

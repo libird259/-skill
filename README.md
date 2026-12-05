@@ -64,8 +64,11 @@
    - **分镜时按需借镜头语法**：不搬运上游 TSX 代码，按“起点看哪里 → 途中揭示什么 → 落点看清什么”参考卡片（如 `timeline-travel.md`）并用产品自身设计 token 适配。
    - **交付后可视化改图层**：`film.py export-workbench` 与 `film.py export-jianying` 直接从 `edit-plan.json` 输出**无字底片 + 可编辑标题层 + 独立音轨 + 烘焙/可编辑边界清单**；未安装工作台或剪映时标准流程完全独立可用。
 5. **纯软件独立相机轨道与四层分离编排（`scripts/software_camera.mjs`）**
+   - 前期策划先回答核心三问：**“这条片给谁看？他原来遇到了什么麻烦？哪一刻能让他亲自看见或听见产品带来的差别？”** 不写死固定镜头数、片长或真人场景。
    - 将**相机（`camera_plan.json`）**、**光标/手势**、**UI 对象（`ui_choreography.json`）**与**状态/文案层**拆开独立导演，内置 5 种软件运镜模式（推近目标 `push_in_target`、沿对象跟拍 `follow_subject`、操作端移向结果端 `control_to_result`、固定近景看变化 `locked_closeup`、轻透视展示空间 `light_perspective`）。
-   - 空间路径（`linear`/`arc`/`catmull_rom`）与速度曲线（`asym_cruise`/`precision_dock`/`linear`/`hold`）解耦并支持 `--audit` 拦截“过关键帧就刹车”；相机/光标/UI 运动模糊分别控制并在读字、波形峰值与落位时强制归零；WaveTrim 通过 6.5s A/B 同速同原声对照验证了“推近收稳 → 精剪绝对锁镜 → 过缝后拉回”的实战法则。
+   - 空间路径（`linear`/`arc`/`catmull_rom`）与速度曲线（`fluid_drift_chase_brake`/`fast_open_long_settle`/`asym_cruise`/`precision_dock`/`linear`/`hold`）及独立缩放窗（`zoom_window` / `zoom_speed_profile`）彻底解耦；运动段（含分段与路点计划）须声明 4 字段 `motion_contract`，缺失或时间越界在 CLI 与 QA 报告触发 `REVIEW` 并指明镜头与字段；`plan.py` 依赖图自动把外部 CSS/JS/字体/图片、采集脚本本地输入及显式 `dependencies` 纳入镜头/装配缓存键，并排除 `build/` 与临时文件。
+6. **v3.1.1 质检校准与轨迹核验**
+   - `screen_motion_cadence_audit` 明确区分**容器帧率**、**测量窗口**、**ROI 有效变化帧比例**与**估算变化率（`active_ratio × container_fps`）**，避免把变化率误当成速度曲线合格结论；支持项目声明可跟踪对象与预期轨迹（`trajectory_checks`）定量校验起动/开始缩放/收稳时刻，审美节奏仍保留原速审片环节。
 
 ---
 
@@ -139,7 +142,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：渲染契约、镜头美术规范与纯软件画布指南
 - [`examples/fan/`](./examples/fan/ASSETS.md)：8 秒智能风扇软硬联动示例（保留旧 `v3.0` 契约零改动兼容）
-- [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md)：18 秒 `WaveTrim` 纯软件桌面波形音频剪辑器示例（零 Blender、可交互网页应用、同增益直通）
+- [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md)：24 秒 `WaveTrim` 纯软件桌面波形音频剪辑器示例（零 Blender、可交互网页应用、同增益直通、真实 PCM 波峰收束品牌落版）
 
 ## 环境要求与上游致谢
 
