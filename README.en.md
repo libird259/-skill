@@ -1,4 +1,4 @@
-# `apple-product-film` v3.2.0 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.2.1 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -69,8 +69,9 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
    - `screen_motion_cadence_audit` separates **container framerate**, **measurement window**, **active ROI change ratio**, and **estimated change rate (`active_ratio * container_fps`)** from speed-curve conformance. Optional `trajectory_checks` verify when tracked targets begin translating, start zooming, and settle in decoded frames, keeping ease aesthetics in `1.0x` human review.
 7. **Pre-Storyboard Creative Selection: "One Selling Point, Three Approaches" ([`references/creative_approaches.md`](./references/creative_approaches.md))**
    - Adds a structured creative step between product evidence inspection and the 4-keyframe gate: propose 3 substantively different 3-sentence concepts sharing the same feature and **same available asset pool (all 3 directly executable)**, choose one with concrete trade-off reasoning in `creative_brief.json` (including *result first*, **action relay**, *sound first*, and *same-scene return*), and verify via `creative_brief_contract`.
-8. **v3.2.0 Apple Optical Zoom, WWDC Spring Physics & 2.5D Glass Depth ([`scripts/software_camera.mjs`](./scripts/software_camera.mjs))**
-   - Defaults zoom interpolation to **optical exponential scale (`scale_mode: "exponential"`)**, adds analytical WWDC18/23 damped spring curves (`apple_keynote_settle`, `apple_smooth`, `apple_snappy`, `apple_spring`), 4–6 frame zoom/pan axis stagger, and `evaluateCameraParallax` 2.5D glass-bezel catchlight/parallax telemetry (strictly returning to `0° / 0 px/s` on holds).
+8. **v3.2.x Apple Optical Zoom, WWDC Spring Physics, 2.5D Depth & Guard Hardening ([`scripts/software_camera.mjs`](./scripts/software_camera.mjs))**
+   - Defaults zoom interpolation to **optical exponential scale (`scale_mode: "exponential"`)**, adds analytical damped harmonic curves citing WWDC18 Session 803 & WWDC23 Session 10158 (`apple_keynote_settle`, `apple_smooth`, `apple_snappy`, `apple_spring`), explicit `zoom_window` or duration-proportional `stagger_ratio`, and `evaluateCameraParallax` 2.5D catchlight/parallax telemetry (strictly returning to `0° / 0 px/s` on holds);
+   - Hardens `creative_brief_contract` to re-verify on-disk `available_assets` presence at QA time (explicitly bounding its scope vs. 1.0x human semantic review), and expands `plan.py` dependency exclusions for `.next`/`.nuxt`/`.vite`/`_site`/`_build`/`.turbo` plus project `exclude_dirs`.
 
 ---
 

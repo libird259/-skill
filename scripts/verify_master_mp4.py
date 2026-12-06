@@ -1705,7 +1705,7 @@ def run_qa(
                 timestamp_sec=[float(sga["after_voiced_sec"][0]), float(sga["after_voiced_sec"][1])] if sg_fails else None,
             )
 
-    # Gate 16 (Project-Declared Creative Brief): Evidence + Three Approaches + Director Selection Audit
+    # Gate 16 (Project-Declared Creative Brief): Evidence + Three Approaches + On-Disk Asset Presence Audit
     cb = plan.get("creative_brief")
     if isinstance(cb, dict):
         cb_reviews = []
@@ -1714,6 +1714,27 @@ def run_qa(
             val = ev.get(req_ev)
             if not isinstance(val, str) or not val.strip():
                 cb_reviews.append(f"evidence.{req_ev} missing/empty")
+
+        proj_root = Path(plan["project_root"]) if plan.get("project_root") else None
+        avail_assets = ev.get("available_assets")
+        checked_assets = 0
+        if isinstance(avail_assets, dict) and proj_root is not None:
+            for ak, ainfo in sorted(avail_assets.items()):
+                if not isinstance(ainfo, dict):
+                    continue
+                files_list = ainfo.get("files")
+                if not isinstance(files_list, list):
+                    continue
+                for rel_f in files_list:
+                    rel_s = str(rel_f or "").strip()
+                    if not rel_s:
+                        continue
+                    checked_assets += 1
+                    fp = (proj_root / rel_s).resolve()
+                    if not fp.exists() or not fp.is_file():
+                        cb_reviews.append(
+                            f"evidence.available_assets.{ak} missing file on disk: '{rel_s}' (same-asset executability is stale)"
+                        )
 
         sel_mode = cb.get("selection_mode", "three_options_autonomous")
         opts = cb.get("options") or []
@@ -1759,12 +1780,15 @@ def run_qa(
         add_gate(
             "creative_brief_contract",
             cb_status,
-            f"Verified creative_brief ({sel_mode}, {len(opts)} option(s), selected='{dec.get('selected_option_id')}')."
+            f"Verified creative_brief schema, {len(opts)} executable option(s), and {checked_assets} declared asset file(s) on disk ({sel_mode}, selected='{dec.get('selected_option_id')}'); semantic video-to-option fidelity remains 1.0x human/blind-reviewed."
             if cb_status == "PASS" else "; ".join(cb_reviews),
             {
                 "selection_mode": sel_mode,
                 "option_ids": [o.get("id") for o in opts] if isinstance(opts, list) else [],
                 "selected_option_id": dec.get("selected_option_id"),
+                "checked_asset_files": checked_assets,
+                "verification_scope": "schema_completeness_and_on_disk_asset_existence_only",
+                "human_review_note": "Machine QA verifies brief completeness and on-disk asset presence at QA time; verifying that rendered video shots actually realize the chosen approach remains 1.0x human/blind-reviewed.",
                 "review_reasons": cb_reviews,
             },
             required=True,

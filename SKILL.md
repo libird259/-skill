@@ -12,7 +12,7 @@ description: >-
   and Windows JianYing drafts.
 ---
 
-# `apple-product-film` v3.2.0 — Unified Hardware, Software & Hybrid 60fps Product Film Skill
+# `apple-product-film` v3.2.1 — Unified Hardware, Software & Hybrid 60fps Product Film Skill
 
 Produce **1080p 60fps BT.709 keynote-caliber product films** through **one unified public CLI (`scripts/film.py`)**, one shared frame clock (`60/1 fps`, `48000 Hz`, exact `800 samples/frame`), one contract (`edit-plan.json` + `edit_frame_map.json`), and one tri-state QA engine (`PASS / REVIEW / FAIL`).
 

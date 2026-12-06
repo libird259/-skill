@@ -24,6 +24,7 @@ ALL_SHOT_KINDS = (*HARDWARE_SHOT_KINDS, "web_capture", "native_capture")
 
 EXCLUDED_DIR_NAMES = {
     "build", "out", "dist", "__pycache__", ".git", "node_modules", ".cache", ".tmp", ".pytest_cache",
+    ".next", ".nuxt", ".svelte-kit", ".vite", "_site", "_build", ".turbo", ".parcel-cache", ".output",
 }
 EXCLUDED_PREFIXES = (".chrome_", ".cdp_60fps_")
 EXCLUDED_FILE_NAMES = {"edit-plan.json", "render_metrics.json"}
@@ -55,7 +56,12 @@ def rel_posix(path: Path, base: Path) -> str:
         return path.resolve().as_posix()
 
 
-def _is_ignored_dep_path(path: Path, project_root: Path, out_dir: Path | None) -> bool:
+def _is_ignored_dep_path(
+    path: Path,
+    project_root: Path,
+    out_dir: Path | None,
+    extra_excluded_dirs: set[str] | None = None,
+) -> bool:
     rp = path.resolve()
     if out_dir is not None:
         ro = out_dir.resolve()
@@ -65,8 +71,9 @@ def _is_ignored_dep_path(path: Path, project_root: Path, out_dir: Path | None) -
         rel_parts = rp.relative_to(project_root.resolve()).parts
     except ValueError:
         rel_parts = rp.parts
+    excluded_dirs = EXCLUDED_DIR_NAMES if not extra_excluded_dirs else (EXCLUDED_DIR_NAMES | extra_excluded_dirs)
     for part in rel_parts[:-1]:
-        if part in EXCLUDED_DIR_NAMES or part.startswith(EXCLUDED_PREFIXES):
+        if part in excluded_dirs or part.startswith(EXCLUDED_PREFIXES):
             return True
     name = rp.name
     if name in EXCLUDED_FILE_NAMES:
@@ -84,6 +91,7 @@ def _resolve_local_ref(
     static_root: Path | None,
     project_root: Path,
     out_dir: Path | None,
+    extra_excluded_dirs: set[str] | None = None,
 ) -> Path | None:
     s = ref.strip()
     if not s or s.startswith(("#", "//", "http://", "https://", "data:", "blob:", "mailto:", "javascript:", "__")):
@@ -116,7 +124,7 @@ def _resolve_local_ref(
             continue
         if not (rc.is_relative_to(p_root) or (s_root is not None and rc.is_relative_to(s_root))):
             continue
-        if rc.exists() and rc.is_file() and not _is_ignored_dep_path(rc, project_root, out_dir):
+        if rc.exists() and rc.is_file() and not _is_ignored_dep_path(rc, project_root, out_dir, extra_excluded_dirs):
             return rc
     return None
 
@@ -150,6 +158,7 @@ def _expand_explicit_deps(
     patterns: list[str] | None,
     project_root: Path,
     out_dir: Path | None,
+    extra_excluded_dirs: set[str] | None = None,
 ) -> list[Path]:
     found: list[Path] = []
     for raw in patterns or []:
@@ -165,11 +174,11 @@ def _expand_explicit_deps(
                 rc = c.resolve()
             except OSError:
                 continue
-            if rc.is_file() and not _is_ignored_dep_path(rc, project_root, out_dir):
+            if rc.is_file() and not _is_ignored_dep_path(rc, project_root, out_dir, extra_excluded_dirs):
                 found.append(rc)
-            elif rc.is_dir() and not _is_ignored_dep_path(rc, project_root, out_dir):
+            elif rc.is_dir() and not _is_ignored_dep_path(rc, project_root, out_dir, extra_excluded_dirs):
                 for sub in sorted(rc.rglob("*")):
-                    if sub.is_file() and not _is_ignored_dep_path(sub, project_root, out_dir):
+                    if sub.is_file() and not _is_ignored_dep_path(sub, project_root, out_dir, extra_excluded_dirs):
                         found.append(sub.resolve())
     return found
 
@@ -181,25 +190,26 @@ def _collect_dependency_digests(
     out_dir: Path | None,
     explicit_patterns: list[str] | None = None,
     exclude_files: set[Path] | None = None,
+    extra_excluded_dirs: set[str] | None = None,
 ) -> tuple[list[dict], str]:
     """Deterministically resolve and digest frontend + capture-script + explicit dependencies."""
     excl = {p.resolve() for p in (exclude_files or set())}
     visited: set[Path] = set()
     queue: list[Path] = [p.resolve() for p in entry_files if p.exists() and p.is_file()]
-    explicit_resolved = _expand_explicit_deps(explicit_patterns, project_root, out_dir)
+    explicit_resolved = _expand_explicit_deps(explicit_patterns, project_root, out_dir, extra_excluded_dirs)
     for ep in explicit_resolved:
         queue.append(ep)
 
     collected: dict[str, str] = {}
     while queue:
         cur = queue.pop(0).resolve()
-        if cur in visited or _is_ignored_dep_path(cur, project_root, out_dir):
+        if cur in visited or _is_ignored_dep_path(cur, project_root, out_dir, extra_excluded_dirs):
             continue
         visited.add(cur)
         if cur not in excl:
             collected[rel_posix(cur, project_root)] = sha256_file(cur)
         for ref in _extract_refs_from_file(cur):
-            dep = _resolve_local_ref(ref, cur.parent, static_root, project_root, out_dir)
+            dep = _resolve_local_ref(ref, cur.parent, static_root, project_root, out_dir, extra_excluded_dirs)
             if dep is not None and dep not in visited:
                 queue.append(dep)
 
@@ -237,6 +247,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         raise ValueError(f"v3.1 contract requires 60 fps and 48000 Hz audio (got {fps} fps, {sr} Hz)")
     samples_per_frame = sr // fps  # exact 800
 
+    film_excl_dirs = {str(x).strip("/\\") for x in (film.get("exclude_dirs") or []) if str(x).strip()}
     # Load and digest optional 3D product definitions (NOT required for pure-software tracks!)
     products_compiled = {}
     for pid, rel_p in (film.get("products") or {}).items():
@@ -271,6 +282,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             if not s_dir.exists():
                 raise FileNotFoundError(f"UI source '{uid}' static_root missing: {s_dir}")
             static_rel = rel_posix(s_dir, project_root)
+        ui_excl = film_excl_dirs | {str(x).strip("/\\") for x in (uspec.get("exclude_dirs") or []) if str(x).strip()}
         ui_deps, ui_deps_sha = _collect_dependency_digests(
             [html_file],
             static_root=s_dir,
@@ -278,6 +290,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             out_dir=out_dir,
             explicit_patterns=uspec.get("dependencies") or uspec.get("watch_files"),
             exclude_files={html_file},
+            extra_excluded_dirs=ui_excl,
         )
         ui_compiled[uid] = {
             **uspec,
@@ -457,6 +470,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 (project_root / ui_compiled[uid]["static_root_rel"]).resolve()
                 if (uid and ui_compiled[uid].get("static_root_rel")) else None
             )
+            shot_excl = film_excl_dirs | {str(x).strip("/\\") for x in (shot.get("exclude_dirs") or []) if str(x).strip()}
             shot_deps, shot_deps_sha = _collect_dependency_digests(
                 [cap_script_path] if cap_script_path else [],
                 static_root=ui_sroot,
@@ -464,6 +478,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 out_dir=out_dir,
                 explicit_patterns=shot.get("dependencies") or shot.get("watch_files") or shot.get("input_files"),
                 exclude_files=excl_shot_deps,
+                extra_excluded_dirs=shot_excl,
             )
 
             compiled_events = []
@@ -615,6 +630,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             out_dir=out_dir,
             explicit_patterns=ov.get("dependencies") or ov.get("watch_files"),
             exclude_files={ov_html},
+            extra_excluded_dirs=film_excl_dirs,
         )
         ov_copy = copy_data.get("overlays", {}).get(oid, {})
         plate_sid = ov.get("plate_shot_id")

@@ -33,6 +33,11 @@
       "type": "string",
       "description": "Optional path to creative_brief.json recording product evidence, 3 distinct approaches, and director selection."
     },
+    "exclude_dirs": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Optional additional directory names to exclude from dependency hashing when static_root '.' is used alongside non-standard generators."
+    },
     "product_specs_path": { "type": "string" },
     "ui_sources": {
       "type": "object",

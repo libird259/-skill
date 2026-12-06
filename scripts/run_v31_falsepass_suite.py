@@ -879,6 +879,102 @@ window.__FILM_SET_FRAME__ = async () => {
         "qa_gate_summary": g12_dm["summary"],
     }
 
+    # ------------------------------------------------------------------
+    # Case 13: Creative Brief Contract (4 approach tags + stale asset + unexecutable + <3 options)
+    # ------------------------------------------------------------------
+    c13_root = out_root / "case13_creative_brief"
+    if c13_root.exists():
+        shutil.rmtree(c13_root)
+    c13_proj = c13_root / "proj"
+    c13_proj.mkdir(parents=True, exist_ok=True)
+    real_asset = c13_proj / "app" / "index.html"
+    real_asset.parent.mkdir(parents=True, exist_ok=True)
+    real_asset.write_text("<html><body>demo</body></html>", encoding="utf-8")
+
+    valid_cb = {
+        "schema_version": "3.1",
+        "product_name": "FixtureApp",
+        "track": "software",
+        "selection_mode": "three_options_autonomous",
+        "evidence": {
+            "who": "Editors",
+            "pain": "Hard to spot change",
+            "proof_moment": "0.5s pulse",
+            "core_selling_point": "Instant state lock",
+            "available_assets": {
+                "app_ui": {"kind": "web_capture", "files": ["app/index.html"]},
+            },
+        },
+        "options": [
+            {
+                "id": "opt_result", "title": "Result First", "approach_tag": "result_first",
+                "executable_with_available_assets": True, "difference_axes": ["reveal_order"],
+                "first_impression": "A", "value_action": "B", "lasting_impression": "C", "key_asset_dependency": "app/index.html",
+            },
+            {
+                "id": "opt_relay", "title": "Action Relay", "approach_tag": "action_relay",
+                "executable_with_available_assets": True, "difference_axes": ["opening_perspective", "reveal_order"],
+                "first_impression": "A", "value_action": "B", "lasting_impression": "C", "key_asset_dependency": "app/index.html",
+            },
+            {
+                "id": "opt_sound", "title": "Sound First", "approach_tag": "sound_first",
+                "executable_with_available_assets": True, "difference_axes": ["opening_perspective"],
+                "first_impression": "A", "value_action": "B", "lasting_impression": "C", "key_asset_dependency": "app/index.html",
+            },
+            {
+                "id": "opt_return", "title": "Same Scene Return", "approach_tag": "same_scene_return",
+                "executable_with_available_assets": True, "difference_axes": ["proof_mechanism"],
+                "first_impression": "A", "value_action": "B", "lasting_impression": "C", "key_asset_dependency": "app/index.html",
+            },
+        ],
+        "decision": {
+            "selected_option_id": "opt_relay",
+            "why_selected": "Best causal clarity.",
+            "rejected_tradeoffs": {
+                "opt_result": "Less causal linkage.",
+                "opt_sound": "Audio secondary here.",
+                "opt_return": "Less mobile scale contrast.",
+            },
+        },
+    }
+
+    def _run_c13_variant(vname: str, cb_obj: dict) -> tuple[str, str, str]:
+        vb = c13_root / f"build_{vname}"
+        shutil.copytree(c2_build, vb)
+        vp = json.loads((vb / "edit-plan.json").read_text(encoding="utf-8"))
+        vp["project_root"] = str(c13_proj)
+        vp["creative_brief"] = cb_obj
+        (vb / "edit-plan.json").write_text(json.dumps(vp, indent=2), encoding="utf-8")
+        vr = qa_mod.run_qa(out_dir=vb, report_dir=reports_dir, case_label=f"v32_13_{vname}", save_locating_frames=False)
+        vg = next(g for g in vr["gates"] if g["gate_id"] == "creative_brief_contract")
+        return vr["overall_status"], vg["status"], vg["summary"]
+
+    st_ok = _run_c13_variant("all_4_valid", json.loads(json.dumps(valid_cb)))
+    cb_unexec = json.loads(json.dumps(valid_cb))
+    cb_unexec["options"][2]["executable_with_available_assets"] = False
+    st_unexec = _run_c13_variant("unexecutable", cb_unexec)
+
+    cb_stale = json.loads(json.dumps(valid_cb))
+    cb_stale["evidence"]["available_assets"]["app_ui"]["files"] = ["app/deleted_missing.html"]
+    st_stale = _run_c13_variant("stale_asset", cb_stale)
+
+    cb_few = json.loads(json.dumps(valid_cb))
+    cb_few["options"] = cb_few["options"][:2]
+    st_few = _run_c13_variant("too_few", cb_few)
+
+    c13_ok = (
+        st_ok[0] == "PASS" and st_ok[1] == "PASS"
+        and st_unexec[0] == "REVIEW" and st_unexec[1] == "REVIEW"
+        and st_stale[0] == "REVIEW" and st_stale[1] == "REVIEW" and "missing file on disk" in st_stale[2]
+        and st_few[0] == "REVIEW" and st_few[1] == "REVIEW"
+    )
+    results["13_creative_brief_4_approaches_and_stale_asset"] = {
+        "expected": "PASS_AND_REVIEW",
+        "actual": "PASS_AND_REVIEW" if c13_ok else f"MISMATCH(ok={st_ok[:2]},unexec={st_unexec[:2]},stale={st_stale[:2]},few={st_few[:2]})",
+        "matched": c13_ok,
+        "subchecks": {"all_4_valid": st_ok, "unexecutable": st_unexec, "stale_asset": st_stale, "too_few": st_few},
+    }
+
     all_ok = all(v["matched"] for v in results.values())
     summary = {"all_cases_matched_expected": all_ok, "cases": results}
     (out_root / "v31_falsepass_suite_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
