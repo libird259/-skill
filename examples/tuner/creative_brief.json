@@ -33,9 +33,9 @@
       "approach_tag": "sound_first",
       "executable_with_available_assets": true,
       "difference_axes": ["opening_perspective", "reveal_order"],
-      "first_impression": "一开片先响起明显偏低 -36.0¢ 的 D3 原声拨弦，画面只以 2.10× 微距露出暗色弧形刻度与偏在左侧的琥珀指针，暂不暴露全界面。",
-      "value_action": "稳镜微距下，持续弦音实时上扬，观众盯住琥珀指针平滑滑向零点靶心并在 ±2.0¢ 内转翠绿并显示「已对准 D3」、频闪环稳停。",
-      "lasting_impression": "锁准后平滑拉回完整调音器表盘并响起同增益准音 D3 复弹，去掉标题也能一眼认出是吉他调音器。",
+      "first_impression": "一开片先响起明显偏低 -36.0¢ 的 D3 原声拨弦，4.60× 微距只切出上弧频闪带与固定 -20/0 刻度及左偏指针，一眼看清刻线在相对错动。",
+      "value_action": "0.90–1.55s 弧线展露 D3 / -36.0¢，1.55–3.75s 稳镜锁定，观众看频闪减速并在 3.38s 真实停稳点亮「已对准 D3」，随后 3.75–4.40s 以光学指数缩放 + 2.5D 玻璃景深平滑拉回，先呈现 0.30s 平静波形基线，再在 4.70s 复弹响起时看见波形跳起而居中指针纹丝不动。",
+      "lasting_impression": "「弦又响了，指针没动」——最后一声准音复弹直接证明音已锁死，5.20s 右下角以 WWDC .snappy 弹簧轻落 PitchLock · 已对准 D3。",
       "key_asset_dependency": "48 kHz 原速拨弦滑音原声（tuner_demo_6s.wav）与 2.0× 高 DPI 微距弧形表盘。"
     },
     {

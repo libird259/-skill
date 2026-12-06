@@ -21,14 +21,14 @@
       "dpr": 2.0,
       "clock_mode": "virtual_60hz",
       "is_demo_ui": false,
-      "note": "Real locally runnable PitchLock web tuner (web_capture, zero Blender)."
+      "note": "Unmodified PitchLock web tuner captured deterministically at 60.000fps for Director Cut B."
     }
   },
   "shots": [
     {
       "id": "tuner_canvas",
       "kind": "web_capture",
-      "description": "6.00s sound-first PitchLock chromatic guitar tuner clean-plate capture at 60.000fps (zero Blender): 2.10x macro lock on flat -36c D3 pluck & smooth glide-to-lock -> pullback revealing full 6-string tuner -> steady in-tune D3 confirmation pluck.",
+      "description": "6.00s Director Cut B ('弦又响了，指针没动'): 4.20x strobe drift macro -> 2.45x lock hold showing authentic stop at 3.38s -> eyeline-matched hard cut at 4.70s repluck contrasting lively waveform with motionless needle.",
       "duration_frames": 360,
       "ui_source_id": "tuner_app",
       "capture_script": "capture_tuner_clean_plate.mjs",
@@ -40,7 +40,7 @@
     {
       "id": "tuner_brand_badge",
       "kind": "foreground_overlay",
-      "description": "Decoupled editable 32-bit transparent RGBA brand badge ('PitchLock · 已对准 D3') entering cleanly at 5.00s beside the 6-string rack.",
+      "description": "Decoupled editable 32-bit transparent RGBA brand badge ('PitchLock · 已对准 D3') entering unobtrusively at 5.20s clear of the dial and bottom waveform strip.",
       "html_path": "overlays/tuner_badge.html",
       "plate_shot_id": "tuner_canvas",
       "duration_frames": 360
@@ -48,7 +48,7 @@
   ],
   "edit": {
     "master_id": "pitchlock_tuner_6s",
-    "description": "6.00s (360f @ 60fps) sound-first chromatic tuner proof: flat -36c D3 pluck -> real-speed glide-to-emerald lock -> full workspace pullback -> in-tune confirmation pluck.",
+    "description": "6.00s (360f @ 60fps) Director Cut: strobe arc drift -> authentic stop at 3.38s -> exponential 2.5D glass pullback revealing dynamic waveform vs motionless needle at 4.70s.",
     "clips": [
       {
         "clip_id": "tuner_sound_first",
@@ -58,7 +58,7 @@
         "src_end_frame": 360,
         "intent": "software_workflow",
         "max_duration_sec": 7.0,
-        "note": "6.00s sound-first acoustic tuning arc matched to real pluck sustain and pitch glide."
+        "note": "6.00s continuous sound-and-motion arc using identical source audio track and simulated pitch curve."
       }
     ],
     "audio": {
@@ -68,39 +68,59 @@
   },
   "qa_declarations": {
     "theme": "dark",
-    "composition_probe_frames": [45, 204, 336],
+    "composition_probe_frames": [33, 108, 204, 285, 336],
     "intentional_hold_ranges_sec": [
-      [0.00, 1.85],
-      [4.65, 6.00]
+      [0.00, 0.90],
+      [4.40, 6.00]
     ],
     "motion_windows": [
       {
-        "label": "Needle smooth glide to center lock (60Hz)",
+        "label": "Beat 1->2 reveal pullback (60Hz)",
+        "start_sec": 0.96,
+        "frames": 24,
+        "roi": [200, 120, 1520, 840],
+        "align_roi": false,
+        "cadence": "continuous_60hz",
+        "min_diff": 0.25,
+        "min_active_ratio": 0.85
+      },
+      {
+        "label": "Beat 2 needle + strobe glide to stop (60Hz)",
         "start_sec": 2.00,
         "frames": 24,
-        "roi": [680, 320, 560, 260],
+        "roi": [500, 160, 880, 240],
         "align_roi": false,
         "cadence": "continuous_60hz",
         "min_diff": 0.12,
         "min_active_ratio": 0.85
       },
       {
-        "label": "Fast-open-long-settle pullback reveal (60Hz)",
-        "start_sec": 3.88,
+        "label": "Beat 2->3 smooth pullback to waveform (60Hz)",
+        "start_sec": 3.82,
         "frames": 22,
-        "roi": [200, 80, 1520, 920],
+        "roi": [200, 120, 1520, 840],
         "align_roi": false,
         "cadence": "continuous_60hz",
         "min_diff": 0.25,
         "min_active_ratio": 0.85
+      },
+      {
+        "label": "Beat 3 repluck waveform jump (60Hz)",
+        "start_sec": 4.68,
+        "frames": 18,
+        "roi": [580, 955, 880, 95],
+        "align_roi": false,
+        "cadence": "continuous_60hz",
+        "min_diff": 0.08,
+        "min_active_ratio": 0.80
       }
     ],
     "trajectory_checks": [
       {
-        "label": "Needle tip cyan beacon (-36c -> 0.0c emerald lock)",
-        "start_sec": 1.55,
+        "label": "Needle tip cyan beacon in Beat 2 (2.45x lock)",
+        "start_sec": 1.65,
         "end_sec": 3.75,
-        "roi": [650, 280, 620, 260],
+        "roi": [540, 210, 440, 180],
         "target_rgb": [56, 189, 248],
         "rgb_tol": 48,
         "move_step_px": 1.2,
@@ -112,11 +132,11 @@
       }
     ],
     "legibility_checks": {
-      "stamps_sec": [0.55, 2.35, 3.45, 4.25, 5.55],
+      "stamps_sec": [0.45, 1.20, 1.72, 3.45, 3.98, 4.16, 4.55, 4.75, 5.55],
       "min_font_px_390": 9.0,
       "check_outer_bleed": true,
       "telemetry_assertions": [
-        { "overlay_id": "tuner_brand_badge", "key": "clears_dial", "expected": true, "message": "PitchLock badge overlaps dial or 6-string bar!" },
+        { "overlay_id": "tuner_brand_badge", "key": "clears_dial", "expected": true, "message": "PitchLock badge overlaps dial, 6-string bar, or waveform!" },
         { "overlay_id": "tuner_brand_badge", "key": "no_top_clip", "expected": true, "message": "PitchLock badge clipped by frame safe margin!" }
       ]
     }

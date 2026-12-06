@@ -38,7 +38,7 @@ const DPR = Number(cameraPlan.canvas?.capture_dpr || 2.0);
 const { runCaptureSession, sleep } = await import(
   pathToFileURL(path.join(skillDir, 'scripts', 'capture_ui_60fps_template.mjs')).href
 );
-const { evaluateCameraAt, auditCameraPlan } = await import(
+const { evaluateCameraAt, evaluateCameraParallax, auditCameraPlan } = await import(
   pathToFileURL(path.join(skillDir, 'scripts', 'software_camera.mjs')).href
 );
 
@@ -78,8 +78,32 @@ await runCaptureSession({
     for (let f = 0; f < TOTAL_FRAMES; f++) {
       const t = f / FPS;
       const vMs = f * DT;
+      const camPrev = evaluateCameraAt(cameraPlan, Math.max(0, t - 1 / FPS));
       const cam = evaluateCameraAt(cameraPlan, t);
-      await evalJS(`window.__tuner.setFrameIndex(${f})`);
+      const px = evaluateCameraParallax(camPrev, cam, 1 / FPS);
+
+      let tiltX = 0, tiltY = 0, dockLagY = 0, bgShiftY = 0, sheenAlpha = 0, sweepPct = 50;
+      if (t > 0.90 && t < 1.55) {
+        const u2 = (t - 0.90) / 0.65;
+        const env = Math.pow(Math.sin(Math.PI * u2), 1.25);
+        tiltX = 2.6 * env;
+        tiltY = -1.6 * env;
+        dockLagY = 20 * env;
+        bgShiftY = -10 * env;
+        sheenAlpha = env;
+        sweepPct = 10 + 85 * u2;
+      } else if (t > 3.75 && t < 4.40) {
+        const u3 = (t - 3.75) / 0.65;
+        const env = Math.pow(Math.sin(Math.PI * u3), 1.25);
+        tiltX = 4.2 * env;
+        tiltY = 1.2 * env;
+        dockLagY = 28 * env;
+        bgShiftY = -14 * env;
+        sheenAlpha = env;
+        sweepPct = 5 + 95 * u3;
+      }
+      const depth = { tiltX, tiltY, dockLagY, bgShiftY, sheenAlpha, sweepPct };
+      await evalJS(`window.__tuner.setFrameIndex(${f}); window.__tuner.setCameraParallax && window.__tuner.setCameraParallax(${JSON.stringify(px)}); window.__tuner.setDepth25D && window.__tuner.setDepth25D(${JSON.stringify(depth)});`);
       await evalJS(`window.__stepToVTime(${vMs.toFixed(4)})`);
 
       const clipRect = { x: cam.vx, y: cam.vy, width: cam.vw, height: cam.vh, scale: (W / cam.vw) / DPR };

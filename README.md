@@ -1,4 +1,4 @@
-# `apple-product-film` v3.1 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
+# `apple-product-film` v3.2.0 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -70,7 +70,10 @@
 6. **v3.1.1 质检校准与轨迹核验**
    - `screen_motion_cadence_audit` 明确区分**容器帧率**、**测量窗口**、**ROI 有效变化帧比例**与**估算变化率（`active_ratio × container_fps`）**，避免把变化率误当成速度曲线合格结论；支持项目声明可跟踪对象与预期轨迹（`trajectory_checks`）定量校验起动/开始缩放/收稳时刻，审美节奏仍保留原速审片环节。
 7. **分镜前创意选择：「同一卖点，三种拍法」（[`references/creative_approaches.md`](./references/creative_approaches.md)）**
-   - 在查实产品证据与四张关键画面分镜之间增加多方案推演步骤：围绕同一功能与可用素材提出 3 个在开场视角、揭示顺序或证明方式上真正不同的 3 句话方案，给出导演推荐与取舍理由并写入 `creative_brief.json`（含先见结果再揭原因、**动作接力**、声音先行、首尾回到同一场景 4 种参考拍法，共创交用户选、全自动自选执行）。
+   - 在查实产品证据与四张关键画面分镜之间增加多方案推演步骤：围绕同一功能与**同一可用素材池（三案均可执行）**提出 3 个在开场视角、揭示顺序或证明方式上真正不同的 3 句话方案，给出导演推荐与取舍理由并写入 `creative_brief.json`（含先见结果再揭原因、**动作接力**、声音先行、首尾回到同一场景 4 种参考拍法，共创交用户选、全自动自选执行）。
+8. **v3.2.0 Apple 光学运镜引擎与 2.5D 景深质感升级（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**
+   - 软件缩放默认采用**光学指数缩放（`scale_mode: "exponential"`）**，消除大倍率推拉前后快慢失衡；
+   - 新增 WWDC18/23 解析阻尼弹簧曲线（`apple_keynote_settle`、`apple_smooth`、`apple_snappy`、`apple_spring`）、4–6 帧缩/移错轴制动、以及 `evaluateCameraParallax` 2.5D 玻璃分层视差/高光扫掠通道（停稳区严格归 `0° / 0 px/s`）。
 
 ---
 
@@ -78,7 +81,7 @@
 
 | 产品类型 | 唯一入口命令轨道 | 需要 Blender？ | 本仓库已实际验证的示例 |
 | --- | --- | --- | --- |
-| **纯软件 / 桌面应用** | `film.py check --track software` → `web_capture` / `native_capture` | **不需要**（支持 `APF_DISABLE_BLENDER=1`） | [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md)（24 秒波形剪辑器，16/16 QA PASS）；[`examples/tuner/`](./examples/tuner/ASSETS.md)（**6 秒 `PitchLock` 吉他调音器**，验证三案推演 + 声音先行） |
+| **纯软件 / 桌面应用** | `film.py check --track software` → `web_capture` / `native_capture` | **不需要**（支持 `APF_DISABLE_BLENDER=1`） | [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md)（24 秒波形剪辑器，16/16 QA PASS）；[`examples/tuner/`](./examples/tuner/ASSETS.md)（**6 秒 `PitchLock` 吉他调音器**，验证三案推演 + 光学指数运镜 + 2.5D 玻璃景深，17/17 QA PASS） |
 | **纯硬件外观展示** | `film.py check --track hardware` → `cycles_scene`（`shallow_arc` / `linear_dolly`） | **需要**（Blender 4.5 OptiX + AgX） | [`examples/fan/`](./examples/fan/ASSETS.md) 中的 `macro_press` 微距镜头，及本地 60 秒旗舰冷启动 C1 5.96s 浅弧外观开场基准 |
 | **软硬联动设备** | `film.py check --track hybrid` → `cycles_scene` + `web_capture` + 32 位 Cryptomatte | **需要**（Blender 4.5 OptiX + AgX） | [`examples/fan/`](./examples/fan/ASSETS.md)：**8 秒智能风扇软硬联动**（旧版 `v3.0` 契约零改动兼容，12/12 回归 PASS） |
 

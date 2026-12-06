@@ -12,7 +12,7 @@ description: >-
   and Windows JianYing drafts.
 ---
 
-# `apple-product-film` v3.1 — Unified Hardware, Software & Hybrid 60fps Product Film Skill
+# `apple-product-film` v3.2.0 — Unified Hardware, Software & Hybrid 60fps Product Film Skill
 
 Produce **1080p 60fps BT.709 keynote-caliber product films** through **one unified public CLI (`scripts/film.py`)**, one shared frame clock (`60/1 fps`, `48000 Hz`, exact `800 samples/frame`), one contract (`edit-plan.json` + `edit_frame_map.json`), and one tri-state QA engine (`PASS / REVIEW / FAIL`).
 
@@ -115,5 +115,5 @@ See [`references/render_contract.md`](./references/render_contract.md), [`refere
 
 - `examples/fan/`: 8s Hardware+Software linkage benchmark (Cycles OptiX + 32-bit Cryptomatte behind-subject title + data-driven Gear 2 40%→80% Bento + 48 kHz Foley/BGM ducking) + 12-case regression suite (`scripts/run_qa_suite.py`).
 - `examples/wavetrim/`: 24s Pure-Software desktop WAV editor (`web_capture`, zero Blender, editable `camera_plan_24s_B_fluid.json` + 4-layer decoupled UI choreography + real-PCM waveform-to-brand morph, `foreground_overlay` decoupled brand lockup, `0.0 dB` passthrough audio, Workbench & JianYing handoff).
-- `examples/tuner/`: 6s Pure-Software chromatic guitar tuner (`PitchLock`, `web_capture` + synthesized acoustic D3 string, zero Blender) demonstrating pre-production `creative_brief.json` ("one selling point, three approaches" -> `sound_first` selection) -> macro sound-first glide-to-lock -> pullback workspace reveal -> `1.0×` QA.
+- `examples/tuner/`: 6s Pure-Software chromatic guitar tuner (`PitchLock`, `web_capture` + synthesized acoustic D3 string, zero Blender) demonstrating pre-production `creative_brief.json` ("one selling point, three approaches" -> `sound_first` selection) -> `4.60×` strobe drift macro -> `2.45×` authentic stop (`3.38s`) -> optical exponential + 2.5D glass-depth pullback -> `4.70s` repluck waveform proof with motionless needle -> `1.0×` QA.
 - `scripts/run_v31_falsepass_suite.py`: Regression suite verifying 20Hz & 30Hz-in-60fps moving-phone detection, 60Hz+1.0Hz pass, WaveTrim `+3 dB` catch, `5.96s` C1 intent pass vs undeclared `REVIEW`, `native_capture` MP4 import + 30fps/A-V drift rejection, `4K` mislabeled as `1080p` + missing BT.709 tags, web CSS dependency cache invalidation, `catmull_rom` `zoom_window` frame accuracy + trajectory check, and 5-case `motion_contract` audit (`REVIEW` vs `PASS`).

@@ -19,8 +19,8 @@
 ## 2. One Selling Point, Three Approaches (`creative_brief.json`)
 
 - **Core Selling Point**: Real-time arc needle (`0.1¢` display resolution) and `±2.0¢` emerald lock feedback making *"flat -> 已对准 D3"* unmistakable by ear and eye (driven by disclosed `simulated_input`; no unmeasured detector precision claim).
-- **Selected Approach (`opt_a_sound_first` — Sound First + Macro Lock)**:
-  - Lead with the `-36.0¢` flat D3 pluck at `0.15s` over a tight `2.10×` dial macro (hiding chrome initially) so ears notice the flatness immediately -> steady macro needle glides cleanly into `已对准 D3` (`3.38s`) -> smooth pullback (`3.80–4.65s`) reveals the full 6-string instrument for the clean confirmation pluck (`4.70s`).
+- **Selected Approach (`opt_a_sound_first` — Sound First + Macro Strobe Stop -> 4.70s Repluck Proof)**:
+  - Lead with the `-36.0¢` flat D3 pluck at `0.15s` over a tight `4.60×` upper strobe arc macro (`0.00–0.90s`) anchored against fixed `-20` / `0` ticks -> reveal `D3 / -36.0¢` cleanly (`0.90–1.55s`, dwelling `0.30s` before pitch rises) -> `2.45×` locked hold captures authentic strobe deceleration and stop (`3.38s`, emerald `已对准 D3`) -> optical exponential + 2.5D glass-depth pullback (`3.75–4.40s`) settles over a `0.30s` calm flat waveform baseline before `4.70s` repluck jumps the emerald wave while the centered needle refuses to move (`5.20s` `.snappy` badge lockup).
 - **Rejected Trade-Offs (All 3 Options Executable With Current Available Assets)**:
   - `opt_b_action_relay` (*Live Waveform Onset -> Dial Needle Relay*): Executable right now with existing `#live-wave-cv`, dial SVG, synthesized audio, and pitch track, but cutting from bottom waveform to upper dial introduces an extra cut inside 6s and splits attention away from the continuous `-36.0¢ -> 0.0¢` needle glide (`optional_future_asset_variant` notes headstock peg filming if live hardware becomes available).
   - `opt_c_same_scene_return` (*Static 1.00× Full UI Comparison*): Executable right now, but sacrifices shot scale contrast and `390px` mobile-width needle readability.
@@ -29,10 +29,11 @@
 
 ## 3. Attention Handoff Map (`1.0×` Real Speed)
 
-- `0.15s` — **Ear leads**: Audibly flat `-36.0¢` D3 pluck sounds while `2.10×` macro shows only the dark arc dial and amber left-deflected needle.
-- `1.88s → 3.38s` — **Eye locks on needle**: Camera stays `0 px/s`; cyan needle tip beacon travels smoothly rightward and settles into emerald `已对准 D3` at `0.0 ¢ / 146.83 Hz`.
-- `3.80s → 4.65s` — **Context reveal**: `fast_open_long_settle` pullback anchors the emerald center while revealing the 6-string bar (`D3` lit emerald), waveform strip, and header.
-- `4.70s → 6.00s` — **Matched-gain confirmation**: Fresh `146.83 Hz` D3 pluck confirms clean tuning while `PitchLock · 已对准 D3` enters unobtrusively bottom-right.
+- `0.00s → 0.90s` — **Beat 1 (Strobe drift macro)**: `4.60×` macro shows amber strobe ticks sliding left past the stationary `-20` tick and `0` diamond as `-36.0¢` flat D3 rings (`0.15s`).
+- `0.90s → 1.85s` — **Reveal & Dwell**: `apple_keynote_settle` opens smoothly to `2.45×` (`1.55s`), holding `0.30s` so `D3 / -36.0 ¢` reads cleanly before modulation begins.
+- `1.85s → 3.75s` — **Beat 2 (Authentic stop)**: Camera holds `0 px/s`; strobe ticks slow and stop dead at `3.38s` (`已对准 D3`), letting the ring sustain.
+- `3.75s → 4.40s` — **2.5D Glass Pullback**: Optical exponential zoom + 4-frame axis stagger pulls smoothly to `1.35×` with glass bezel glint and dock parallax, settling cleanly to `0°` / `0 px/s` at `4.40s`.
+- `4.40s → 6.00s` — **Beat 3 (Repluck proof)**: `0.30s` calm flat waveform (`4.40–4.70s`) leaps instantly on the `4.70s` confirmation pluck while the centered needle stays motionless; `PitchLock · 已对准 D3` snaps in at `5.20s`.
 
 ---
 

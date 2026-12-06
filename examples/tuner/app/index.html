@@ -7,6 +7,7 @@
 </head>
 <body>
 <div class="tuner-shell">
+  <div class="bg-depth-grid" id="bg-depth-grid"></div>
   <header class="topbar">
     <div class="brand-group">
       <div class="brand-mark">P</div>
@@ -35,6 +36,10 @@
 
     <!-- Soft ambient glow around dial -->
     <circle id="dial-glow-circle" cx="960" cy="495" r="245" fill="url(#dialFlatGlow)"/>
+
+    <!-- Tactile dark-glass dial bezel ring + animated specular catchlight arc (active only during camera moves) -->
+    <circle cx="960" cy="520" r="312" fill="rgba(15,23,42,0.22)" stroke="rgba(148,163,184,0.16)" stroke-width="1.6"/>
+    <path id="dial-glint-arc" d="" fill="none" stroke="rgba(226,232,240,0.55)" stroke-width="2.4" stroke-linecap="round" opacity="0"/>
 
     <!-- Dial back arc track (-50 to +50 cents, center (960, 590), R=235) -->
     <path id="dial-track" d="" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="10" stroke-linecap="round"/>
@@ -221,6 +226,7 @@
     renderWaveform(st.waveform, locked, env);
   }
 
+  const elDialGlint = document.getElementById('dial-glint-arc');
   let ready = false;
   let pitchFrames = [];
   window.__tuner = {
@@ -230,6 +236,34 @@
     setFrameIndex(idx) {
       const item = pitchFrames[Math.max(0, Math.min(pitchFrames.length - 1, idx))];
       if (item) setFrameState(item);
+    },
+    setCameraParallax(px) {
+      const root = document.documentElement;
+      if (!px) return;
+      root.style.setProperty('--apf-px', `${Number(px.parallaxX || 0).toFixed(3)}px`);
+      root.style.setProperty('--apf-py', `${Number(px.parallaxY || 0).toFixed(3)}px`);
+      root.style.setProperty('--apf-energy', `${Number(px.motionEnergy || 0).toFixed(4)}`);
+    },
+    setDepth25D(d) {
+      const root = document.documentElement;
+      if (!d) return;
+      const sh = Number(d.sheenAlpha || 0);
+      const sw = Number(d.sweepPct || 50);
+      root.style.setProperty('--apf-tilt-x', `${Number(d.tiltX || 0).toFixed(3)}deg`);
+      root.style.setProperty('--apf-tilt-y', `${Number(d.tiltY || 0).toFixed(3)}deg`);
+      root.style.setProperty('--apf-dock-y', `${Number(d.dockLagY || 0).toFixed(2)}px`);
+      root.style.setProperty('--apf-bg-y', `${Number(d.bgShiftY || 0).toFixed(2)}px`);
+      root.style.setProperty('--apf-sheen', `${sh.toFixed(4)}`);
+      root.style.setProperty('--apf-sweep', `${sw.toFixed(2)}%`);
+      if (elDialGlint) {
+        if (sh > 0.01) {
+          const a0 = -55 + (sw - 50) * 0.75;
+          elDialGlint.setAttribute('d', arcPath(960, 520, 312, a0, a0 + 38));
+          elDialGlint.setAttribute('opacity', (sh * 0.34).toFixed(3));
+        } else {
+          elDialGlint.setAttribute('opacity', '0');
+        }
+      }
     },
   };
 
