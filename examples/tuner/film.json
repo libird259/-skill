@@ -40,7 +40,7 @@
     {
       "id": "tuner_brand_badge",
       "kind": "foreground_overlay",
-      "description": "Decoupled editable 32-bit transparent RGBA brand badge ('PitchLock · ±0.1¢ 实时锁准') entering cleanly at 5.00s beside the 6-string rack.",
+      "description": "Decoupled editable 32-bit transparent RGBA brand badge ('PitchLock · 已对准 D3') entering cleanly at 5.00s beside the 6-string rack.",
       "html_path": "overlays/tuner_badge.html",
       "plate_shot_id": "tuner_canvas",
       "duration_frames": 360

@@ -43,7 +43,7 @@
 <body>
 <div id="badge-card">
   <div id="wordmark">PitchLock</div>
-  <div id="sub">±0.1¢ 实时锁准</div>
+  <div id="sub">已对准 D3</div>
 </div>
 <script>
 const card = document.getElementById('badge-card');
@@ -58,7 +58,7 @@ window.__OVERLAY_SET_FRAME__ = (localFrame, _tSec, data) => {
 
   elWord.textContent = c.headline || 'PitchLock';
   elWord.style.fontSize = titlePx + 'px';
-  elSub.textContent = c.sub || '±0.1¢ 实时锁准';
+  elSub.textContent = c.sub || '已对准 D3';
 
   if (localFrame < startF) {
     card.style.opacity = '0';

@@ -70,7 +70,7 @@
       "three_questions": {
         "start_focus": "Full settled PitchLock interface with D3 string lit emerald and live waveform strip ready",
         "motion_reveals": "Clean 4.70s in-tune D3 confirmation pluck pulses the emerald waveform and settles alongside the quiet brand badge",
-        "end_focus": "PitchLock · ±0.1¢ 实时锁准 cleanly legible even at 390px phone width"
+        "end_focus": "PitchLock · 已对准 D3 cleanly legible even at 390px phone width"
       },
       "from": { "cx": 960, "cy": 540, "scale": 1.00 },
       "to":   { "cx": 960, "cy": 540, "scale": 1.00 }

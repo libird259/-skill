@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>PitchLock — 高精度半音阶吉他调音器</title>
+<title>PitchLock — 半音阶吉他调音器</title>
 <link rel="stylesheet" href="/app/style.css">
 </head>
 <body>
@@ -71,7 +71,7 @@
     <!-- Subtle lock status below hub -->
     <text id="lock-badge" x="960" y="668" text-anchor="middle" fill="#34d399" opacity="0"
           font-size="22" font-weight="800" letter-spacing="1.5"
-          font-family="PingFang SC, Microsoft YaHei UI, sans-serif">LOCKED · ±0.1¢</text>
+          font-family="PingFang SC, Microsoft YaHei UI, sans-serif">已对准 D3</text>
   </svg>
 
   <footer class="instrument-footer">
@@ -195,7 +195,7 @@
     elCents.textContent = `${cents >= 0 ? '+' : ''}${cents.toFixed(1)} ¢`;
     elCents.setAttribute('fill', locked ? '#34d399' : '#fbbf24');
     elFreq.textContent = `${freq.toFixed(2)} Hz`;
-    elStatus.textContent = st.status_text || (locked ? '准音锁定 · D3 0.0 ¢' : `校准中 · ${cents.toFixed(1)} ¢`);
+    elStatus.textContent = st.status_text || (locked ? '已对准 D3 · 0.0 ¢' : `校准中 · ${cents.toFixed(1)} ¢`);
     elStatus.dataset.locked = locked ? 'true' : 'false';
     if (elD3Key) elD3Key.dataset.locked = locked ? 'true' : 'false';
 

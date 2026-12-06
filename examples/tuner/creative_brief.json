@@ -7,7 +7,7 @@
     "who": "练琴的吉他手 / 录音前快速校音的乐手",
     "pain": "凭耳朵盲调容易反复拧过头，普通调音器数字乱跳，看不清“还差一点”与“真正锁准”的边界。",
     "proof_moment": "第 0.15s 先听见偏低 -36.0¢ 的原声 D3 拨弦，随后在 1.85–3.35s 原速拧紧滑音中亲眼看到弧形表盘上的琥珀指针平滑滑向中央 0 点并转翠绿锁死，4.70s 再听见同增益的准音 D3 复弹。",
-    "core_selling_point": "±0.1¢ 实时高精度弧形指针与频闪锁准环，把“偏低失准 → 锁死准音”做成一眼看懂、一耳听清的即时反馈。",
+    "core_selling_point": "0.1¢ 显示分度的实时弧形表盘与 ±2.0¢ 变绿锁定反馈，把「偏低失准 → 已对准 D3」做成一眼看懂、一耳听清的即时体验（当前示例如实采用模拟音高轨迹，不宣称实测检测精度）。",
     "available_assets": {
       "app_ui": {
         "kind": "web_capture",
@@ -31,38 +31,42 @@
       "id": "opt_a_sound_first",
       "title": "声音先行 + 微距指针锁准（Sound First）",
       "approach_tag": "sound_first",
+      "executable_with_available_assets": true,
       "difference_axes": ["opening_perspective", "reveal_order"],
-      "first_impression": "一开片先响起明显偏低 -36¢ 的 D3 原声拨弦，画面只以 2.10× 微距露出暗色弧形刻度与偏在左侧的琥珀指针，暂不暴露全界面。",
-      "value_action": "稳镜微距下，持续弦音实时上扬，观众盯住琥珀指针平滑滑向零点靶心并在 ±2¢ 内转翠绿锁死、频闪环稳停。",
-      "lasting_impression": "锁准后平滑拉回完整调音器表盘并响起同增益准音 D3 复弹，去掉标题也能一眼认出是吉他调音器且记住“秒级锁准”。",
+      "first_impression": "一开片先响起明显偏低 -36.0¢ 的 D3 原声拨弦，画面只以 2.10× 微距露出暗色弧形刻度与偏在左侧的琥珀指针，暂不暴露全界面。",
+      "value_action": "稳镜微距下，持续弦音实时上扬，观众盯住琥珀指针平滑滑向零点靶心并在 ±2.0¢ 内转翠绿并显示「已对准 D3」、频闪环稳停。",
+      "lasting_impression": "锁准后平滑拉回完整调音器表盘并响起同增益准音 D3 复弹，去掉标题也能一眼认出是吉他调音器。",
       "key_asset_dependency": "48 kHz 原速拨弦滑音原声（tuner_demo_6s.wav）与 2.0× 高 DPI 微距弧形表盘。"
     },
     {
       "id": "opt_b_action_relay",
-      "title": "拧弦起手 → 靶心接力（Action Relay）",
+      "title": "底部波形起音 → 表盘指针接力（Action Relay）",
       "approach_tag": "action_relay",
+      "executable_with_available_assets": true,
       "difference_axes": ["opening_perspective", "reveal_order"],
-      "first_impression": "第一镜先特写左侧音高输入控件向右拧紧的起手动作与起始拨弦，把视线顺势引向中右方。",
-      "value_action": "第二镜在观众视线落点处高倍接住中心靶心，保留约 33 ms 真实响应延迟，让指针沿同一向右矢量滑入零点锁准。",
-      "lasting_impression": "强调“手上微调一下、屏幕上立刻跟手接住锁准”的因果操作感。",
-      "key_asset_dependency": "强物理辨识度的弦钮/物理控制端实拍（当前纯软件验证无真实弦钮硬件画面）。"
+      "first_impression": "第一镜微距贴紧底部实时波形条，先看到 -36.0¢ 偏低 D3 拨弦起音的黄色波形震荡，把视线自然引向上方。",
+      "value_action": "第二镜沿向上视线切至中央弧形表盘，沿用已披露的约 33 ms 模拟延迟轨迹，接住琥珀指针平滑滑向 0.0¢ 并点亮「已对准 D3」。",
+      "lasting_impression": "先看拨弦能量进入波形、再看表盘接住完成对准，突出「声音输入 → 视觉响应」的因果接力。",
+      "key_asset_dependency": "现有可运行网页应用内的底部波形条（#live-wave-cv）、中央弧形表盘、合成拨弦音轨（tuner_demo_6s.wav）与模拟音高轨迹（tuner_pitch_track.json），无需新增素材即可直接拍摄。",
+      "optional_future_asset_variant": "若后续补拍真实吉他琴头与手拧弦钮画面，可将第一镜升级为物理弦钮向右拧紧起手，转为软硬联动动作接力。"
     },
     {
       "id": "opt_c_same_scene_return",
       "title": "完整界面前后直觉对照（Same-Scene Return）",
       "approach_tag": "same_scene_return",
+      "executable_with_available_assets": true,
       "difference_axes": ["proof_mechanism"],
-      "first_impression": "从头到尾 1.00× 固定完整桌面调音器界面，第一声偏低 D3 拨弦让指针偏向左侧 -36¢。",
-      "value_action": "机位与构图全程不变，观众在同一参照系下看指针归零变绿，再听同增益准音 D3 复弹自己比较变化。",
+      "first_impression": "从头到尾 1.00× 固定完整桌面调音器界面，第一声偏低 D3 拨弦让指针偏向左侧 -36.0¢。",
+      "value_action": "机位与构图全程不变，观众在同一参照系下看指针归零变绿并显示「已对准 D3」，再听同增益准音 D3 复弹自己比较变化。",
       "lasting_impression": "克制真实的桌面工具对照感，但景别单一、手机小屏辨识力较弱。",
-      "key_asset_dependency": "完整界面静态参照构图与严格同增益（0.0 dB）的前后两声拨弦。"
+      "key_asset_dependency": "完整界面静态参照构图与严格匹配增益的前后两声拨弦。"
     }
   ],
   "decision": {
     "selected_option_id": "opt_a_sound_first",
-    "why_selected": "PitchLock 是以声学判断为核心的纯软件吉他调音器，‘先听出音偏低、再亲眼看它滑进零点变绿锁死’是最直接的卖点证明。声音先行 + 2.10× 微距表盘把观众的耳朵和视线同时锁在唯一主角（圆弧指针与零点靶心）上，再在锁准后平滑拉回揭示完整 6 弦真实界面并用同增益准音复弹收尾，在 6 秒内兼顾 390px 手机端冲击力与去标题可识别性。",
+    "why_selected": "PitchLock 是以声学判断为核心的纯软件吉他调音器，‘先听出音偏低、再亲眼看它滑进零点变绿并显示「已对准 D3」’是最直接的卖点证明。声音先行 + 2.10× 微距表盘把观众的耳朵和视线同时锁在唯一主角（圆弧指针与零点靶心）上，再在锁准后平滑拉回揭示完整 6 弦真实界面并用同增益准音复弹收尾，在 6 秒内兼顾 390px 手机端冲击力与去标题可识别性。",
     "rejected_tradeoffs": {
-      "opt_b_action_relay": "当前仅有纯软件网页应用、没有实拍吉他琴头弦钮，硬做虚拟拧钮会降低真实可信度（若后续改为硬件夹式调音器+真吉他实拍，应优先切换为方案 B）。",
+      "opt_b_action_relay": "在现有素材下同样可直接执行，但 6 秒片长内先切底部波形再切表盘会增加一次硬切并拆断前段对「-36.0¢ 滑向 0.0¢」连续弧线的聚焦；方案 A 用单一稳镜微距完整呈现指针归零过程，再在拉回时自然露出底部波形条，首次观看理解负担更低。",
       "opt_c_same_scene_return": "牺牲景别变化与 390px 手机端首眼聚焦：全程 1.00× 远景导致核心指针位移在手机屏上偏小，首帧缺乏视觉抓力。"
     }
   }

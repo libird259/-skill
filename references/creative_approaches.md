@@ -30,6 +30,8 @@ The three options MUST differ substantially on at least one of these three struc
 - **`proof_mechanism` (证明方式)**: e.g., causal action-reaction relay vs. identical before/after reference comparison vs. perceptual transformation.
 
 > **Anti-Fake-Variety Guard**: Changing only the backdrop color, copy wording, lens focal length, or camera easing curve does **NOT** count as a second approach.
+>
+> **Same-Asset Executability Rule (`同一素材条件下，三案均可执行`)**: All 3 active options MUST be immediately buildable or shootable with the declared current `available_assets` pool (`"executable_with_available_assets": true`). Never pad the 3 options with a strawman concept that depends on unshot hardware or unavailable footage; ideas requiring additional future shoots may only be noted separately in `optional_future_asset_variant`, never counted as one of the 3 active options.
 
 ---
 
@@ -55,8 +57,8 @@ Avoid cramped dual-device side-by-side compositions and jarring jump cuts betwee
 
 ## Step 4: Director Choice, Mode Routing & Deliverable Continuity
 
-Record the selection inside `creative_brief.json` (linked via `creative_brief_path` in `film.json`):
-- **Autonomous Mode (`selection_mode: "three_options_autonomous"`)**: Recommend `selected_option_id`, explain concretely *why it fits this product's proof*, and state *what each rejected option would sacrifice* (`rejected_tradeoffs`), then proceed into the 4-Keyframe 390px Storyboard Gate and camera plan.
+Record the selection inside `creative_brief.json` (linked via `creative_brief_path` in `film.json`), declaring `"executable_with_available_assets": true` on every active option:
+- **Autonomous Mode (`selection_mode: "three_options_autonomous"`)**: Recommend `selected_option_id`, explain concretely *why it fits this product's proof*, and explain *the genuine creative trade-off each rejected executable option sacrifices* (`rejected_tradeoffs`, never rejecting an option simply because its assets do not exist), then proceed into the 4-Keyframe 390px Storyboard Gate and camera plan.
 - **Co-Creation Mode (`selection_mode: "three_options_cocreation"`)**: Present the 3 structured 3-sentence options and the director's recommendation + trade-offs to the user before locking keyframes.
 - **User-Directed Mode (`selection_mode: "user_directed"`)**: When the user already gives a specific creative direction, record it in `creative_brief.json` and execute faithfully along that direction.
 

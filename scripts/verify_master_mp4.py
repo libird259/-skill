@@ -1733,6 +1733,8 @@ def run_qa(
                         v_f = opt.get(req_f)
                         if not isinstance(v_f, str) or not v_f.strip():
                             cb_reviews.append(f"option '{oid}' missing '{req_f}'")
+                    if opt.get("executable_with_available_assets") is not True:
+                        cb_reviews.append(f"option '{oid}' must set executable_with_available_assets=true (all 3 options must be executable with current available_assets)")
                     axes = [a for a in (opt.get("difference_axes") or []) if a in valid_axes]
                     if not axes:
                         cb_reviews.append(f"option '{oid}' missing difference_axes in {sorted(valid_axes)}")
