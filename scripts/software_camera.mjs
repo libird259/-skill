@@ -44,8 +44,12 @@ function interpolateScale(s0, s1, p, scaleMode = 'exponential') {
 }
 
 /**
- * Analytical 2nd-order damped harmonic spring normalized to exact [0, 1] over normalized time u.
- * Mirrors WWDC18/WWDC23 spring semantics (`bounce = 0` -> critically damped `.smooth`, `bounce ~ 0.14` -> `.snappy`).
+ * Analytical 2nd-order damped harmonic oscillator normalized to exact [0, 1] over normalized time u.
+ * Grounded in WWDC18 Session 803 ("Designing Fluid Interfaces": dampingRatio = 1.0 critically damped
+ * vs. < 1.0 underdamped) and WWDC23 Session 10158 ("Animate with springs": dampingRatio = 1 - bounce,
+ * `.smooth` bounce = 0.0, `.snappy` bounce ~ 0.14). SwiftUI derives ω = 2π / duration for unconstrained
+ * settling; here dimensionless settling frequency `sharpness` (default 6.8–7.4 rad/unit, reaching
+ * ~99% settle before normalization by `rawAt(1.0)`) guarantees exact [0, 1] endpoints on arbitrary segment durations.
  */
 export function evalAppleSpring(u, opts = {}) {
   const x = clamp01(u);
@@ -281,19 +285,23 @@ export function evaluateCameraAt(plan, t) {
     const u = clamp01((t - seg.t_start) / Math.max(1e-6, seg.t_end - seg.t_start));
     const isHold = seg.mode === 'locked_closeup' || seg.speed_profile === 'hold';
     const segScaleMode = seg.scale_mode === 'linear' ? 'linear' : planScaleMode;
+    const rawStagger = seg.stagger_ratio ?? plan.stagger_ratio;
+    const staggerRatio = (rawStagger !== undefined && rawStagger !== null && Number.isFinite(Number(rawStagger)))
+      ? Math.max(0, Math.min(0.25, Number(rawStagger)))
+      : 0;
     const panU = seg.pan_window
       ? clamp01((t - seg.pan_window[0]) / Math.max(1e-6, seg.pan_window[1] - seg.pan_window[0]))
-      : u;
+      : (staggerRatio > 0 && !seg.zoom_window ? clamp01((u - staggerRatio * 0.25) / Math.max(1e-6, 1.0 - staggerRatio * 0.25)) : u);
     const zoomU = seg.zoom_window
       ? clamp01((t - seg.zoom_window[0]) / Math.max(1e-6, seg.zoom_window[1] - seg.zoom_window[0]))
-      : u;
+      : (staggerRatio > 0 && !seg.pan_window ? clamp01(u / Math.max(1e-6, 1.0 - staggerRatio)) : u);
     const p = isHold ? 0 : evalSpeedCurve(seg.speed_profile || 'asym_cruise', u, seg);
 
-    // Optional staggered channel timing (`pan_window`, `zoom_window`) so pan and zoom can start/settle independently!
-    const pPan = isHold ? 0 : ((seg.pan_window || seg.pan_speed_profile)
+    // Optional staggered channel timing (`pan_window`, `zoom_window`, or proportional `stagger_ratio`) so pan and zoom settle independently!
+    const pPan = isHold ? 0 : ((seg.pan_window || seg.pan_speed_profile || staggerRatio > 0)
       ? evalSpeedCurve(seg.pan_speed_profile || seg.speed_profile || 'asym_cruise', panU, seg)
       : p);
-    const pZoom = isHold ? 0 : ((seg.zoom_window || seg.zoom_speed_profile)
+    const pZoom = isHold ? 0 : ((seg.zoom_window || seg.zoom_speed_profile || staggerRatio > 0)
       ? evalSpeedCurve(seg.zoom_speed_profile || seg.speed_profile || 'asym_cruise', zoomU, seg)
       : p);
 

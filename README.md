@@ -1,4 +1,4 @@
-# `apple-product-film` v3.2.0 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
+# `apple-product-film` v3.2.1 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -71,9 +71,10 @@
    - `screen_motion_cadence_audit` 明确区分**容器帧率**、**测量窗口**、**ROI 有效变化帧比例**与**估算变化率（`active_ratio × container_fps`）**，避免把变化率误当成速度曲线合格结论；支持项目声明可跟踪对象与预期轨迹（`trajectory_checks`）定量校验起动/开始缩放/收稳时刻，审美节奏仍保留原速审片环节。
 7. **分镜前创意选择：「同一卖点，三种拍法」（[`references/creative_approaches.md`](./references/creative_approaches.md)）**
    - 在查实产品证据与四张关键画面分镜之间增加多方案推演步骤：围绕同一功能与**同一可用素材池（三案均可执行）**提出 3 个在开场视角、揭示顺序或证明方式上真正不同的 3 句话方案，给出导演推荐与取舍理由并写入 `creative_brief.json`（含先见结果再揭原因、**动作接力**、声音先行、首尾回到同一场景 4 种参考拍法，共创交用户选、全自动自选执行）。
-8. **v3.2.0 Apple 光学运镜引擎与 2.5D 景深质感升级（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**
+8. **v3.2.x Apple 光学运镜引擎、2.5D 景深质感与守卫加固（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**
    - 软件缩放默认采用**光学指数缩放（`scale_mode: "exponential"`）**，消除大倍率推拉前后快慢失衡；
-   - 新增 WWDC18/23 解析阻尼弹簧曲线（`apple_keynote_settle`、`apple_smooth`、`apple_snappy`、`apple_spring`）、4–6 帧缩/移错轴制动、以及 `evaluateCameraParallax` 2.5D 玻璃分层视差/高光扫掠通道（停稳区严格归 `0° / 0 px/s`）。
+   - 新增 WWDC18/23（Session 803 / 10158）阻尼谐振解析弹簧曲线（`apple_keynote_settle`、`apple_smooth`、`apple_snappy`、`apple_spring`）、固定窗或按段长比例（`stagger_ratio`）缩/移错轴制动、以及 `evaluateCameraParallax` 2.5D 玻璃视差/高光扫掠通道（停稳区严格归 `0° / 0 px/s`）；
+   - `creative_brief_contract` 会在 QA 时实查 `available_assets` 文件在磁盘上的实时存在性并标明仅核验结构与素材存在性（视频语义一致性仍靠原速/盲审）；`plan.py` 补充排除 `.next`/`.nuxt`/`.vite`/`_site`/`_build`/`.turbo` 与自定义 `exclude_dirs`。
 
 ---
 
