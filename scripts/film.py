@@ -809,12 +809,12 @@ def run_install(dest: Path, force: bool) -> None:
         raise RuntimeError("Portability leak check FAILED:\n  " + "\n  ".join(leaks))
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.1 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v3.2.0 -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.1 Unified Public CLI")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.2.0 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[

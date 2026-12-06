@@ -589,6 +589,17 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         specs_data = json.loads(specs_file.read_text(encoding="utf-8"))
         specs_rel = rel_posix(specs_file, project_root)
 
+    creative_brief_data = None
+    creative_brief_rel = None
+    creative_brief_sha = None
+    if film.get("creative_brief_path"):
+        cb_file = (project_root / film["creative_brief_path"]).resolve()
+        if not cb_file.exists():
+            raise FileNotFoundError(f"creative_brief_path not found: {cb_file}")
+        creative_brief_data = json.loads(cb_file.read_text(encoding="utf-8"))
+        creative_brief_rel = rel_posix(cb_file, project_root)
+        creative_brief_sha = sha256_file(cb_file)
+
     shot_by_id = {s["id"]: s for s in compiled_shots}
     compiled_overlays = []
     for ov in film.get("overlays", []):
@@ -825,6 +836,9 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         "film_rel": rel_posix(film_path, project_root),
         "film_sha256": sha256_file(film_path),
         "copy_rel": copy_rel,
+        "creative_brief_rel": creative_brief_rel,
+        "creative_brief_sha256": creative_brief_sha,
+        "creative_brief": creative_brief_data,
         "product_specs_rel": specs_rel,
         "fps": fps,
         "resolution": film["resolution"],

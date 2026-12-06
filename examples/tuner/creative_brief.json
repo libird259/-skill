@@ -1,0 +1,73 @@
+{
+  "schema_version": "3.1",
+  "product_name": "PitchLock Guitar Tuner",
+  "track": "software",
+  "selection_mode": "three_options_autonomous",
+  "evidence": {
+    "who": "练琴的吉他手 / 录音前快速校音的乐手",
+    "pain": "凭耳朵盲调容易反复拧过头，普通调音器数字乱跳，看不清“还差一点”与“真正锁准”的边界。",
+    "proof_moment": "第 0.15s 先听见偏低 -36.0¢ 的原声 D3 拨弦，随后在 1.85–3.35s 原速拧紧滑音中亲眼看到弧形表盘上的琥珀指针平滑滑向中央 0 点并转翠绿锁死，4.70s 再听见同增益的准音 D3 复弹。",
+    "core_selling_point": "0.1¢ 显示分度的实时弧形表盘与 ±2.0¢ 变绿锁定反馈，把「偏低失准 → 已对准 D3」做成一眼看懂、一耳听清的即时体验（当前示例如实采用模拟音高轨迹，不宣称实测检测精度）。",
+    "available_assets": {
+      "app_ui": {
+        "kind": "web_capture",
+        "files": ["app/index.html", "app/style.css"],
+        "note": "Real locally runnable PitchLock web tuner captured deterministically at 60.000fps virtual clock (zero Blender)."
+      },
+      "audio_take": {
+        "kind": "synthesized_audio",
+        "files": ["sources/tuner_demo_6s.wav"],
+        "note": "Deterministic 48 kHz MIT Karplus-Strong plucked D3 guitar synthesis (143.81 Hz flat -> 146.83 Hz glide -> matched-gain 146.83 Hz confirmation)."
+      },
+      "pitch_input": {
+        "kind": "simulated_input",
+        "files": ["sources/tuner_pitch_track.json"],
+        "note": "Frame-indexed pitch curve simulating ~33 ms (2-frame) tracker latency behind the audio waveform."
+      }
+    }
+  },
+  "options": [
+    {
+      "id": "opt_a_sound_first",
+      "title": "声音先行 + 微距指针锁准（Sound First）",
+      "approach_tag": "sound_first",
+      "executable_with_available_assets": true,
+      "difference_axes": ["opening_perspective", "reveal_order"],
+      "first_impression": "一开片先响起明显偏低 -36.0¢ 的 D3 原声拨弦，4.60× 微距只切出上弧频闪带与固定 -20/0 刻度及左偏指针，一眼看清刻线在相对错动。",
+      "value_action": "0.90–1.55s 弧线展露 D3 / -36.0¢，1.55–3.75s 稳镜锁定，观众看频闪减速并在 3.38s 真实停稳点亮「已对准 D3」，随后 3.75–4.40s 以光学指数缩放 + 2.5D 玻璃景深平滑拉回，先呈现 0.30s 平静波形基线，再在 4.70s 复弹响起时看见波形跳起而居中指针纹丝不动。",
+      "lasting_impression": "「弦又响了，指针没动」——最后一声准音复弹直接证明音已锁死，5.20s 右下角以 WWDC .snappy 弹簧轻落 PitchLock · 已对准 D3。",
+      "key_asset_dependency": "48 kHz 原速拨弦滑音原声（tuner_demo_6s.wav）与 2.0× 高 DPI 微距弧形表盘。"
+    },
+    {
+      "id": "opt_b_action_relay",
+      "title": "底部波形起音 → 表盘指针接力（Action Relay）",
+      "approach_tag": "action_relay",
+      "executable_with_available_assets": true,
+      "difference_axes": ["opening_perspective", "reveal_order"],
+      "first_impression": "第一镜微距贴紧底部实时波形条，先看到 -36.0¢ 偏低 D3 拨弦起音的黄色波形震荡，把视线自然引向上方。",
+      "value_action": "第二镜沿向上视线切至中央弧形表盘，沿用已披露的约 33 ms 模拟延迟轨迹，接住琥珀指针平滑滑向 0.0¢ 并点亮「已对准 D3」。",
+      "lasting_impression": "先看拨弦能量进入波形、再看表盘接住完成对准，突出「声音输入 → 视觉响应」的因果接力。",
+      "key_asset_dependency": "现有可运行网页应用内的底部波形条（#live-wave-cv）、中央弧形表盘、合成拨弦音轨（tuner_demo_6s.wav）与模拟音高轨迹（tuner_pitch_track.json），无需新增素材即可直接拍摄。",
+      "optional_future_asset_variant": "若后续补拍真实吉他琴头与手拧弦钮画面，可将第一镜升级为物理弦钮向右拧紧起手，转为软硬联动动作接力。"
+    },
+    {
+      "id": "opt_c_same_scene_return",
+      "title": "完整界面前后直觉对照（Same-Scene Return）",
+      "approach_tag": "same_scene_return",
+      "executable_with_available_assets": true,
+      "difference_axes": ["proof_mechanism"],
+      "first_impression": "从头到尾 1.00× 固定完整桌面调音器界面，第一声偏低 D3 拨弦让指针偏向左侧 -36.0¢。",
+      "value_action": "机位与构图全程不变，观众在同一参照系下看指针归零变绿并显示「已对准 D3」，再听同增益准音 D3 复弹自己比较变化。",
+      "lasting_impression": "克制真实的桌面工具对照感，但景别单一、手机小屏辨识力较弱。",
+      "key_asset_dependency": "完整界面静态参照构图与严格匹配增益的前后两声拨弦。"
+    }
+  ],
+  "decision": {
+    "selected_option_id": "opt_a_sound_first",
+    "why_selected": "PitchLock 是以声学判断为核心的纯软件吉他调音器，‘先听出音偏低、再亲眼看它滑进零点变绿并显示「已对准 D3」’是最直接的卖点证明。声音先行 + 2.10× 微距表盘把观众的耳朵和视线同时锁在唯一主角（圆弧指针与零点靶心）上，再在锁准后平滑拉回揭示完整 6 弦真实界面并用同增益准音复弹收尾，在 6 秒内兼顾 390px 手机端冲击力与去标题可识别性。",
+    "rejected_tradeoffs": {
+      "opt_b_action_relay": "在现有素材下同样可直接执行，但 6 秒片长内先切底部波形再切表盘会增加一次硬切并拆断前段对「-36.0¢ 滑向 0.0¢」连续弧线的聚焦；方案 A 用单一稳镜微距完整呈现指针归零过程，再在拉回时自然露出底部波形条，首次观看理解负担更低。",
+      "opt_c_same_scene_return": "牺牲景别变化与 390px 手机端首眼聚焦：全程 1.00× 远景导致核心指针位移在手机屏上偏小，首帧缺乏视觉抓力。"
+    }
+  }
+}

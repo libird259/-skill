@@ -1,0 +1,125 @@
+{
+  "schema_version": "3.1",
+  "plan_id": "pitchlock_tuner_6s_sound_first",
+  "scale_mode": "exponential",
+  "description": "6.00s Director Cut B Apple Motion Edition: optical exponential zoom, apple_keynote_settle curves, 4-frame pan/zoom axis stagger, 2.5D Keynote glass parallax & specular sheen during moves, WWDC23 .snappy spring brand card, and strict 0 px/s stability across strobe stop and 4.70s repluck.",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "capture_dpr": 2.0
+  },
+  "motion_blur": {
+    "camera_max_px": 1.6,
+    "camera_speed_deadzone_px_s": 280,
+    "cursor_max_px": 0.0,
+    "ui_object_max_px": 0.0,
+    "suppress_on_readable": true
+  },
+  "segments": [
+    {
+      "id": "shot1_strobe_arc_macro",
+      "mode": "locked_closeup",
+      "motion_hero": "strobe_and_sound",
+      "t_start": 0.00,
+      "t_end": 0.90,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "4.60x macro framing the upper strobe arc between fixed -20 scale tick and 0-cent diamond, left-deflected amber needle tip, and bold leftward-drifting amber strobe ticks as the 0.15s flat D3 pluck rings",
+        "motion_reveals": "With the camera locked at 0 px/s and the static -20 tick + 0-cent diamond anchored at center-frame, viewers immediately feel the strobe ticks sliding relative to the fixed scale while D3 remains cleanly cropped below",
+        "end_focus": "Clear visual sensation of out-of-tune drift established cleanly before pulling back to reveal D3 / -36.0 cents"
+      },
+      "from": { "cx": 900, "cy": 324, "scale": 4.60 },
+      "to":   { "cx": 900, "cy": 324, "scale": 4.60 }
+    },
+    {
+      "id": "shot2_reveal_readout_arc",
+      "mode": "control_to_result",
+      "motion_hero": "camera",
+      "t_start": 0.90,
+      "t_end": 1.55,
+      "path_type": "arc",
+      "arc_offset": [10, -10],
+      "speed_profile": "apple_keynote_settle",
+      "zoom_window": [0.90, 1.48],
+      "pan_window": [0.92, 1.55],
+      "readable": false,
+      "motion_contract": {
+        "time_base": "timeline_sec",
+        "follow_target": "Keep the upper scale arc and -36.0 cent needle tip anchored while widening to frame D3 and -36.0 cents cleanly in center",
+        "why_start_now": "0.90s of 4.60x strobe drift has established pitch offset; widen before 1.85s so D3 / -36.0 cents reads clearly for 0.30s before pitch rises",
+        "peak_speed_at_sec": 1.08,
+        "settle_before_read_sec": 1.55
+      },
+      "three_questions": {
+        "start_focus": "4.60x strobe arc macro showing left-deflected pointer and fixed reference ticks",
+        "motion_reveals": "Smooth fast_open_long_settle reveal expands cleanly to 2.45x dial framing D3, -36.0 cents, 143.81 Hz, and the full upper arc",
+        "end_focus": "2.45x dial settled at 0 px/s showing D3 / -36.0 cents clearly 0.30s before the glide begins"
+      },
+      "from": { "cx": 900, "cy": 324, "scale": 4.60 },
+      "to":   { "cx": 970, "cy": 490, "scale": 2.45 }
+    },
+    {
+      "id": "shot3_settle_and_stop_hold",
+      "mode": "locked_closeup",
+      "motion_hero": "strobe_and_needle_stop",
+      "t_start": 1.55,
+      "t_end": 3.75,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "D3 / -36.0 cents settled clearly at 2.45x from 1.55s to 1.85s before pitch sweep begins",
+        "motion_reveals": "Camera stays completely locked at 0 px/s as pitch climbs (1.85-3.38s), strobe ticks visibly decelerate and freeze at the real 3.38s settle point, and 已对准 D3 glows emerald with 0.37s calm dwell",
+        "end_focus": "0-cent diamond and emerald pointer settled cleanly at 2.45x ready for smooth pullback at 3.75s"
+      },
+      "from": { "cx": 970, "cy": 490, "scale": 2.45 },
+      "to":   { "cx": 970, "cy": 490, "scale": 2.45 }
+    },
+    {
+      "id": "shot3b_pullback_to_waveform",
+      "mode": "control_to_result",
+      "motion_hero": "camera",
+      "t_start": 3.75,
+      "t_end": 4.40,
+      "path_type": "arc",
+      "arc_offset": [0, -14],
+      "speed_profile": "apple_keynote_settle",
+      "zoom_window": [3.75, 4.33],
+      "pan_window": [3.77, 4.40],
+      "readable": false,
+      "motion_contract": {
+        "time_base": "timeline_sec",
+        "follow_target": "Anchor centered emerald needle and D3 target smoothly as camera pulls out to reveal 6-string bar and bottom waveform strip",
+        "why_start_now": "Authentic strobe stop settled at 3.38s + 0.37s readable dwell; now glide smoothly into the wide proof framing 0.30s before the 4.70s confirmation pluck",
+        "peak_speed_at_sec": 3.92,
+        "settle_before_read_sec": 4.40
+      },
+      "three_questions": {
+        "start_focus": "2.45x emerald-locked D3 dial settled cleanly after strobe deceleration stop",
+        "motion_reveals": "Silky fast_open_long_settle arc pulls back from 2.45x to 1.35x revealing the D3 string indicator and calm flat waveform strip at zero velocity before the final pluck",
+        "end_focus": "Settled 1.35x proof frame at 4.40s showing motionless centered needle above calm flat waveform for 0.30s prior to 4.70s"
+      },
+      "from": { "cx": 970, "cy": 490, "scale": 2.45 },
+      "to":   { "cx": 985, "cy": 628, "scale": 1.35 }
+    },
+    {
+      "id": "shot4_repluck_proof_hold",
+      "mode": "locked_closeup",
+      "motion_hero": "waveform_vs_still_needle",
+      "t_start": 4.40,
+      "t_end": 6.00,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Settled 1.35x proof composition at 4.40s showing motionless emerald needle above 0.30s calm flat waveform baseline",
+        "motion_reveals": "At 4.70s the enlarged 1.35x bottom emerald waveform jumps strongly from flat baseline to peak while the centered emerald needle and 已对准 D3 remain completely still",
+        "end_focus": "Both moving waveform and unmoving locked needle remain clearly legible beside the quiet bottom-right PitchLock · 已对准 D3 badge"
+      },
+      "from": { "cx": 985, "cy": 628, "scale": 1.35 },
+      "to":   { "cx": 985, "cy": 628, "scale": 1.35 }
+    }
+  ]
+}

@@ -16,9 +16,14 @@
     "snowtuft_fan_8s_foley_only_1080p60_bt709.mp4": {
       "sha256": "92576de7b5ef7ee642d54e74be3ce3d7fc5dc1fd90804038176b6d0e0a438135",
       "audio_clearance": "foley_only_synthesized_no_external_bgm"
+    },
+    "pitchlock_tuner_6s_1080p60_bt709.mp4": {
+      "sha256": "127799095154d93e7b0d1361c1254ffca69838d360d214fcf84ea448316c6fed",
+      "audio_clearance": "original_synthesized_redistributable_mit"
     }
   },
   "allowed_zip_media_sha256": {
+    "apple-product-film/examples/tuner/sources/tuner_demo_6s.wav": "f34aeb4e5ac1c7f8",
     "apple-product-film/examples/wavetrim/sources/studio_take_raw.wav": "729453fc5b2de289",
     "apple-product-film/examples/wavetrim/sources/studio_take_cut.wav": "e0323654993be5a2",
     "apple-product-film/examples/wavetrim/sources/wavetrim_18s_audio.wav": "d93746f7624596d4",

@@ -6,8 +6,9 @@ Use this guide when `track = software` (desktop apps, audio/video editors, code/
 
 ## 1. Signature Visual Object & 4-Keyframe Phone-Width Gate (Before Full Render)
 
-Start pre-production with three audience-first questions:
+Start pre-production with evidence & three genuinely distinct creative options ([`creative_approaches.md`](./creative_approaches.md)):
 - **"Who is this film for? What problem did they previously run into? Which exact moment lets them see or hear the difference for themselves?"** *(这条片给谁看？他原来遇到了什么麻烦？哪一刻能让他亲自看见或听见产品带来的差别？)*
+- Before locking K1–K4, propose **3 substantively different approaches** around the same feature/facts (differing in opening perspective, reveal order, or proof mechanism—e.g. *result first*, *action relay*, *sound first*, *same-scene return*) and record the chosen option + trade-offs in `creative_brief.json` (`creative_brief_path` in `film.json`).
 - Never hardcode fixed shot counts, fixed total durations, or mandatory live-action scenes. Let creative decisions grow from the product and its proof.
 
 A great software film never looks like **"four zoom levels of the same application screenshot."** Before building a full master:
@@ -21,7 +22,13 @@ A great software film never looks like **"four zoom levels of the same applicati
 3. **Run the 390px Silhouette Gate**: Place K1–K4 side-by-side at `390px` phone width. **If they still look like four crop/zoom levels of the same screenshot, stop and redesign shot scale, contrast, and transitions** (export a low-cost dynamic animatic first) before committing to a full master.
 4. **Derive Duration from Comprehension & Firsthand Proof**: Never clamp a film to an arbitrary template runtime. Let duration follow what the viewer must see clearly and experience firsthand (e.g., waiting through a full pause and hearing the full tightened sentence at `1:1` speed with tail decay).
 5. **One Motion Hero per Beat & Explicit Attention Handoff**: Every beat designates **one clear hero** (`camera` revealing form/context, `cursor` leading input, `ui_object` performing the edit, `playhead` + audio proving the outcome, or `waveform_emblem` condensing into the brand). Reviewers must be able to point to the exact moment attention hands off and verify zero confusion.
-6. **Speed-Graph Camera Contract (`motion_contract`)**: Every moving segment in `camera_plan.json` declares `follow_target`, `why_start_now`, `peak_speed_at_sec`, and `settle_before_read_sec`. Use speed-graph profiles (`fluid_drift_chase_brake` for drift -> chase -> early brake into silence; `fast_open_long_settle` for crisp pullback opening -> long landing runway) and staggered `pan_window`/`zoom_window` when needed—while keeping audio, playhead, data, and UI feedback strictly on the product's own `1:1` clock. Exact angles, timings, and transitions always come from the product and shot intent.
+6. **Speed-Graph Camera Contract (`motion_contract`)**: Every moving segment in `camera_plan.json` declares `follow_target`, `why_start_now`, `peak_speed_at_sec`, and `settle_before_read_sec`. Use optical/Apple physics profiles (`apple_keynote_settle`, `apple_smooth`, `apple_snappy`, `apple_spring`, `fluid_drift_chase_brake`, `fast_open_long_settle`) and staggered `pan_window`/`zoom_window` when needed—while keeping audio, playhead, data, and UI feedback strictly on the product's own `1:1` clock. Exact angles, timings, and transitions always come from the product and shot intent.
+
+### Apple Motion Parameters & 2.5D Depth Craft (`software_camera.mjs`)
+- **Optical Exponential Scale (`scale_mode: "exponential"`, default)**: Camera zooms interpolate geometrically (`s0 * (s1 / s0)^p` or in `log(scale)` spline space) instead of linear percentage interpolation so macro push-ins and pullbacks maintain constant perceived optical speed.
+- **WWDC18/WWDC23 Physics Springs**: Use critically damped zero-overshoot springs (`apple_smooth`, `apple_keynote_settle` — torque ease-in + >82% deceleration tail equivalent to 80–90% Speed Graph Influence) for camera moves and precision docks; reserve gentle underdamped bounce (`apple_snappy` / `damping_ratio ~ 0.80–0.88`, `0.28–0.43s`) for tactile UI cards and badges.
+- **Axis Staggering (`65–100 ms` / `4–6 frames`)**: Offset `zoom_window` to settle ~4 frames before `pan_window` (or offset overlay spring entrance after camera lock) so axes never terminate mechanically on the same frame.
+- **Opt-In 2.5D Parallax & Specular Glint (`evaluateCameraParallax`)**: Web capture scripts can inject per-frame `--apf-px`, `--apf-py`, and `--apf-sweep` (3%–8% subtle foreground/background layer shift + 3%–6% glassy sheen during motion, automatically decaying to `0 px` at rest). Precision reading/alignment holds (`locked_closeup`) MUST remain `0 px/s`; pure brand/showcase holds may opt into gentle `ambient_drift` (`0.8%–1.5%`).
 
 ---
 

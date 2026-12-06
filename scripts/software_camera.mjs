@@ -32,6 +32,53 @@ export const DIRECTOR_MODES = [
 export const clamp01 = (x) => Math.max(0, Math.min(1, x));
 export const lerp = (a, b, t) => a + (b - a) * t;
 
+/** Optical exponential scale interpolation (`s0 * (s1 / s0)^p`) mimicking real zoom / dolly kinematics. */
+export function expScaleLerp(s0, s1, p) {
+  const a = Math.max(1e-3, Number(s0 ?? 1));
+  const b = Math.max(1e-3, Number(s1 ?? 1));
+  return a * Math.pow(b / a, clamp01(p));
+}
+
+function interpolateScale(s0, s1, p, scaleMode = 'exponential') {
+  return scaleMode === 'linear' ? lerp(s0, s1, p) : expScaleLerp(s0, s1, p);
+}
+
+/**
+ * Analytical 2nd-order damped harmonic spring normalized to exact [0, 1] over normalized time u.
+ * Mirrors WWDC18/WWDC23 spring semantics (`bounce = 0` -> critically damped `.smooth`, `bounce ~ 0.14` -> `.snappy`).
+ */
+export function evalAppleSpring(u, opts = {}) {
+  const x = clamp01(u);
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const bounce = Number(opts?.bounce ?? 0);
+  const drOpt = opts?.damping_ratio;
+  const zeta = (drOpt !== undefined && drOpt !== null)
+    ? Math.max(0.15, Number(drOpt))
+    : Math.max(0.15, 1.0 - Math.max(-0.5, Math.min(0.85, bounce)));
+  const w = Math.max(2.0, Number(opts?.sharpness ?? 6.8));
+
+  const rawAt = (t) => {
+    if (Math.abs(zeta - 1.0) < 1e-4) {
+      return 1.0 - (1.0 + w * t) * Math.exp(-w * t);
+    }
+    if (zeta < 1.0) {
+      const wd = w * Math.sqrt(1.0 - zeta * zeta);
+      return 1.0 - Math.exp(-zeta * w * t) * (Math.cos(wd * t) + (zeta * w / wd) * Math.sin(wd * t));
+    }
+    const root = w * Math.sqrt(zeta * zeta - 1.0);
+    const r1 = -zeta * w + root;
+    const r2 = -zeta * w - root;
+    const c1 = r2 / (r2 - r1);
+    const c2 = -r1 / (r2 - r1);
+    return 1.0 - (c1 * Math.exp(r1 * t) + c2 * Math.exp(r2 * t));
+  };
+
+  const endVal = rawAt(1.0);
+  if (Math.abs(endVal) < 1e-6) return x;
+  return rawAt(x) / endVal;
+}
+
 /** Smooth C1 asymmetric cruise: gentle launch -> fluid mid-cruise -> deliberate landing settle (0 overshoot). */
 export function evalAsymCruise(u) {
   const x = clamp01(u);
@@ -119,7 +166,7 @@ export function evalFastOpenLongSettle(u) {
   return clamp01(0.18 * s + 0.82 * longOut);
 }
 
-export function evalSpeedCurve(profile, u) {
+export function evalSpeedCurve(profile, u, segOrOpts = null) {
   const x = clamp01(u);
   switch (profile) {
     case 'hold': return 0;
@@ -131,6 +178,15 @@ export function evalSpeedCurve(profile, u) {
     case 'fast_open_long_settle': return evalFastOpenLongSettle(x);
     case 'precision_dock': return evalPrecisionDock(x);
     case 'smooth': return evalSmooth(x);
+    case 'apple_smooth':
+      return evalAppleSpring(x, { bounce: 0.0, sharpness: 6.8 });
+    case 'apple_keynote_settle':
+      // Gentle torque ease-in + long critically-damped deceleration tail (~85% AE influence feel, 0 overshoot)
+      return clamp01(evalAppleSpring(Math.pow(x, 1.08), { bounce: 0.0, sharpness: 7.4 }));
+    case 'apple_snappy':
+      return evalAppleSpring(x, { bounce: 0.14, sharpness: 7.2 });
+    case 'apple_spring':
+      return evalAppleSpring(x, (segOrOpts && segOrOpts.spring) || segOrOpts || {});
     case 'asym_cruise':
     default:
       return evalAsymCruise(x);
@@ -162,6 +218,7 @@ export function evaluateCameraAt(plan, t) {
   let segmentId = 'default';
   let readable = true;
 
+  const planScaleMode = plan.scale_mode === 'linear' ? 'linear' : 'exponential';
   if (Array.isArray(plan.waypoints) && plan.waypoints.length >= 2) {
     const wps = plan.waypoints;
     if (t <= wps[0].t) {
@@ -185,16 +242,28 @@ export function evaluateCameraAt(plan, t) {
       const p0 = wps[Math.max(0, i - 1)];
       const p3 = wps[Math.min(wps.length - 1, i + 2)];
       const u = clamp01((t - p1.t) / Math.max(1e-6, p2.t - p1.t));
-      const s = evalSpeedCurve(p1.speed_profile || 'continuous_through', u);
+      const s = evalSpeedCurve(p1.speed_profile || 'continuous_through', u, p1);
+      const segScaleMode = p1.scale_mode === 'linear' ? 'linear' : planScaleMode;
       const useSpline = (p1.path_type || 'catmull_rom') === 'catmull_rom' && !p1.brake && !p2.brake;
       if (useSpline) {
         cx = catmullRom1D(p0.cx, p1.cx, p2.cx, p3.cx, s);
         cy = catmullRom1D(p0.cy, p1.cy, p2.cy, p3.cy, s);
-        scale = Math.max(1.0, catmullRom1D(p0.scale, p1.scale, p2.scale, p3.scale, s));
+        if (segScaleMode === 'linear') {
+          scale = Math.max(1.0, catmullRom1D(p0.scale, p1.scale, p2.scale, p3.scale, s));
+        } else {
+          const ls = catmullRom1D(
+            Math.log(Math.max(1e-3, p0.scale ?? 1)),
+            Math.log(Math.max(1e-3, p1.scale ?? 1)),
+            Math.log(Math.max(1e-3, p2.scale ?? 1)),
+            Math.log(Math.max(1e-3, p3.scale ?? 1)),
+            s,
+          );
+          scale = Math.max(1.0, Math.exp(ls));
+        }
       } else {
         cx = lerp(p1.cx, p2.cx, s);
         cy = lerp(p1.cy, p2.cy, s);
-        scale = Math.max(1.0, lerp(p1.scale, p2.scale, s));
+        scale = Math.max(1.0, interpolateScale(p1.scale, p2.scale, s, segScaleMode));
       }
       tiltX = lerp(p1.tilt_x || 0, p2.tilt_x || 0, s);
       tiltY = lerp(p1.tilt_y || 0, p2.tilt_y || 0, s);
@@ -211,34 +280,41 @@ export function evaluateCameraAt(plan, t) {
     }
     const u = clamp01((t - seg.t_start) / Math.max(1e-6, seg.t_end - seg.t_start));
     const isHold = seg.mode === 'locked_closeup' || seg.speed_profile === 'hold';
+    const segScaleMode = seg.scale_mode === 'linear' ? 'linear' : planScaleMode;
     const panU = seg.pan_window
       ? clamp01((t - seg.pan_window[0]) / Math.max(1e-6, seg.pan_window[1] - seg.pan_window[0]))
       : u;
     const zoomU = seg.zoom_window
       ? clamp01((t - seg.zoom_window[0]) / Math.max(1e-6, seg.zoom_window[1] - seg.zoom_window[0]))
       : u;
-    const p = isHold ? 0 : evalSpeedCurve(seg.speed_profile || 'asym_cruise', u);
+    const p = isHold ? 0 : evalSpeedCurve(seg.speed_profile || 'asym_cruise', u, seg);
 
     // Optional staggered channel timing (`pan_window`, `zoom_window`) so pan and zoom can start/settle independently!
     const pPan = isHold ? 0 : ((seg.pan_window || seg.pan_speed_profile)
-      ? evalSpeedCurve(seg.pan_speed_profile || seg.speed_profile || 'asym_cruise', panU)
+      ? evalSpeedCurve(seg.pan_speed_profile || seg.speed_profile || 'asym_cruise', panU, seg)
       : p);
     const pZoom = isHold ? 0 : ((seg.zoom_window || seg.zoom_speed_profile)
-      ? evalSpeedCurve(seg.zoom_speed_profile || seg.speed_profile || 'asym_cruise', zoomU)
+      ? evalSpeedCurve(seg.zoom_speed_profile || seg.speed_profile || 'asym_cruise', zoomU, seg)
       : p);
 
     const a = seg.from;
     const b = seg.to || seg.from;
     const hasViaCatmull = seg.path_type === 'catmull_rom' && Array.isArray(seg.via) && seg.via.length > 0;
 
-    if (seg.path_type === 'arc' && seg.arc_offset) {
+    if (isHold && seg.ambient_drift && typeof seg.ambient_drift === 'object') {
+      const driftK = 0.5 - 0.5 * Math.cos(Math.PI * u);
+      const dr = seg.ambient_drift;
+      cx = (a.cx ?? W / 2) + Number(dr.dx || 0) * driftK;
+      cy = (a.cy ?? H / 2) + Number(dr.dy || 0) * driftK;
+      scale = Math.max(1.0, (a.scale ?? 1) + Number(dr.scale_delta || 0) * driftK);
+    } else if (seg.path_type === 'arc' && seg.arc_offset) {
       // Quadratic Bezier shallow arc through midpoint + perpendicular/explicit arc_offset
       const mx = (a.cx + b.cx) * 0.5 + Number(seg.arc_offset[0] || 0);
       const my = (a.cy + b.cy) * 0.5 + Number(seg.arc_offset[1] || 0);
       const om = 1 - pPan;
       cx = om * om * a.cx + 2 * om * pPan * mx + pPan * pPan * b.cx;
       cy = om * om * a.cy + 2 * om * pPan * my + pPan * pPan * b.cy;
-      scale = Math.max(1.0, lerp(a.scale ?? 1, b.scale ?? 1, pZoom));
+      scale = Math.max(1.0, interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode));
     } else if (hasViaCatmull) {
       const pts = [a, ...seg.via, b];
       const scaled = pPan * (pts.length - 1);
@@ -253,30 +329,51 @@ export function evaluateCameraAt(plan, t) {
 
       const hasIndependentZoom = Boolean(seg.zoom_window || seg.zoom_speed_profile);
       if (!hasIndependentZoom) {
-        // Preserve legacy coupled behavior when no independent zoom_window / zoom_speed_profile is declared
-        scale = Math.max(1.0, catmullRom1D(q0.scale ?? 1, q1.scale ?? 1, q2.scale ?? 1, q3.scale ?? 1, localU));
+        if (segScaleMode === 'linear') {
+          scale = Math.max(1.0, catmullRom1D(q0.scale ?? 1, q1.scale ?? 1, q2.scale ?? 1, q3.scale ?? 1, localU));
+        } else {
+          const ls = catmullRom1D(
+            Math.log(Math.max(1e-3, q0.scale ?? 1)),
+            Math.log(Math.max(1e-3, q1.scale ?? 1)),
+            Math.log(Math.max(1e-3, q2.scale ?? 1)),
+            Math.log(Math.max(1e-3, q3.scale ?? 1)),
+            localU,
+          );
+          scale = Math.max(1.0, Math.exp(ls));
+        }
       } else {
         const viaScalePts = seg.via.filter(v => v && v.scale !== undefined && v.scale !== null);
         if (viaScalePts.length === 0) {
-          scale = Math.max(1.0, lerp(a.scale ?? 1, b.scale ?? 1, pZoom));
+          scale = Math.max(1.0, interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode));
         } else {
           const zPts = [a.scale ?? 1, ...viaScalePts.map(v => Number(v.scale)), b.scale ?? 1];
           const zScaled = pZoom * (zPts.length - 1);
           const zIdx = Math.min(zPts.length - 2, Math.floor(zScaled));
           const zLocalU = zScaled - zIdx;
-          scale = Math.max(1.0, catmullRom1D(
-            zPts[Math.max(0, zIdx - 1)],
-            zPts[zIdx],
-            zPts[zIdx + 1],
-            zPts[Math.min(zPts.length - 1, zIdx + 2)],
-            zLocalU,
-          ));
+          if (segScaleMode === 'linear') {
+            scale = Math.max(1.0, catmullRom1D(
+              zPts[Math.max(0, zIdx - 1)],
+              zPts[zIdx],
+              zPts[zIdx + 1],
+              zPts[Math.min(zPts.length - 1, zIdx + 2)],
+              zLocalU,
+            ));
+          } else {
+            const ls = catmullRom1D(
+              Math.log(Math.max(1e-3, zPts[Math.max(0, zIdx - 1)])),
+              Math.log(Math.max(1e-3, zPts[zIdx])),
+              Math.log(Math.max(1e-3, zPts[zIdx + 1])),
+              Math.log(Math.max(1e-3, zPts[Math.min(zPts.length - 1, zIdx + 2)])),
+              zLocalU,
+            );
+            scale = Math.max(1.0, Math.exp(ls));
+          }
         }
       }
     } else {
       cx = lerp(a.cx, b.cx, pPan);
       cy = lerp(a.cy, b.cy, pPan);
-      scale = Math.max(1.0, lerp(a.scale ?? 1, b.scale ?? 1, pZoom));
+      scale = Math.max(1.0, interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode));
     }
     tiltX = lerp(a.tilt_x || 0, b.tilt_x || 0, pZoom);
     tiltY = lerp(a.tilt_y || 0, b.tilt_y || 0, pZoom);
@@ -289,7 +386,36 @@ export function evaluateCameraAt(plan, t) {
   const vh = H / scale;
   const vx = Math.max(0, Math.min(W - vw, cx - vw / 2));
   const vy = Math.max(0, Math.min(H - vh, cy - vh / 2));
-  return { cx, cy, scale, tiltX, tiltY, vx, vy, vw, vh, mode, segmentId, readable };
+  const normDx = Number(((cx - W / 2) / W).toFixed(5));
+  const normDy = Number(((cy - H / 2) / H).toFixed(5));
+  const zoomNorm = Number((Math.log(Math.max(1.0, scale)) / Math.log(4.0)).toFixed(5));
+  return { cx, cy, scale, tiltX, tiltY, vx, vy, vw, vh, mode, segmentId, readable, normDx, normDy, zoomNorm };
+}
+
+/**
+ * Derive subtle 2.5D Keynote glass parallax & specular light sweep telemetry from consecutive camera poses.
+ * Automatically decays smoothly to 0 during locked holds so precision text/boundaries never drift.
+ */
+export function evaluateCameraParallax(camPrev, camCurr, dtSec) {
+  const dt = Math.max(1e-4, Number(dtSec || (1 / 60)));
+  const panVx = (camCurr.cx - camPrev.cx) / dt;
+  const panVy = (camCurr.cy - camPrev.cy) / dt;
+  const panVelPxS = Math.hypot(panVx, panVy);
+  const zoomVel = (camCurr.scale - camPrev.scale) / dt;
+  const clampedVx = Math.max(-900, Math.min(900, panVx));
+  const clampedVy = Math.max(-900, Math.min(900, panVy));
+  const parallaxX = Number((-(clampedVx / 900) * 6.0).toFixed(3));
+  const parallaxY = Number((-(clampedVy / 900) * 6.0 - Math.max(-1, Math.min(1, zoomVel / 2.2)) * 2.5).toFixed(3));
+  const motionEnergy = clamp01((panVelPxS / 420) * 0.55 + (Math.abs(zoomVel) / 1.8) * 0.65);
+  const sweepProgress = Number(clamp01(camCurr.zoomNorm * 0.72 + (0.5 + camCurr.normDx) * 0.28).toFixed(4));
+  return {
+    panVelPxS: Number(panVelPxS.toFixed(2)),
+    zoomVel: Number(zoomVel.toFixed(4)),
+    parallaxX,
+    parallaxY,
+    motionEnergy: Number(motionEnergy.toFixed(4)),
+    sweepProgress,
+  };
 }
 
 /**

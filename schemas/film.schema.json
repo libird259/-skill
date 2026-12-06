@@ -29,6 +29,10 @@
       "additionalProperties": { "type": "string" }
     },
     "copy_path": { "type": "string" },
+    "creative_brief_path": {
+      "type": "string",
+      "description": "Optional path to creative_brief.json recording product evidence, 3 distinct approaches, and director selection."
+    },
     "product_specs_path": { "type": "string" },
     "ui_sources": {
       "type": "object",
