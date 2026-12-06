@@ -67,6 +67,8 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
    - Decouples spatial paths (`linear`/`arc`/`catmull_rom` + independent `pan_window`/`zoom_window` even on intermediate `via` waypoints) from speed curves (`fluid_drift_chase_brake`/`fast_open_long_settle`/`asym_cruise`/`precision_dock`/`linear`/`hold`); enforces the 4-field `motion_contract` across both segment and waypoint plans (`REVIEW` in CLI & QA reports when missing or out-of-bounds, while legal holds stay exempt); recursively hashes external CSS/JS/fonts/images, local capture-script inputs, and explicit `dependencies` into shot & assembly cache keys while ignoring `build/`/temp artifacts.
 6. **v3.1.1 Calibrated Cadence Reporting & Trajectory Audit**
    - `screen_motion_cadence_audit` separates **container framerate**, **measurement window**, **active ROI change ratio**, and **estimated change rate (`active_ratio * container_fps`)** from speed-curve conformance. Optional `trajectory_checks` verify when tracked targets begin translating, start zooming, and settle in decoded frames, keeping ease aesthetics in `1.0x` human review.
+7. **Pre-Storyboard Creative Selection: "One Selling Point, Three Approaches" ([`references/creative_approaches.md`](./references/creative_approaches.md))**
+   - Adds a structured creative step between product evidence inspection and the 4-keyframe gate: propose 3 substantively different 3-sentence concepts sharing the same feature and assets (differing in opening perspective, reveal order, or proof mechanism), choose one with concrete trade-off reasoning in `creative_brief.json` (including *result first*, **action relay**, *sound first*, and *same-scene return*), and flow into storyboarding & QA.
 
 ---
 
@@ -74,7 +76,7 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 
 | Track | Unified CLI Entrypoint | Blender Required? | Verified Example in This Repo |
 | --- | --- | --- | --- |
-| **Pure Software / Desktop Apps** | `film.py check --track software` → `web_capture` / `native_capture` | **NO** (verified under `APF_DISABLE_BLENDER=1`) | [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md): **24s WaveTrim desktop waveform editor** (1080p60 4-tag BT.709, 15/15 QA PASS, speed-graph camera plan & Workbench/JianYing handoff) |
+| **Pure Software / Desktop Apps** | `film.py check --track software` → `web_capture` / `native_capture` | **NO** (verified under `APF_DISABLE_BLENDER=1`) | [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md) (24s WaveTrim editor, 16/16 QA PASS); [`examples/tuner/`](./examples/tuner/ASSETS.md) (**6s `PitchLock` Guitar Tuner** proving the 3-approach workflow) |
 | **Pure 3D Hardware** | `film.py check --track hardware` → `cycles_scene` (`shallow_arc` / `linear_dolly`) | **Yes** (Blender 4.5 OptiX + AgX) | `macro_press` hardware shot in [`examples/fan/`](./examples/fan/ASSETS.md), plus 60s cold-start C1 `5.96s` shallow-arc reveal benchmark |
 | **Hardware + Software Hybrid** | `film.py check --track hybrid` → `cycles_scene` + `web_capture` + 32-bit Cryptomatte | **Yes** (Blender 4.5 OptiX + AgX) | [`examples/fan/`](./examples/fan/ASSETS.md): **8s smart-fan linkage benchmark** (100% backwards-compatible `v3.0` contract, 12/12 regression PASS) |
 
@@ -136,9 +138,10 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 - [`SKILL.md`](./SKILL.md): Complete agent operating manual, three-source routing, CLI reference, and blind-review protocol
 - [`schemas/film.schema.json`](./schemas/film.schema.json): Unified schema for `cycles_scene`, `web_capture`, `native_capture`, and `qa_declarations`
 - [`scripts/film.py`](./scripts/film.py): Single public CLI entrypoint
-- [`references/`](./references/): Render contract (`render_contract.md`), art direction (`marcom_art_direction.md`), pure-software canvas craft (`software_canvas_film.md`), and continuous-dolly shaders (`hybrid_webgl_shaders.md`)
+- [`references/`](./references/): Render contract (`render_contract.md`), creative ideation (`creative_approaches.md`), art direction (`marcom_art_direction.md`), pure-software canvas craft (`software_canvas_film.md`), and continuous-dolly shaders (`hybrid_webgl_shaders.md`)
 - [`examples/fan/`](./examples/fan/ASSETS.md): 8s hardware+software linkage benchmark (runs untouched under v3.1)
 - [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md): 24s pure-software desktop audio editor showcase (zero Blender, interactive app, same-gain passthrough, real-PCM brand morph)
+- [`examples/tuner/`](./examples/tuner/ASSETS.md): 6s pure-software `PitchLock` chromatic guitar tuner (zero Blender, 3-approach `creative_brief.json` + sound-first proof sample)
 
 ## Requirements & Upstream Attribution
 

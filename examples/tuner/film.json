@@ -1,0 +1,124 @@
+{
+  "schema_version": "3.1",
+  "project_id": "pitchlock_tuner_6s",
+  "track": "software",
+  "fps": 60,
+  "resolution": [1920, 1080],
+  "audio_sample_rate": 48000,
+  "color_pipeline": {
+    "view_transform": "sRGB",
+    "look": "None",
+    "delivery_color_space": "bt709"
+  },
+  "creative_brief_path": "creative_brief.json",
+  "copy_path": "copy.json",
+  "ui_sources": {
+    "tuner_app": {
+      "html_path": "app/index.html",
+      "static_root": ".",
+      "width": 1920,
+      "height": 1080,
+      "dpr": 2.0,
+      "clock_mode": "virtual_60hz",
+      "is_demo_ui": false,
+      "note": "Real locally runnable PitchLock web tuner (web_capture, zero Blender)."
+    }
+  },
+  "shots": [
+    {
+      "id": "tuner_canvas",
+      "kind": "web_capture",
+      "description": "6.00s sound-first PitchLock chromatic guitar tuner clean-plate capture at 60.000fps (zero Blender): 2.10x macro lock on flat -36c D3 pluck & smooth glide-to-lock -> pullback revealing full 6-string tuner -> steady in-tune D3 confirmation pluck.",
+      "duration_frames": 360,
+      "ui_source_id": "tuner_app",
+      "capture_script": "capture_tuner_clean_plate.mjs",
+      "camera_plan": "camera_plan.json",
+      "dependencies": ["sources/tuner_pitch_track.json"]
+    }
+  ],
+  "overlays": [
+    {
+      "id": "tuner_brand_badge",
+      "kind": "foreground_overlay",
+      "description": "Decoupled editable 32-bit transparent RGBA brand badge ('PitchLock · ±0.1¢ 实时锁准') entering cleanly at 5.00s beside the 6-string rack.",
+      "html_path": "overlays/tuner_badge.html",
+      "plate_shot_id": "tuner_canvas",
+      "duration_frames": 360
+    }
+  ],
+  "edit": {
+    "master_id": "pitchlock_tuner_6s",
+    "description": "6.00s (360f @ 60fps) sound-first chromatic tuner proof: flat -36c D3 pluck -> real-speed glide-to-emerald lock -> full workspace pullback -> in-tune confirmation pluck.",
+    "clips": [
+      {
+        "clip_id": "tuner_sound_first",
+        "source_kind": "overlay",
+        "source_id": "tuner_brand_badge",
+        "src_start_frame": 0,
+        "src_end_frame": 360,
+        "intent": "software_workflow",
+        "max_duration_sec": 7.0,
+        "note": "6.00s sound-first acoustic tuning arc matched to real pluck sustain and pitch glide."
+      }
+    ],
+    "audio": {
+      "mode": "passthrough",
+      "source_path": "sources/tuner_demo_6s.wav"
+    }
+  },
+  "qa_declarations": {
+    "theme": "dark",
+    "composition_probe_frames": [45, 204, 336],
+    "intentional_hold_ranges_sec": [
+      [0.00, 1.85],
+      [4.65, 6.00]
+    ],
+    "motion_windows": [
+      {
+        "label": "Needle smooth glide to center lock (60Hz)",
+        "start_sec": 2.00,
+        "frames": 24,
+        "roi": [680, 320, 560, 260],
+        "align_roi": false,
+        "cadence": "continuous_60hz",
+        "min_diff": 0.12,
+        "min_active_ratio": 0.85
+      },
+      {
+        "label": "Fast-open-long-settle pullback reveal (60Hz)",
+        "start_sec": 3.88,
+        "frames": 22,
+        "roi": [200, 80, 1520, 920],
+        "align_roi": false,
+        "cadence": "continuous_60hz",
+        "min_diff": 0.25,
+        "min_active_ratio": 0.85
+      }
+    ],
+    "trajectory_checks": [
+      {
+        "label": "Needle tip cyan beacon (-36c -> 0.0c emerald lock)",
+        "start_sec": 1.55,
+        "end_sec": 3.75,
+        "roi": [650, 280, 620, 260],
+        "target_rgb": [56, 189, 248],
+        "rgb_tol": 48,
+        "move_step_px": 1.2,
+        "expected_move_start_sec": 1.92,
+        "move_start_tol_sec": 0.25,
+        "expected_settle_sec": 3.38,
+        "settle_tol_sec": 0.25,
+        "settle_step_px": 0.8
+      }
+    ],
+    "legibility_checks": {
+      "stamps_sec": [0.55, 2.35, 3.45, 4.25, 5.55],
+      "min_font_px_390": 9.0,
+      "check_outer_bleed": true,
+      "telemetry_assertions": [
+        { "overlay_id": "tuner_brand_badge", "key": "clears_dial", "expected": true, "message": "PitchLock badge overlaps dial or 6-string bar!" },
+        { "overlay_id": "tuner_brand_badge", "key": "no_top_clip", "expected": true, "message": "PitchLock badge clipped by frame safe margin!" }
+      ]
+    }
+  }
+}

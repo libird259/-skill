@@ -18,14 +18,15 @@ Produce **1080p 60fps BT.709 keynote-caliber product films** through **one unifi
 
 ---
 
-## 1. Before You Render — Minimal Check & Mode Selection
+## 1. Before You Render — Evidence, Creative Selection & Storyboard Gate
 
-1. **Product Audience, Pain & Proof Question** *(ask BEFORE picking cameras or writing copy)*:
+1. **Product Evidence Check** *(ask BEFORE choosing approaches, cameras, or copy)*:
    - **"Who is this film for? What problem did they previously run into? Which exact moment lets them see or hear the difference for themselves?"** *(这条片给谁看？他原来遇到了什么麻烦？哪一刻能让他亲自看见或听见产品带来的差别？)*
-   - Pair this with a **Minimal Read-Only Product Check**: inspect the product's real geometry, running UI, copy, design tokens, and audio. Never fabricate specs, sample rates, or "hardware" behaviors that run in software.
-2. **Collaboration Mode**:
-   - **Autonomous Mode** (when the user gives a full brief or asks to run end-to-end): Record key creative decisions, render a low-cost preview/animatic of the hero beat first, self-inspect frames, then complete full production and QA.
-   - **Co-Creation Mode** (when direction is open): Confirm brief, visual direction (grown from the product's own design tokens—never forcing an obsidian dark studio onto a daylight desktop app), shot list, and low-cost preview before full renders.
+   - Inspect the product's real geometry, running UI, copy, design tokens, and sound firsthand; explicitly tag available inputs as `real_capture`, `web_capture`, `native_capture`, `simulated_input`, `synthesized_audio`, or `demo_asset`. Never fabricate specs, sample rates, or "hardware" behaviors that run in software.
+2. **One Selling Point, Three Approaches (`同一卖点，三种拍法`) & Director Choice** *(required BEFORE keyframes or camera plans)*:
+   - Propose **3 distinct creative options** anchored to the same core selling point, product facts, and asset pool—differing meaningfully in **opening perspective (`开场视角`)**, **reveal order (`揭示顺序`)**, or **proof mechanism (`证明方式`)** (changing only backdrop, wording, lens, or easing counts as one approach). Write each option in **3 sentences** (*first sight/sound*, *value action*, *lasting impression*) plus *key asset dependency*.
+   - Borrow or adapt from 4 reusable approaches (or propose a better 5th): **`result_first`** *(先见结果，再揭原因)*, **`action_relay`** *(动作接力 — capture control end and response end cleanly at their own best scales along a matched eyeline/vector, preserving real latency instead of forcing cramped dual-screen side-by-sides)*, **`sound_first`** *(声音先行)*, and **`same_scene_return`** *(首尾回到同一场景)*. See [`references/creative_approaches.md`](./references/creative_approaches.md).
+   - **Mode Routing & Record**: Recommend 1 approach with concrete fit reasons AND what the other 2 sacrifice, then record `creative_brief.json` (optional `creative_brief_path` in `film.json`). **Co-Creation Mode**: hand the 3 options + recommendation to the user to pick before locking K1–K4. **Autonomous Mode**: lock the strongest option and build a low-cost `1.0×` dynamic proof + full production. **User-Directed Mode**: execute the user's explicit concept directly.
 3. **Signature Visual Object & 4-Keyframe Phone-Width Storyboard Gate** *(required BEFORE full production)*:
    - **Pick One Signature Visual Object**: Before choosing cameras or layouts, identify one visual object unique to this product (e.g., an audio editor's waveform-and-silence space, a hardware device's chamfered silhouette, a design tool's live canvas layer).
    - **Design 4 Distinct Keyframes**: Sketch or render low-cost frames for *(1) First Sight (`第一次看见它`)* → *(2) Understand It (`理解它`)* → *(3) See It Change (`看见它发生变化`)* → *(4) Remember the Brand (`记住产品名`)*. Reserve the fixed full-workspace view for the single beat where proving real software authenticity matters most; finish with a clean brand lockup where the product name clearly outranks secondary metrics.
@@ -114,4 +115,5 @@ See [`references/render_contract.md`](./references/render_contract.md), [`refere
 
 - `examples/fan/`: 8s Hardware+Software linkage benchmark (Cycles OptiX + 32-bit Cryptomatte behind-subject title + data-driven Gear 2 40%→80% Bento + 48 kHz Foley/BGM ducking) + 12-case regression suite (`scripts/run_qa_suite.py`).
 - `examples/wavetrim/`: 24s Pure-Software desktop WAV editor (`web_capture`, zero Blender, editable `camera_plan_24s_B_fluid.json` + 4-layer decoupled UI choreography + real-PCM waveform-to-brand morph, `foreground_overlay` decoupled brand lockup, `0.0 dB` passthrough audio, Workbench & JianYing handoff).
+- `examples/tuner/`: 6s Pure-Software chromatic guitar tuner (`PitchLock`, `web_capture` + synthesized acoustic D3 string, zero Blender) demonstrating pre-production `creative_brief.json` ("one selling point, three approaches" -> `sound_first` selection) -> macro sound-first glide-to-lock -> pullback workspace reveal -> `1.0×` QA.
 - `scripts/run_v31_falsepass_suite.py`: Regression suite verifying 20Hz & 30Hz-in-60fps moving-phone detection, 60Hz+1.0Hz pass, WaveTrim `+3 dB` catch, `5.96s` C1 intent pass vs undeclared `REVIEW`, `native_capture` MP4 import + 30fps/A-V drift rejection, `4K` mislabeled as `1080p` + missing BT.709 tags, web CSS dependency cache invalidation, `catmull_rom` `zoom_window` frame accuracy + trajectory check, and 5-case `motion_contract` audit (`REVIEW` vs `PASS`).

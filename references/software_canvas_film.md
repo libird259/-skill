@@ -6,8 +6,9 @@ Use this guide when `track = software` (desktop apps, audio/video editors, code/
 
 ## 1. Signature Visual Object & 4-Keyframe Phone-Width Gate (Before Full Render)
 
-Start pre-production with three audience-first questions:
+Start pre-production with evidence & three genuinely distinct creative options ([`creative_approaches.md`](./creative_approaches.md)):
 - **"Who is this film for? What problem did they previously run into? Which exact moment lets them see or hear the difference for themselves?"** *(这条片给谁看？他原来遇到了什么麻烦？哪一刻能让他亲自看见或听见产品带来的差别？)*
+- Before locking K1–K4, propose **3 substantively different approaches** around the same feature/facts (differing in opening perspective, reveal order, or proof mechanism—e.g. *result first*, *action relay*, *sound first*, *same-scene return*) and record the chosen option + trade-offs in `creative_brief.json` (`creative_brief_path` in `film.json`).
 - Never hardcode fixed shot counts, fixed total durations, or mandatory live-action scenes. Let creative decisions grow from the product and its proof.
 
 A great software film never looks like **"four zoom levels of the same application screenshot."** Before building a full master:

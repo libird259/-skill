@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PitchLock — 高精度半音阶吉他调音器</title>
+<link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+<div class="tuner-shell">
+  <header class="topbar">
+    <div class="brand-group">
+      <div class="brand-mark">P</div>
+      <div class="brand-title">PitchLock</div>
+      <div class="ref-pill">A4 = 440.0 Hz · 48 kHz DSP</div>
+    </div>
+    <div class="topbar-right">
+      <div class="status-chip" id="status-chip" data-locked="false">音高偏低 · -36.0 ¢（拨响 D3）</div>
+      <button class="mic-btn" id="play-demo-btn" type="button">试听 6s 演示</button>
+    </div>
+  </header>
+
+  <svg class="dial-stage" id="dial-svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+    <defs>
+      <radialGradient id="dialGlow" cx="50%" cy="48%" r="50%">
+        <stop offset="0%" stop-color="#10b981" stop-opacity="0.22"/>
+        <stop offset="65%" stop-color="#10b981" stop-opacity="0.04"/>
+        <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="dialFlatGlow" cx="50%" cy="48%" r="50%">
+        <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.16"/>
+        <stop offset="70%" stop-color="#f59e0b" stop-opacity="0.02"/>
+        <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+
+    <!-- Soft ambient glow around dial -->
+    <circle id="dial-glow-circle" cx="960" cy="495" r="245" fill="url(#dialFlatGlow)"/>
+
+    <!-- Dial back arc track (-50 to +50 cents, center (960, 590), R=235) -->
+    <path id="dial-track" d="" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="10" stroke-linecap="round"/>
+    <!-- Tolerance ±2 cents emerald sweet-spot zone -->
+    <path id="dial-sweet" d="" fill="none" stroke="#10b981" stroke-width="12" stroke-linecap="round" stroke-opacity="0.88"/>
+
+    <!-- Strobe rotating tick ring + static graduated scale ticks -->
+    <g id="strobe-ring"></g>
+    <g id="scale-ticks"></g>
+
+    <!-- Center 0-cent diamond marker at outer label ring -->
+    <polygon id="zero-diamond" points="960,304 969,316 960,328 951,316" fill="#64748b"/>
+
+    <!-- Live needle pointer cleanly inside upper arc lane (r=172..222) — zero overlap with center readout OR outer labels -->
+    <g id="needle-group" transform="rotate(-34.56 960 590)">
+      <line x1="960" y1="418" x2="960" y2="368" id="needle-shaft" stroke="#f59e0b" stroke-width="6.5" stroke-linecap="round"/>
+      <circle cx="960" cy="368" r="11.5" fill="#38bdf8" stroke="#0b101b" stroke-width="2.5"/>
+    </g>
+
+    <!-- Clean dark central readout hub (zero needle stroke crossing typography) -->
+    <circle cx="960" cy="544" r="118" fill="rgba(11, 16, 27, 0.78)"/>
+
+    <!-- Center Readouts -->
+    <text id="note-text" x="960" y="514" text-anchor="middle" fill="#f8fafc"
+          font-size="94" font-weight="900" letter-spacing="-2"
+          font-family="Segoe UI Variable, PingFang SC, sans-serif">D3</text>
+    <text id="cents-text" x="960" y="566" text-anchor="middle" fill="#fbbf24"
+          font-size="38" font-weight="800" font-family="Consolas, monospace"
+          style="font-variant-numeric: tabular-nums;">-36.0 ¢</text>
+    <text id="freq-text" x="960" y="606" text-anchor="middle" fill="#94a3b8"
+          font-size="22" font-weight="700" font-family="Consolas, monospace"
+          style="font-variant-numeric: tabular-nums;">143.81 Hz</text>
+
+    <!-- Subtle lock status below hub -->
+    <text id="lock-badge" x="960" y="668" text-anchor="middle" fill="#34d399" opacity="0"
+          font-size="22" font-weight="800" letter-spacing="1.5"
+          font-family="PingFang SC, Microsoft YaHei UI, sans-serif">LOCKED · ±0.1¢</text>
+  </svg>
+
+  <footer class="instrument-footer">
+    <div class="string-rack" id="string-rack">
+      <div class="str-key" data-note="E2"><span class="num">6弦</span><span class="note">E2</span></div>
+      <div class="str-key" data-note="A2"><span class="num">5弦</span><span class="note">A2</span></div>
+      <div class="str-key" data-note="D3" data-active="true" data-locked="false"><span class="num">4弦</span><span class="note">D3</span></div>
+      <div class="str-key" data-note="G3"><span class="num">3弦</span><span class="note">G3</span></div>
+      <div class="str-key" data-note="B3"><span class="num">2弦</span><span class="note">B3</span></div>
+      <div class="str-key" data-note="E4"><span class="num">1弦</span><span class="note">E4</span></div>
+    </div>
+    <div class="wave-strip-wrap">
+      <span class="wave-label">实时基频波形 · 48 kHz</span>
+      <canvas id="live-wave-cv" width="640" height="58"></canvas>
+    </div>
+  </footer>
+</div>
+
+<script>
+(() => {
+  const CX = 960, CY = 590, R_ARC = 235, R_STROBE = 258, MAX_DEG = 48;
+  const degPerCent = MAX_DEG / 50; // 0.96 deg/cent
+
+  function polar(cx, cy, r, degFromTop) {
+    const rad = (degFromTop - 90) * Math.PI / 180;
+    return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+  }
+  function arcPath(cx, cy, r, d0, d1) {
+    const [x0, y0] = polar(cx, cy, r, d0);
+    const [x1, y1] = polar(cx, cy, r, d1);
+    return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${r} ${r} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+  }
+
+  document.getElementById('dial-track').setAttribute('d', arcPath(CX, CY, R_ARC, -MAX_DEG, MAX_DEG));
+  document.getElementById('dial-sweet').setAttribute('d', arcPath(CX, CY, R_ARC, -2 * degPerCent, 2 * degPerCent));
+
+  const ticksG = document.getElementById('scale-ticks');
+  for (let c = -50; c <= 50; c += 10) {
+    const d = c * degPerCent;
+    const isMajor = (c === 0 || Math.abs(c) === 20 || Math.abs(c) === 50);
+    const [x0, y0] = polar(CX, CY, R_ARC - (isMajor ? 18 : 11), d);
+    const [x1, y1] = polar(CX, CY, R_ARC + 2, d);
+    const ln = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    ln.setAttribute('x1', x0.toFixed(1)); ln.setAttribute('y1', y0.toFixed(1));
+    ln.setAttribute('x2', x1.toFixed(1)); ln.setAttribute('y2', y1.toFixed(1));
+    ln.setAttribute('stroke', c === 0 ? '#10b981' : (isMajor ? '#cbd5e1' : '#64748b'));
+    ln.setAttribute('stroke-width', isMajor ? '3.5' : '2');
+    ln.setAttribute('stroke-linecap', 'round');
+    ticksG.appendChild(ln);
+    if (c === -40 || c === -20 || c === 20 || c === 40) {
+      const [tx, ty] = polar(CX, CY, R_STROBE + 26, d);
+      const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      txt.setAttribute('x', tx.toFixed(1));
+      txt.setAttribute('y', (ty + 6).toFixed(1));
+      txt.setAttribute('text-anchor', 'middle');
+      txt.setAttribute('fill', '#94a3b8');
+      txt.setAttribute('font-size', '18');
+      txt.setAttribute('font-weight', '800');
+      txt.setAttribute('font-family', 'Consolas, monospace');
+      txt.textContent = c > 0 ? `+${c}` : `${c}`;
+      ticksG.appendChild(txt);
+    }
+  }
+
+  const strobeG = document.getElementById('strobe-ring');
+  const strobeSegs = [];
+  for (let i = 0; i < 24; i++) {
+    const ln = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    ln.setAttribute('stroke-width', '4');
+    ln.setAttribute('stroke-linecap', 'round');
+    strobeG.appendChild(ln);
+    strobeSegs.push(ln);
+  }
+
+  const elStatus = document.getElementById('status-chip');
+  const elNote = document.getElementById('note-text');
+  const elCents = document.getElementById('cents-text');
+  const elFreq = document.getElementById('freq-text');
+  const elNeedleG = document.getElementById('needle-group');
+  const elShaft = document.getElementById('needle-shaft');
+  const elZero = document.getElementById('zero-diamond');
+  const elGlow = document.getElementById('dial-glow-circle');
+  const elLockBadge = document.getElementById('lock-badge');
+  const elD3Key = document.querySelector('.str-key[data-note="D3"]');
+  const waveCv = document.getElementById('live-wave-cv');
+  const waveCtx = waveCv.getContext('2d');
+
+  function renderWaveform(samples, locked, env) {
+    const w = waveCv.width, h = waveCv.height;
+    waveCtx.clearRect(0, 0, w, h);
+    waveCtx.strokeStyle = 'rgba(148,163,184,0.18)';
+    waveCtx.lineWidth = 1;
+    waveCtx.beginPath(); waveCtx.moveTo(0, h * 0.5); waveCtx.lineTo(w, h * 0.5); waveCtx.stroke();
+
+    const arr = Array.isArray(samples) && samples.length ? samples : new Array(48).fill(0);
+    waveCtx.strokeStyle = locked ? '#10b981' : '#f59e0b';
+    waveCtx.lineWidth = 2.6;
+    waveCtx.beginPath();
+    for (let i = 0; i < arr.length; i++) {
+      const x = (i / (arr.length - 1)) * w;
+      const y = h * 0.5 - Math.max(-1, Math.min(1, arr[i] * (0.9 + 0.4 * env))) * (h * 0.44);
+      if (i === 0) waveCtx.moveTo(x, y); else waveCtx.lineTo(x, y);
+    }
+    waveCtx.stroke();
+  }
+
+  function setFrameState(st) {
+    const cents = Math.max(-50, Math.min(50, Number(st.cents ?? 0)));
+    const freq = Number(st.freq_hz ?? 146.83);
+    const locked = Boolean(st.locked);
+    const env = Math.max(0, Math.min(1, Number(st.env ?? 0)));
+    const phaseDeg = Number(st.strobe_phase_deg ?? 0);
+
+    const rotDeg = cents * degPerCent;
+    elNeedleG.setAttribute('transform', `rotate(${rotDeg.toFixed(3)} ${CX} ${CY})`);
+    elShaft.setAttribute('stroke', locked ? '#10b981' : '#f59e0b');
+    elZero.setAttribute('fill', locked ? '#10b981' : '#64748b');
+    elGlow.setAttribute('fill', locked ? 'url(#dialGlow)' : 'url(#dialFlatGlow)');
+    elLockBadge.setAttribute('opacity', locked ? '1' : '0');
+
+    elCents.textContent = `${cents >= 0 ? '+' : ''}${cents.toFixed(1)} ¢`;
+    elCents.setAttribute('fill', locked ? '#34d399' : '#fbbf24');
+    elFreq.textContent = `${freq.toFixed(2)} Hz`;
+    elStatus.textContent = st.status_text || (locked ? '准音锁定 · D3 0.0 ¢' : `校准中 · ${cents.toFixed(1)} ¢`);
+    elStatus.dataset.locked = locked ? 'true' : 'false';
+    if (elD3Key) elD3Key.dataset.locked = locked ? 'true' : 'false';
+
+    // Update strobe ring markers across [-46..+46 deg] with continuous phase modulo spacing
+    const span = 92;
+    const step = span / 12;
+    const shift = ((phaseDeg % step) + step) % step;
+    for (let i = 0; i < strobeSegs.length; i++) {
+      const ln = strobeSegs[i];
+      const deg = -46 + (i - 1) * step + shift;
+      if (deg < -47 || deg > 47 || i >= 14) {
+        ln.setAttribute('opacity', '0');
+      } else {
+        const [x0, y0] = polar(CX, CY, R_STROBE - 5, deg);
+        const [x1, y1] = polar(CX, CY, R_STROBE + 5, deg);
+        ln.setAttribute('x1', x0.toFixed(1)); ln.setAttribute('y1', y0.toFixed(1));
+        ln.setAttribute('x2', x1.toFixed(1)); ln.setAttribute('y2', y1.toFixed(1));
+        ln.setAttribute('stroke', locked ? '#10b981' : '#fbbf24');
+        ln.setAttribute('opacity', (locked ? 0.72 : (0.30 + 0.45 * env)).toFixed(2));
+      }
+    }
+
+    renderWaveform(st.waveform, locked, env);
+  }
+
+  let ready = false;
+  let pitchFrames = [];
+  window.__tuner = {
+    get ready() { return ready; },
+    get frameCount() { return pitchFrames.length; },
+    setFrameState,
+    setFrameIndex(idx) {
+      const item = pitchFrames[Math.max(0, Math.min(pitchFrames.length - 1, idx))];
+      if (item) setFrameState(item);
+    },
+  };
+
+  fetch('/sources/tuner_pitch_track.json')
+    .then(r => r.json())
+    .then(doc => {
+      pitchFrames = doc.frames || [];
+      if (pitchFrames.length > 0) setFrameState(pitchFrames[0]);
+      ready = true;
+    })
+    .catch(() => {
+      setFrameState({ cents: -36.0, freq_hz: 143.81, locked: false, env: 0.2, strobe_phase_deg: 0 });
+      ready = true;
+    });
+
+  // Standalone interactive demo playback button when opened directly in browser
+  document.getElementById('play-demo-btn')?.addEventListener('click', () => {
+    const audio = new Audio('/sources/tuner_demo_6s.wav');
+    audio.play().catch(() => {});
+    const t0 = performance.now();
+    function tick() {
+      const dt = (performance.now() - t0) / 1000;
+      const idx = Math.min(pitchFrames.length - 1, Math.floor(dt * 60));
+      if (pitchFrames[idx]) setFrameState(pitchFrames[idx]);
+      if (dt < 6.0) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  });
+})();
+</script>
+</body>
+</html>

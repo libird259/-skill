@@ -1,0 +1,79 @@
+{
+  "schema_version": "3.1",
+  "plan_id": "pitchlock_tuner_6s_sound_first",
+  "description": "6.00s Sound-First Guitar Tuner plan: 2.10x macro locked on chromatic dial during flat D3 pluck & smooth glide-to-lock (0.00-3.80s) -> fast-open-long-settle pullback revealing full 6-string tuner workspace (3.80-4.65s) -> steady hold for matched-gain in-tune confirmation pluck (4.65-6.00s).",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "capture_dpr": 2.0
+  },
+  "motion_blur": {
+    "camera_max_px": 1.6,
+    "camera_speed_deadzone_px_s": 280,
+    "cursor_max_px": 0.0,
+    "ui_object_max_px": 0.0,
+    "suppress_on_readable": true
+  },
+  "segments": [
+    {
+      "id": "shot1_sound_first_macro_lock",
+      "mode": "locked_closeup",
+      "motion_hero": "needle_and_sound",
+      "t_start": 0.00,
+      "t_end": 3.80,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Luminous dark chromatic tuner dial in 2.10x macro with amber needle deflected left at -36.0 cents as the flat D3 pluck sounds",
+        "motion_reveals": "Steady 0 px/s macro lets the viewer follow only the needle sweeping smoothly rightward into the emerald ±2¢ center target and locking at 0.0¢",
+        "end_focus": "Emerald LOCKED state settled cleanly at 0.0 cents / 146.83 Hz before revealing the full instrument chrome"
+      },
+      "from": { "cx": 960, "cy": 465, "scale": 2.10 },
+      "to":   { "cx": 960, "cy": 465, "scale": 2.10 }
+    },
+    {
+      "id": "shot2_pullback_reveal_instrument",
+      "mode": "control_to_result",
+      "motion_hero": "camera",
+      "t_start": 3.80,
+      "t_end": 4.65,
+      "path_type": "arc",
+      "arc_offset": [0, -14],
+      "speed_profile": "fast_open_long_settle",
+      "zoom_window": [3.80, 4.55],
+      "pan_window": [3.86, 4.65],
+      "readable": false,
+      "motion_contract": {
+        "follow_target": "Locked emerald D3 center target anchored while pulling out to reveal full 6-string bar, waveform strip, and header",
+        "why_start_now": "Tuning lock settled cleanly at 3.38s + 0.42s readable dwell; now reveal full PitchLock instrument before the final confirmation pluck at 4.70s",
+        "peak_speed_at_sec": 4.02,
+        "settle_before_read_sec": 4.65
+      },
+      "three_questions": {
+        "start_focus": "Macro 2.10x view centered on emerald-locked D3 readout",
+        "motion_reveals": "Crisp fast-open pullback expands frame smoothly into full 1920x1080 desktop tuner revealing D3 highlighted on the 6-string guitar bar",
+        "end_focus": "Full tuner settled at 0 px/s before the final in-tune confirmation pluck at 4.70s"
+      },
+      "from": { "cx": 960, "cy": 465, "scale": 2.10 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    },
+    {
+      "id": "shot3_intune_confirmation_hold",
+      "mode": "locked_closeup",
+      "motion_hero": "audio_confirmation",
+      "t_start": 4.65,
+      "t_end": 6.00,
+      "path_type": "linear",
+      "speed_profile": "hold",
+      "readable": true,
+      "three_questions": {
+        "start_focus": "Full settled PitchLock interface with D3 string lit emerald and live waveform strip ready",
+        "motion_reveals": "Clean 4.70s in-tune D3 confirmation pluck pulses the emerald waveform and settles alongside the quiet brand badge",
+        "end_focus": "PitchLock · ±0.1¢ 实时锁准 cleanly legible even at 390px phone width"
+      },
+      "from": { "cx": 960, "cy": 540, "scale": 1.00 },
+      "to":   { "cx": 960, "cy": 540, "scale": 1.00 }
+    }
+  ]
+}

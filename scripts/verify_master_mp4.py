@@ -1705,6 +1705,69 @@ def run_qa(
                 timestamp_sec=[float(sga["after_voiced_sec"][0]), float(sga["after_voiced_sec"][1])] if sg_fails else None,
             )
 
+    # Gate 16 (Project-Declared Creative Brief): Evidence + Three Approaches + Director Selection Audit
+    cb = plan.get("creative_brief")
+    if isinstance(cb, dict):
+        cb_reviews = []
+        ev = cb.get("evidence") or {}
+        for req_ev in ("who", "pain", "proof_moment", "core_selling_point"):
+            val = ev.get(req_ev)
+            if not isinstance(val, str) or not val.strip():
+                cb_reviews.append(f"evidence.{req_ev} missing/empty")
+
+        sel_mode = cb.get("selection_mode", "three_options_autonomous")
+        opts = cb.get("options") or []
+        dec = cb.get("decision") or {}
+        valid_axes = {"opening_perspective", "reveal_order", "proof_mechanism"}
+
+        if sel_mode != "user_directed":
+            if not isinstance(opts, list) or len(opts) < 3:
+                cb_reviews.append(f"expected >= 3 creative options (got {len(opts) if isinstance(opts, list) else 0})")
+            else:
+                sigs = set()
+                opt_ids = []
+                for idx_o, opt in enumerate(opts):
+                    oid = str(opt.get("id") or f"opt_{idx_o}")
+                    opt_ids.append(oid)
+                    for req_f in ("id", "title", "first_impression", "value_action", "lasting_impression", "key_asset_dependency"):
+                        v_f = opt.get(req_f)
+                        if not isinstance(v_f, str) or not v_f.strip():
+                            cb_reviews.append(f"option '{oid}' missing '{req_f}'")
+                    axes = [a for a in (opt.get("difference_axes") or []) if a in valid_axes]
+                    if not axes:
+                        cb_reviews.append(f"option '{oid}' missing difference_axes in {sorted(valid_axes)}")
+                    sigs.add((str(opt.get("approach_tag") or ""), tuple(sorted(axes))))
+                if len(sigs) < 2:
+                    cb_reviews.append("options lack substantive structural difference across (approach_tag, difference_axes)")
+
+                sel_id = dec.get("selected_option_id")
+                if not sel_id or sel_id not in opt_ids:
+                    cb_reviews.append(f"decision.selected_option_id ({sel_id!r}) must match one of {opt_ids}")
+                if not isinstance(dec.get("why_selected"), str) or not dec["why_selected"].strip():
+                    cb_reviews.append("decision.why_selected missing/empty")
+                rej = dec.get("rejected_tradeoffs") or {}
+                if not isinstance(rej, dict) or len(rej) < 2:
+                    cb_reviews.append(f"decision.rejected_tradeoffs must cover the other options (>= 2 entries, got {len(rej) if isinstance(rej, dict) else 0})")
+                else:
+                    for oid in opt_ids:
+                        if oid != sel_id and (not isinstance(rej.get(oid), str) or not rej[oid].strip()):
+                            cb_reviews.append(f"decision.rejected_tradeoffs missing explanation for '{oid}'")
+
+        cb_status = "REVIEW" if cb_reviews else "PASS"
+        add_gate(
+            "creative_brief_contract",
+            cb_status,
+            f"Verified creative_brief ({sel_mode}, {len(opts)} option(s), selected='{dec.get('selected_option_id')}')."
+            if cb_status == "PASS" else "; ".join(cb_reviews),
+            {
+                "selection_mode": sel_mode,
+                "option_ids": [o.get("id") for o in opts] if isinstance(opts, list) else [],
+                "selected_option_id": dec.get("selected_option_id"),
+                "review_reasons": cb_reviews,
+            },
+            required=True,
+        )
+
     return _finalize_report(rep_dir, case_label, tc, gates, plan)
 
 
@@ -1762,6 +1825,27 @@ def _finalize_report(rep_dir: Path, case_label: str, tc: dict, gates: list[dict]
         "human_judgment_required": human_notes,
     }
 
+    cb_doc = plan.get("creative_brief") if isinstance(plan, dict) else None
+    if isinstance(cb_doc, dict):
+        dec = cb_doc.get("decision") or {}
+        report["creative_selection"] = {
+            "product_name": cb_doc.get("product_name"),
+            "selection_mode": cb_doc.get("selection_mode"),
+            "evidence": cb_doc.get("evidence"),
+            "selected_option_id": dec.get("selected_option_id"),
+            "why_selected": dec.get("why_selected"),
+            "rejected_tradeoffs": dec.get("rejected_tradeoffs"),
+            "options_summary": [
+                {
+                    "id": o.get("id"),
+                    "title": o.get("title"),
+                    "approach_tag": o.get("approach_tag"),
+                    "difference_axes": o.get("difference_axes"),
+                }
+                for o in (cb_doc.get("options") or [])
+            ],
+        }
+
     json_p = rep_dir / f"qa_report_{case_label}.json"
     md_p = rep_dir / f"qa_report_{case_label}.md"
     json_p.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -1784,6 +1868,23 @@ def _finalize_report(rep_dir: Path, case_label: str, tc: dict, gates: list[dict]
             parts.append(f"f={g['frame']}")
         tf = " / ".join(parts) if parts else "-"
         lines.append(f"| `{g['gate_id']}` | **{g['status']}** | {tf} | {g['summary']} |")
+    if isinstance(cb_doc, dict):
+        dec = cb_doc.get("decision") or {}
+        lines.extend([
+            "",
+            "## Creative Direction & Selection",
+            "",
+            f"- **Mode**: `{cb_doc.get('selection_mode', 'unknown')}` | **Selected**: `{dec.get('selected_option_id')}`",
+            f"- **Why Selected**: {dec.get('why_selected', '')}",
+            "",
+            "| Option | Approach | Difference Axes | Trade-Off / Status |",
+            "| --- | --- | --- | --- |",
+        ])
+        rej = dec.get("rejected_tradeoffs") or {}
+        for o in (cb_doc.get("options") or []):
+            oid = o.get("id")
+            st = "**SELECTED**" if oid == dec.get("selected_option_id") else f"Rejected: {rej.get(oid, '-')}"
+            lines.append(f"| `{oid}` ({o.get('title', '')}) | `{o.get('approach_tag', '')}` | {', '.join(o.get('difference_axes') or [])} | {st} |")
     lines.extend(["", "## Still Requires Human Judgment", ""])
     for item in report["human_judgment_required"]:
         lines.append(f"- {item}")

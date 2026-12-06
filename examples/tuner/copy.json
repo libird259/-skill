@@ -1,0 +1,14 @@
+{
+  "overlays": {
+    "tuner_brand_badge": {
+      "headline": "PitchLock",
+      "sub": "±0.1¢ 实时锁准",
+      "footer": "D3 · 146.83 Hz",
+      "start_frame": 300,
+      "title_px": 48,
+      "sub_px": 22,
+      "color": "#f8fafc",
+      "sub_color": "#34d399"
+    }
+  }
+}
