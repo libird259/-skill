@@ -45,6 +45,58 @@ def _eval_focus_centers_from_camera_plan(camera_plan_path: Path, n_frames: int, 
     return [float(x) for x in json.loads(proc.stdout)]
 
 
+def _compress_crop_segments(xs: list[int], max_err_px: float = 1.0, max_seg_len: int = 120) -> list[tuple[int, int, int, int]]:
+    """Compress per-frame crop_x samples into exact contiguous holds or bounded linear ramps (<= max_err_px everywhere)."""
+    n = len(xs)
+    if n == 0:
+        return []
+    segs: list[tuple[int, int, int, int]] = []
+    i = 0
+    while i < n:
+        # Collapse exact constant runs cleanly
+        j = i + 1
+        while j < n and xs[j] == xs[i]:
+            j += 1
+        if j - i >= 2:
+            segs.append((i, j, xs[i], xs[i]))
+            i = j
+            continue
+        # Otherwise extend piecewise-linear segment within max_err_px (preserving single-frame jumps accurately!)
+        best_end = i + 1
+        limit = min(n, i + max_seg_len)
+        for end in range(i + 2, limit + 1):
+            x0, x1 = xs[i], xs[end - 1]
+            span = (end - 1) - i
+            ok = True
+            for m in range(i + 1, end - 1):
+                pred = x0 + (x1 - x0) * (m - i) / span
+                if abs(pred - xs[m]) > max_err_px:
+                    ok = False
+                    break
+            if ok:
+                best_end = end
+            else:
+                break
+        segs.append((i, best_end, xs[i], xs[best_end - 1]))
+        i = best_end
+    return segs
+
+
+def _build_balanced_crop_expr(segs: list[tuple[int, int, int, int]]) -> str:
+    """Build O(log N)-depth balanced FFmpeg crop x-expression over contiguous segments."""
+    if len(segs) == 1:
+        f0, f1, x0, x1 = segs[0]
+        span = (f1 - 1) - f0
+        if x0 == x1 or span <= 0:
+            return str(x0)
+        return f"({x0}+({x1 - x0})*(n-{f0})/{span})"
+    mid = len(segs) // 2
+    split_f = segs[mid][0]
+    left_expr = _build_balanced_crop_expr(segs[:mid])
+    right_expr = _build_balanced_crop_expr(segs[mid:])
+    return f"if(lt(n,{split_f}),{left_expr},{right_expr})"
+
+
 def export_vertical_pack(
     plan: dict,
     out_dir: Path,
@@ -83,28 +135,17 @@ def export_vertical_pack(
     crop_w = min(src_w, crop_w)
 
     centers = _eval_focus_centers_from_camera_plan(camera_plan_path, n_frames, fps) if camera_plan_path is not None else []
-    if len(centers) >= 2:
-        avg_cx = sum(centers) / len(centers)
+    crop_segments: list[tuple[int, int, int, int]] = []
+    if len(centers) >= 1:
+        xs = [max(0, min(src_w - crop_w, int(round(c - crop_w * 0.5)))) for c in centers]
+        crop_segments = _compress_crop_segments(xs, max_err_px=1.0, max_seg_len=120)
+        if len(crop_segments) == 1 and crop_segments[0][2] == crop_segments[0][3]:
+            crop_filter = f"crop={crop_w}:{crop_h}:{crop_segments[0][2]}:0"
+        else:
+            expr = _build_balanced_crop_expr(crop_segments)
+            crop_filter = f"crop={crop_w}:{crop_h}:x='{expr}':y=0"
     else:
-        avg_cx = src_w * 0.5
-    # Dynamic gentle piecewise/mean clamp expression if camera_plan varies, clamped strictly inside [0, src_w - crop_w]
-    crop_x = int(max(0, min(src_w - crop_w, round(avg_cx - crop_w * 0.5))))
-    if len(centers) >= 2:
-        # Build piecewise-linear FFmpeg crop expression sampled cleanly at ~12 knots so focus sweeps follow smoothly
-        step = max(1, len(centers) // 12)
-        knots = [(f, max(0, min(src_w - crop_w, int(round(centers[f] - crop_w * 0.5))))) for f in range(0, len(centers), step)]
-        if knots[-1][0] != len(centers) - 1:
-            last_x = max(0, min(src_w - crop_w, int(round(centers[-1] - crop_w * 0.5))))
-            knots.append((len(centers) - 1, last_x))
-        expr = str(knots[-1][1])
-        for i in range(len(knots) - 2, -1, -1):
-            f0, x0 = knots[i]
-            f1, x1 = knots[i + 1]
-            span = max(1, f1 - f0)
-            seg_expr = f"({x0}+({x1 - x0})*(n-{f0})/{span})"
-            expr = f"if(lt(n,{f1}),{seg_expr},{expr})"
-        crop_filter = f"crop={crop_w}:{crop_h}:x='{expr}':y=0"
-    else:
+        crop_x = int(max(0, min(src_w - crop_w, round(src_w * 0.5 - crop_w * 0.5))))
         crop_filter = f"crop={crop_w}:{crop_h}:{crop_x}:0"
 
     export_out = Path(export_out).resolve()
@@ -117,16 +158,26 @@ def export_vertical_pack(
         "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
         "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
     )
-    subprocess.run([
-        ffmpeg, "-y", "-v", "error", "-i", str(src_mp4),
-        "-vf", vf,
+    base_cmd = [ffmpeg, "-y", "-v", "error", "-i", str(src_mp4)]
+    tail_cmd = [
         "-c:v", "libx264", "-preset", "medium", "-crf", "16",
         "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
         "-r", f"{fps}/1",
         "-c:a", "copy",
         "-movflags", "+faststart",
         str(out_mp4),
-    ], check=True)
+    ]
+    if len(vf) > 12000:
+        with tempfile.TemporaryDirectory() as vf_td:
+            vf_file = Path(vf_td) / "vertical_crop_vf.txt"
+            vf_file.write_text(vf, encoding="utf-8")
+            proc_vf = subprocess.run([*base_cmd, "-/vf", str(vf_file), *tail_cmd], capture_output=True, text=True)
+            if proc_vf.returncode != 0 and "Unrecognized option '/vf'" in (proc_vf.stderr or ""):
+                subprocess.run([*base_cmd, "-filter_script:v", str(vf_file), *tail_cmd], check=True)
+            elif proc_vf.returncode != 0:
+                raise subprocess.CalledProcessError(proc_vf.returncode, proc_vf.args, proc_vf.stdout, proc_vf.stderr)
+    else:
+        subprocess.run([*base_cmd, "-vf", vf, *tail_cmd], check=True)
 
     # Render 4-keyframe 390px phone-width horizontal storyboard strip (for 390px Silhouette Gate!)
     kf_fracs = (0.08, 0.35, 0.65, 0.92)
@@ -157,6 +208,7 @@ def export_vertical_pack(
         "resolution": [1080, 1920],
         "fps": fps,
         "camera_tracked": bool(centers),
+        "crop_segments": len(crop_segments),
         "storyboard_strip_390px": str(strip_path),
     }
     (export_out / "vertical_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

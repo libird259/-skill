@@ -6,8 +6,11 @@ import argparse
 import copy
 import json
 import math
+import sys
 import wave
 import numpy as np
+
+CONSTANT_VELOCITY_PROFILES = {"hold", "linear", "continuous_through"}
 
 
 def _read_wav_mono(wav_path: Path) -> tuple[np.ndarray, int]:
@@ -127,26 +130,41 @@ def snap_camera_plan_to_audio(
                 imp["t_sec"] = hit["t_sec"]
                 snaps.append({"target": f"segments[{s_idx}].recoil_impulses[{r_idx}]", "from_sec": orig_t, "to_sec": hit["t_sec"], "delta_ms": round((hit["t_sec"] - orig_t) * 1000.0, 2)})
 
+        profile = str(seg.get("speed_profile") or "asym_cruise")
+        is_constant_profile = profile in CONSTANT_VELOCITY_PROFILES
         mc = seg.get("motion_contract")
         snapped_mc_peak = False
-        if isinstance(mc, dict) and isinstance(mc.get("peak_speed_at_sec"), (int, float)):
-            orig_p = float(mc["peak_speed_at_sec"])
-            tb = mc.get("time_base", updated.get("time_base", "timeline_sec"))
-            if tb == "timeline_sec":
-                lo, hi = t0 + 0.02, float(mc.get("settle_before_read_sec", t1)) - 0.01
-                hit = _nearest(orig_p, lo=lo, hi=hi)
+        if is_constant_profile:
+            has_peak_target = (
+                isinstance(mc, dict) and isinstance(mc.get("peak_speed_at_sec"), (int, float))
+            ) or isinstance(seg.get("peak_time_sec"), (int, float))
+            if has_peak_target:
+                print(
+                    f"[snap-audio] WARNING: segments[{s_idx}] ('{seg.get('id', s_idx)}') uses constant-velocity "
+                    f"speed_profile '{profile}' which has no interior velocity peak to snap; skipping peak snap "
+                    "(use an eased/spring profile such as apple_keynote_settle, whip_snap, asym_cruise, or smooth; "
+                    "recoil_impulses still snap normally).",
+                    file=sys.stderr,
+                )
+        else:
+            if isinstance(mc, dict) and isinstance(mc.get("peak_speed_at_sec"), (int, float)):
+                orig_p = float(mc["peak_speed_at_sec"])
+                tb = mc.get("time_base", updated.get("time_base", "timeline_sec"))
+                if tb == "timeline_sec":
+                    lo, hi = t0 + 0.02, float(mc.get("settle_before_read_sec", t1)) - 0.01
+                    hit = _nearest(orig_p, lo=lo, hi=hi)
+                    if hit is not None:
+                        mc["peak_speed_at_sec"] = hit["t_sec"]
+                        seg["peak_time_sec"] = hit["t_sec"]
+                        snapped_mc_peak = True
+                        snaps.append({"target": f"segments[{s_idx}].motion_contract.peak_speed_at_sec", "from_sec": orig_p, "to_sec": hit["t_sec"], "delta_ms": round((hit["t_sec"] - orig_p) * 1000.0, 2)})
+            if not snapped_mc_peak and isinstance(seg.get("peak_time_sec"), (int, float)):
+                orig_pt = float(seg["peak_time_sec"])
+                hi_limit = float(mc.get("settle_before_read_sec", t1)) if isinstance(mc, dict) else t1
+                hit = _nearest(orig_pt, lo=t0 + 0.02, hi=hi_limit - 0.01)
                 if hit is not None:
-                    mc["peak_speed_at_sec"] = hit["t_sec"]
                     seg["peak_time_sec"] = hit["t_sec"]
-                    snapped_mc_peak = True
-                    snaps.append({"target": f"segments[{s_idx}].motion_contract.peak_speed_at_sec", "from_sec": orig_p, "to_sec": hit["t_sec"], "delta_ms": round((hit["t_sec"] - orig_p) * 1000.0, 2)})
-        if not snapped_mc_peak and isinstance(seg.get("peak_time_sec"), (int, float)):
-            orig_pt = float(seg["peak_time_sec"])
-            hi_limit = float(mc.get("settle_before_read_sec", t1)) if isinstance(mc, dict) else t1
-            hit = _nearest(orig_pt, lo=t0 + 0.02, hi=hi_limit - 0.01)
-            if hit is not None:
-                seg["peak_time_sec"] = hit["t_sec"]
-                snaps.append({"target": f"segments[{s_idx}].peak_time_sec", "from_sec": orig_pt, "to_sec": hit["t_sec"], "delta_ms": round((hit["t_sec"] - orig_pt) * 1000.0, 2)})
+                    snaps.append({"target": f"segments[{s_idx}].peak_time_sec", "from_sec": orig_pt, "to_sec": hit["t_sec"], "delta_ms": round((hit["t_sec"] - orig_pt) * 1000.0, 2)})
 
     return updated, snaps
 
