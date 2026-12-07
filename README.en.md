@@ -1,4 +1,4 @@
-# `apple-product-film` v3.3.4 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.4.0 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -76,6 +76,10 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
    - **Software / 2.5D Engine (`scripts/software_camera.mjs`)**: Expands `PATH_TYPES` from 3 to **8** (adding `s_curve`, `orbit_2d`, `l_dogleg`, `spiral_pull`, and `whip_pan`), expands `DIRECTOR_MODES` from 5 to **8** (adding `rack_focus_shift`, `match_cut_hop`, and `reveal_pullback`), adds `whip_snap` & `cinematic_breath` speed curves, and introduces the `focusPlane` / `focus_window` Z-depth pull channel;
    - **3D Hardware / Hybrid Engine (`scripts/blender/animation.py`)**: Adds **6 new 3D trajectories** (`turntable_orbit`, `crane_pedestal`, `macro_slider_parallax`, `spiral_reveal`, `rack_focus_static`, `dolly_zoom_push` with automated `cam_data.lens` keyframes & perspective distance matching) alongside `spline`, `shallow_arc`, and `linear_dolly`, with standalone pure-Python `eval_3d_camera_pose` evaluation;
    - **v3.3.1–v3.3.4 Hardening & Bug Fixes**: Atomic `install --force` with self-overwrite guard, preserved backup on double rename failure, and clean temp removal on first-rename failure; per-frame SHA-256 hashing of `native_capture` PNG sequences; strict `motion_windows[].cadence` enum validation in both `plan.py` and `verify_master_mp4.py` Gate 14; 3D render content/metadata digests in `video_clips_cache_key`; shared `resolve_initial_lens_mm` + separate `Studio_AimTarget` for `rack_focus_static`; `stagger_ratio` honored inside `catmull_rom` `via` splines; `stat`-versioned `_probe_video_dimensions` cache; 13-case regression completeness with `--allow-partial`; and `numpy` in `requirements.lock`.
+10. **v3.4.0 Flagship Camera Expansion & Hybrid Showpiece Pipeline ([`references/camera_trajectories.md`](./references/camera_trajectories.md))**
+   - **14 3D Trajectories (`scripts/blender/animation.py`)**: Adds `horizon_roll_settle` (`Studio_CamRig` roll without aim drift), `overhead_knolling_drop` (gimbal-safe zenith `-Z` drop), `edge_skim_macro` (115mm `f/2.0` bokeh wipe), `pendulum_swing` (`pendulum` gravity ease), and `portal_dive` (exact pinhole screen-fill approach `d_fill`), plus `export_sweep_sync_track` for frame-exact lighting telemetry;
+   - **9 Software Paths + 9 Modes (`scripts/software_camera.mjs`)**: Adds `magnetic_follow` (deadzone-clamped pointer follower), `z_layer_explode` (`evaluateLayerStackTransforms`), `evaluateTactileRecoil` (4–6 frame critically damped micro-snaps), `evaluateSplitWipe` (Before/After optical line), and `evaluateCameraParallax` 3D `sweepSyncTrack` lighting lock;
+   - **Hybrid & Vertical Tooling (`scripts/film.py`)**: Adds `portal-bridge` (`scripts/portal_bridge.py` C1 cross-dissolve 3D ↔ software transition), `snap-audio` (`scripts/transient_snap.py` 48 kHz onset detector & ±1 frame snap), `spatial_weave` (`scripts/assemble_edit.py` behind+front 32-bit Cryptomatte composite), and `export-vertical` (`scripts/reframe_vertical.py` focus-tracked `1080×1920 60/1 BT.709` MP4 + `storyboard_4kf_390px.png`).
 
 ---
 
@@ -84,7 +88,7 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 | Track | Unified CLI Entrypoint | Blender Required? | Verified Example in This Repo |
 | --- | --- | --- | --- |
 | **Pure Software / Desktop Apps** | `film.py check --track software` → `web_capture` / `native_capture` | **NO** (verified under `APF_DISABLE_BLENDER=1`) | [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md) (24s WaveTrim editor, 16/16 QA PASS); [`examples/tuner/`](./examples/tuner/ASSETS.md) (**6s `PitchLock` Guitar Tuner** proving 3-approach brief + optical 2.5D motion, 17/17 QA PASS) |
-| **Pure 3D Hardware** | `film.py check --track hardware` → `cycles_scene` (9 3D tracks incl. `shallow_arc` / `dolly_zoom_push`) | **Yes** (Blender 4.5 OptiX + AgX) | `macro_press` hardware shot in [`examples/fan/`](./examples/fan/ASSETS.md), plus 60s cold-start C1 `5.96s` shallow-arc reveal benchmark |
+| **Pure 3D Hardware** | `film.py check --track hardware` → `cycles_scene` (14 3D tracks incl. `horizon_roll_settle` / `edge_skim_macro` / `dolly_zoom_push`) | **Yes** (Blender 4.5 OptiX + AgX) | `macro_press` hardware shot in [`examples/fan/`](./examples/fan/ASSETS.md), plus 60s cold-start C1 `5.96s` shallow-arc reveal benchmark |
 | **Hardware + Software Hybrid** | `film.py check --track hybrid` → `cycles_scene` + `web_capture` + 32-bit Cryptomatte | **Yes** (Blender 4.5 OptiX + AgX) | [`examples/fan/`](./examples/fan/ASSETS.md): **8s smart-fan linkage benchmark** (100% backwards-compatible `v3.0` contract, 12/12 regression PASS) |
 
 ---

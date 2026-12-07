@@ -202,6 +202,7 @@ def video_clips_cache_key(plan: dict, clean_plate: bool = False, out_dir: Path |
             sig["matte_cache_key"] = None if clean_plate else ov.get("matte_cache_key")
             sig["overlay_kind"] = ov.get("kind")
             sig["background_color"] = ov.get("background_color")
+            sig["front_overlay_rel_dir"] = ov.get("front_overlay_rel_dir")
             if out_dir is not None and plate_sid:
                 rsig = _collect_3d_plate_render_sig(plan, out_dir, plate_sid, s0, s1)
                 if rsig is not None:
@@ -323,6 +324,39 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
                     f"[plA{ci}][ov{ci}]overlay=0:0:format=auto[bgT{ci}];"
                     f"[plB{ci}][mt{ci}]alphamerge[fgS{ci}];"
                     f"[bgT{ci}][fgS{ci}]overlay=0:0:format=auto,format=rgb24[{out_lbl}]"
+                )
+            elif ov["kind"] == "spatial_weave":
+                # 32-bit Cryptomatte back+front weave: back overlay behind foreground matte, front overlay above foreground subject!
+                _assert_seq_exists(ov_dir, "frame_%04d.png", start_num, dur)
+                plate_dir, plate_pat = resolve_shot_plate(plan, out_dir, ov["plate_shot_id"])
+                matte_dir = out_dir / ov["matte_rel_dir"]
+                front_dir = out_dir / ov["front_overlay_rel_dir"]
+                _assert_seq_exists(plate_dir, plate_pat, start_num, dur)
+                _assert_seq_exists(matte_dir, "matte_%04d.png", start_num, dur)
+                _assert_seq_exists(front_dir, "frame_%04d.png", start_num, dur)
+
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(plate_dir / plate_pat)])
+                idx_pl = in_idx
+                in_idx += 1
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(ov_dir / "frame_%04d.png")])
+                idx_ov = in_idx
+                in_idx += 1
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(matte_dir / "matte_%04d.png")])
+                idx_mt = in_idx
+                in_idx += 1
+                cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(front_dir / "frame_%04d.png")])
+                idx_fr = in_idx
+                in_idx += 1
+
+                filter_parts.append(
+                    f"[{idx_pl}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgba,split=2[plA{ci}][plB{ci}];"
+                    f"[{idx_ov}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgba[ovB{ci}];"
+                    f"[{idx_mt}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=gray[mt{ci}];"
+                    f"[{idx_fr}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgba[ovF{ci}];"
+                    f"[plA{ci}][ovB{ci}]overlay=0:0:format=auto[bgT{ci}];"
+                    f"[plB{ci}][mt{ci}]alphamerge[fgS{ci}];"
+                    f"[bgT{ci}][fgS{ci}]overlay=0:0:format=auto[midT{ci}];"
+                    f"[midT{ci}][ovF{ci}]overlay=0:0:format=auto,format=rgb24[{out_lbl}]"
                 )
             elif ov["kind"] == "foreground_overlay":
                 _assert_seq_exists(ov_dir, "frame_%04d.png", start_num, dur)

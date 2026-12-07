@@ -1,6 +1,8 @@
-"""v3.3 Module 1: Sub-Frame Evaluable Camera (9 3D Trajectories), Sweep Light, Button & Rotor Kinematics."""
+"""v3.4 Module 1: Sub-Frame Evaluable Camera (14 3D Trajectories), Roll/Portal/Overhead Rigs, Sweep Sync & Kinematics."""
 from __future__ import annotations
+import json
 import math
+from pathlib import Path
 
 try:
     import bpy
@@ -57,6 +59,11 @@ CAMERA_TRAJECTORIES_3D = (
     "spiral_reveal",
     "rack_focus_static",
     "dolly_zoom_push",
+    "horizon_roll_settle",
+    "overhead_knolling_drop",
+    "edge_skim_macro",
+    "pendulum_swing",
+    "portal_dive",
 )
 
 
@@ -165,20 +172,49 @@ def eval_3d_speed(profile: str, u: float, cam_spec: dict | None = None) -> float
         return eval_apple_keynote_settle(u)
     if profile == "cinematic_breath":
         return eval_cinematic_breath(u)
+    if profile == "pendulum":
+        return eval_pendulum_ease(u)
     return _smootherstep(u)
+
+
+def eval_pendulum_ease(u: float) -> float:
+    """Harmonic pendulum curve: suspended hover at departure/return, peak velocity at nadir u=0.5."""
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return 1.0
+    cos_val = 0.5 - 0.5 * math.cos(math.pi * u)
+    return max(0.0, min(1.0, 0.72 * cos_val + 0.28 * _smootherstep(u)))
 
 
 def resolve_initial_lens_mm(cam_spec: dict) -> float:
     """Resolve starting focal length cleanly whether a shot specifies lens_start, lens_mm, or neither."""
-    return max(10.0, float(cam_spec.get("lens_start", cam_spec.get("lens_mm", 50.0))))
+    default_lens = 115.0 if cam_spec.get("trajectory") == "edge_skim_macro" else 50.0
+    return max(10.0, float(cam_spec.get("lens_start", cam_spec.get("lens_mm", default_lens))))
+
+
+def eval_3d_camera_roll_deg(cam_spec: dict, u: float) -> float:
+    """Evaluate camera roll/zenith-twist in degrees around local -Z axis."""
+    traj = cam_spec.get("trajectory", "spline")
+    default_r0 = -18.0 if traj == "horizon_roll_settle" else 0.0
+    default_r1 = 5.0 if traj == "overhead_knolling_drop" else 0.0
+    r0 = float(cam_spec.get("start_roll_deg", default_r0))
+    r1 = float(cam_spec.get("end_roll_deg", default_r1))
+    if abs(r1 - r0) < 1e-6:
+        return r0
+    prof = cam_spec.get("roll_speed_profile") or cam_spec.get("speed_profile") or (
+        "apple_keynote_settle" if traj in ("horizon_roll_settle", "overhead_knolling_drop") else "apple_smooth"
+    )
+    s = eval_3d_speed(prof, u, cam_spec)
+    return r0 + (r1 - r0) * s
 
 
 def eval_3d_camera_pose(cam_spec: dict, u: float) -> tuple[tuple[float, float, float], tuple[float, float, float], float]:
-    """Evaluate 3D camera `(pos_xyz, target_xyz, lens_mm)` at normalized progress `u` across all 9 trajectories."""
+    """Evaluate 3D camera `(pos_xyz, target_xyz, lens_mm)` at normalized progress `u` across all 14 trajectories."""
     traj = cam_spec.get("trajectory", "spline")
     p0 = cam_spec.get("start_location", (0.0, -1.0, 0.5))
     p1 = cam_spec.get("end_location", p0)
-    t0 = cam_spec["start_target"]
+    t0 = cam_spec.get("start_target", (0.0, 0.0, 0.0))
     t1 = cam_spec.get("end_target", t0)
     mid_p = cam_spec.get("mid_location")
     mid_t = cam_spec.get("mid_target")
@@ -255,6 +291,61 @@ def eval_3d_camera_pose(cam_spec: dict, u: float) -> tuple[tuple[float, float, f
         else:
             delta = Vector(p0) - Vector(t0)
             pos = tgt + delta * (lens_mm / l0)
+    elif traj == "horizon_roll_settle":
+        s = eval_3d_speed(prof or "apple_keynote_settle", u, cam_spec)
+        pos = _lerp_vec(p0, p1, s)
+        tgt = _lerp_vec(t0, t1, s)
+    elif traj == "overhead_knolling_drop":
+        s = eval_3d_speed(prof or "apple_keynote_settle", u, cam_spec)
+        center = cam_spec.get("arc_center", [p0[0], p0[1], 0.0])
+        cx = float(cam_spec.get("cx", center[0]))
+        cy = float(cam_spec.get("cy", center[1]))
+        z0 = float(cam_spec.get("z_start", p0[2] if len(p0) > 2 else 1.60))
+        z1 = float(cam_spec.get("z_end", p1[2] if "end_location" in cam_spec and len(p1) > 2 else 0.72))
+        tz = float(cam_spec.get("target_z", t0[2] if len(t0) > 2 else 0.0))
+        pos = Vector((cx, cy, z0 + (z1 - z0) * s))
+        tgt = Vector((cx, cy, tz))
+    elif traj == "edge_skim_macro":
+        s = eval_3d_speed(prof or "asym_cruise", u, cam_spec)
+        arc_k = math.sin(max(0.0, min(1.0, s)) * math.pi)
+        base_p = _lerp_vec(p0, p1, s)
+        pos = Vector((
+            base_p.x,
+            base_p.y + float(cam_spec.get("skim_offset_y", 0.0)) * arc_k,
+            base_p.z + float(cam_spec.get("skim_offset_z", 0.0)) * arc_k,
+        ))
+        tgt = _lerp_vec(t0, t1, s)
+    elif traj == "pendulum_swing":
+        s = eval_3d_speed(prof or "pendulum", u, cam_spec)
+        center = Vector(cam_spec.get("arc_center", [0.0, 0.0, 0.0]))
+        start_deg = float(cam_spec.get("start_deg", -42.0))
+        end_deg = float(cam_spec.get("end_deg", 42.0))
+        r0 = float(cam_spec.get("radius_start", cam_spec.get("radius", 1.35)))
+        r1 = float(cam_spec.get("radius_end", r0))
+        z_base = float(cam_spec.get("z_start", p0[2] if len(p0) > 2 else 0.42))
+        z_dip = float(cam_spec.get("z_dip", -0.14))
+        ang = math.radians(start_deg + (end_deg - start_deg) * s)
+        rad = r0 + (r1 - r0) * s
+        z_val = z_base + z_dip * math.sin(max(0.0, min(1.0, s)) * math.pi)
+        pos = Vector((center.x + rad * math.sin(ang), center.y - rad * math.cos(ang), z_val))
+        tgt = _lerp_vec(t0, t1, s)
+    elif traj == "portal_dive":
+        s = eval_3d_speed(prof or "apple_keynote_settle", u, cam_spec)
+        sc_center = Vector(cam_spec.get("screen_center", t0))
+        raw_nrm = Vector(cam_spec.get("screen_normal", [0.0, -1.0, 0.0]))
+        n_len = max(1e-6, math.sqrt(raw_nrm.x ** 2 + raw_nrm.y ** 2 + raw_nrm.z ** 2))
+        nrm = raw_nrm / n_len
+        screen_w = float(cam_spec.get("screen_width_m", 0.30))
+        sensor_w = float(cam_spec.get("sensor_width_mm", 36.0))
+        d_fill = max(0.02, screen_w * (lens_mm / max(1.0, sensor_w)))
+        d_start = max(0.05, float(cam_spec.get("start_distance_m", 1.15)))
+        if cam_spec.get("reverse", False):
+            d0, d1 = d_fill, d_start
+        else:
+            d0, d1 = d_start, d_fill
+        dist = max(0.015, d0 * math.pow(max(1e-4, d1 / d0), s))
+        pos = sc_center + nrm * dist
+        tgt = _lerp_vec(t0, cam_spec.get("end_target", tuple(sc_center)), s)
     elif traj == "linear_dolly":
         s = eval_3d_speed(prof or "linear_dolly", u, cam_spec)
         pos = _lerp_vec(p0, p1, s)
@@ -283,6 +374,17 @@ def eval_3d_camera_pose(cam_spec: dict, u: float) -> tuple[tuple[float, float, f
     return (float(pos.x), float(pos.y), float(pos.z)), (float(tgt.x), float(tgt.y), float(tgt.z)), float(lens_mm)
 
 
+def eval_3d_camera_state(cam_spec: dict, u: float) -> dict:
+    """Evaluate complete 3D state `{pos, target, lens_mm, roll_deg}` at normalized progress `u`."""
+    pos, tgt, lens_mm = eval_3d_camera_pose(cam_spec, u)
+    return {
+        "pos": pos,
+        "target": tgt,
+        "lens_mm": lens_mm,
+        "roll_deg": float(eval_3d_camera_roll_deg(cam_spec, u)),
+    }
+
+
 def _set_bezier_handles(fcurves):
     for fc in fcurves:
         for kp in fc.keyframe_points:
@@ -309,26 +411,50 @@ def setup_camera_and_dof(scene, shot: dict) -> tuple[bpy.types.Object, bpy.types
     focus_empty.empty_display_size = 0.006
     scene.collection.objects.link(focus_empty)
 
-    # Decouple camera aim from DOF focus sweep on rack_focus_static so framing stays locked!
-    if cam_spec.get("trajectory") == "rack_focus_static":
-        aim_empty = bpy.data.objects.new("Studio_AimTarget", None)
-        aim_empty.empty_display_type = "PLAIN_AXES"
-        aim_empty.empty_display_size = 0.01
-        aim_empty.location = Vector(cam_spec.get("aim_target", cam_spec["start_target"]))
-        scene.collection.objects.link(aim_empty)
-        track_target = aim_empty
-    else:
-        track_target = focus_empty
+    traj = cam_spec.get("trajectory", "spline")
+    is_overhead = (traj == "overhead_knolling_drop")
+    has_roll = (
+        traj in ("horizon_roll_settle", "overhead_knolling_drop")
+        or abs(float(cam_spec.get("start_roll_deg", 0.0))) > 1e-4
+        or abs(float(cam_spec.get("end_roll_deg", 0.0))) > 1e-4
+    )
 
-    # Track-to constraint keeps lens aimed smoothly at target even at sub-frames!
-    track = cam.constraints.new("TRACK_TO")
-    track.target = track_target
-    track.track_axis = "TRACK_NEGATIVE_Z"
-    track.up_axis = "UP_Y"
+    if is_overhead:
+        motion_obj = cam
+    elif has_roll:
+        # Roll rotates cleanly around local -Z optical axis without breaking TRACK_TO aim!
+        rig_empty = bpy.data.objects.new("Studio_CamRig", None)
+        rig_empty.empty_display_type = "PLAIN_AXES"
+        rig_empty.empty_display_size = 0.01
+        scene.collection.objects.link(rig_empty)
+        cam.parent = rig_empty
+        cam.location = (0.0, 0.0, 0.0)
+        motion_obj = rig_empty
+    else:
+        motion_obj = cam
+
+    if not is_overhead:
+        # Decouple camera aim from DOF focus sweep on rack_focus_static so framing stays locked!
+        if traj == "rack_focus_static":
+            aim_empty = bpy.data.objects.new("Studio_AimTarget", None)
+            aim_empty.empty_display_type = "PLAIN_AXES"
+            aim_empty.empty_display_size = 0.01
+            aim_empty.location = Vector(cam_spec.get("aim_target", cam_spec["start_target"]))
+            scene.collection.objects.link(aim_empty)
+            track_target = aim_empty
+        else:
+            track_target = focus_empty
+
+        # Track-to constraint keeps lens aimed smoothly at target even at sub-frames!
+        track = motion_obj.constraints.new("TRACK_TO")
+        track.target = track_target
+        track.track_axis = "TRACK_NEGATIVE_Z"
+        track.up_axis = "UP_Y"
 
     cam_data.dof.use_dof = True
     cam_data.dof.focus_object = focus_empty
-    cam_data.dof.aperture_fstop = float(cam_spec.get("fstop", 4.5))
+    default_fstop = 2.0 if traj == "edge_skim_macro" else 4.5
+    cam_data.dof.aperture_fstop = float(cam_spec.get("fstop", default_fstop))
 
     bf_start = shot["blender_frame_start"]
     bf_end = shot["blender_frame_end"]
@@ -338,21 +464,27 @@ def setup_camera_and_dof(scene, shot: dict) -> tuple[bpy.types.Object, bpy.types
 
     # Sample densely (every frame + padding outside [1..N]) so sub-frame shutter evaluation is exact!
     dynamic_lens = (
-        cam_spec.get("trajectory") == "dolly_zoom_push"
+        traj == "dolly_zoom_push"
         or "lens_end" in cam_spec
         or "lens_start" in cam_spec
     )
     for bf in range(bf_start - pad_pre, bf_end + pad_post + 1):
         u = (bf - bf_start) / dur
         pos_xyz, tgt_xyz, lens_mm = eval_3d_camera_pose(cam_spec, u)
-        cam.location = Vector(pos_xyz)
-        cam.keyframe_insert(data_path="location", frame=bf)
+        motion_obj.location = Vector(pos_xyz)
+        motion_obj.keyframe_insert(data_path="location", frame=bf)
         focus_empty.location = Vector(tgt_xyz)
         focus_empty.keyframe_insert(data_path="location", frame=bf)
+        if has_roll:
+            roll_deg = eval_3d_camera_roll_deg(cam_spec, u)
+            cam.rotation_euler = (0.0, 0.0, math.radians(roll_deg))
+            cam.keyframe_insert(data_path="rotation_euler", frame=bf)
         if dynamic_lens:
             cam_data.lens = lens_mm
             cam_data.keyframe_insert(data_path="lens", frame=bf)
 
+    if motion_obj.animation_data and motion_obj.animation_data.action:
+        _set_bezier_handles(motion_obj.animation_data.action.fcurves)
     if cam.animation_data and cam.animation_data.action:
         _set_bezier_handles(cam.animation_data.action.fcurves)
     if focus_empty.animation_data and focus_empty.animation_data.action:
@@ -361,6 +493,34 @@ def setup_camera_and_dof(scene, shot: dict) -> tuple[bpy.types.Object, bpy.types
         _set_bezier_handles(cam_data.animation_data.action.fcurves)
 
     return cam, focus_empty
+
+
+def eval_sweep_light_progress(shot: dict, bframe: int) -> float:
+    """Evaluate normalized `[0, 1]` 3D sweep-light progress at Blender frame `bframe` for hybrid UI light sync."""
+    sw = shot["studio"]["sweep_light"]
+    bf_end = int(shot["blender_frame_end"])
+    sw_bf_start = int(sw.get("start_local_frame", 0)) + 1
+    sw_bf_end = int(sw.get("end_local_frame", bf_end - 1)) + 1
+    sw_dur = max(1, sw_bf_end - sw_bf_start)
+    phase_shift = float(sw.get("phase_shift", 0.0))
+    u = ((int(bframe) - sw_bf_start) / sw_dur) + phase_shift
+    return float(_smootherstep(max(0.0, min(1.0, u))))
+
+
+def export_sweep_sync_track(shot: dict, out_path: Path | str) -> Path:
+    """Export per-frame normalized 3D sweep_light progress (`sweep_sync_track.json`) to drive software `--apf-sweep`."""
+    bf_start = int(shot["blender_frame_start"])
+    bf_end = int(shot["blender_frame_end"])
+    frames = [round(eval_sweep_light_progress(shot, bf), 6) for bf in range(bf_start, bf_end + 1)]
+    out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps({
+        "shot_id": shot.get("id", "shot"),
+        "frame_start": bf_start,
+        "frame_end": bf_end,
+        "frames": frames,
+    }, indent=2), encoding="utf-8")
+    return out_p
 
 
 def animate_sweep_light(sweep_light: bpy.types.Object, shot: dict, fixed_light: bool = False) -> None:

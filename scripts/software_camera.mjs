@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * apple-product-film v3.3 — Reusable Software Camera Track & 4-Layer Motion Engine
+ * apple-product-film v3.4 — Reusable Software Camera Track & 4-Layer Motion Engine
  *
  * Separates spatial path (`linear`, `arc`, `catmull_rom`, `s_curve`, `orbit_2d`,
- * `l_dogleg`, `spiral_pull`, `whip_pan`) from speed curve (`hold`, `linear`,
+ * `l_dogleg`, `spiral_pull`, `whip_pan`, `magnetic_follow`) from speed curve (`hold`, `linear`,
  * `asym_cruise`, `precision_dock`, `continuous_through`, `ease_in_to_cruise`,
  * `cruise_to_settle`, `fluid_drift_chase_brake`, `fast_open_long_settle`,
  * `whip_snap`, `cinematic_breath`, `smooth`, `apple_smooth`, `apple_keynote_settle`,
  * `apple_snappy`, `apple_spring`),
- * supports all 8 software director modes:
+ * supports all 9 software director modes:
  *   1. `push_in_target`    — Full canvas -> target control + result in same frame, settle with readable hold
  *   2. `follow_subject`    — Follow moving object across canvas while retaining a fixed boundary/ruler reference
  *   3. `control_to_result` — Pan/recompose from trigger end to result end inside the same canvas
@@ -17,9 +17,11 @@
  *   6. `rack_focus_shift`  — Shift Z-depth focus plane (`focusPlane`) between foreground/background planes while locked or drifting
  *   7. `match_cut_hop`     — High-energy whip/snap transition bridging distant controls or panels with directional continuity
  *   8. `reveal_pullback`   — Exponential or spiraling pullback from macro detail to full workspace overview
+ *   9. `z_layer_explode`   — 2.5D multi-layer UI depth separation (`layerExplode` + `evaluateLayerStackTransforms`)
  *
- * Also evaluates independent motion blur budgets for camera, cursor, and UI objects,
- * auto-clamping to 0px whenever text, waveform peaks, or boundaries must be read clearly.
+ * Also evaluates tactile micro-recoil impulses (`evaluateTactileRecoil`), Before/After optical
+ * split wipes (`evaluateSplitWipe`), 3D-synced specular sweeps (`sweepSyncTrack`), and independent
+ * motion blur budgets (auto-clamping to 0px whenever text/peaks/boundaries must be read clearly).
  *
  * CLI audit usage:
  *   node scripts/software_camera.mjs --plan examples/wavetrim/camera_plan_B.json --fps 60 --frames 1080 --audit
@@ -37,6 +39,7 @@ export const DIRECTOR_MODES = [
   'rack_focus_shift',
   'match_cut_hop',
   'reveal_pullback',
+  'z_layer_explode',
 ];
 
 export const PATH_TYPES = [
@@ -48,6 +51,7 @@ export const PATH_TYPES = [
   'l_dogleg',
   'spiral_pull',
   'whip_pan',
+  'magnetic_follow',
 ];
 
 export const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -255,14 +259,125 @@ function catmullRom1D(p0, p1, p2, p3, t) {
 }
 
 /**
+ * Evaluate cursor track through a magnetic deadzone box (`deadzoneW x deadzoneH`) + critically damped
+ * follower so camera holds motionless during fine local pointer moves and pans only when cursor exits the safe box.
+ */
+export function evaluateMagneticFollowTrack(cursorTrack, opts = {}) {
+  const pts = Array.isArray(cursorTrack) && cursorTrack.length > 0
+    ? [...cursorTrack].sort((a, b) => Number(a.t) - Number(b.t))
+    : [{ t: 0, x: Number(opts.startX ?? 960), y: Number(opts.startY ?? 540) }];
+  const tTarget = Number(opts.t ?? pts[pts.length - 1].t);
+  const dt = 1 / 60;
+  const hw = Math.max(0, Number(opts.deadzoneW ?? 260) * 0.5);
+  const hh = Math.max(0, Number(opts.deadzoneH ?? 160) * 0.5);
+  const settleSec = Math.max(0.02, Number(opts.settleSec ?? 0.16));
+  const followAlpha = 1 - Math.exp(-dt / (settleSec * 0.35));
+
+  const sampleCursor = (tVal) => {
+    if (tVal <= pts[0].t) return { x: Number(pts[0].x), y: Number(pts[0].y) };
+    if (tVal >= pts[pts.length - 1].t) return { x: Number(pts[pts.length - 1].x), y: Number(pts[pts.length - 1].y) };
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i], p1 = pts[i + 1];
+      if (tVal >= p0.t && tVal <= p1.t) {
+        const u = clamp01((tVal - p0.t) / Math.max(1e-6, p1.t - p0.t));
+        return { x: lerp(Number(p0.x), Number(p1.x), u), y: lerp(Number(p0.y), Number(p1.y), u) };
+      }
+    }
+    return { x: Number(pts[pts.length - 1].x), y: Number(pts[pts.length - 1].y) };
+  };
+
+  let goalX = Number(opts.startX ?? pts[0].x);
+  let goalY = Number(opts.startY ?? pts[0].y);
+  let camX = goalX;
+  let camY = goalY;
+  const t0 = Number(pts[0].t);
+  const steps = Math.max(0, Math.round((tTarget - t0) / dt));
+  for (let s = 1; s <= steps; s++) {
+    const curT = t0 + s * dt;
+    const c = sampleCursor(curT);
+    if (c.x - goalX > hw) goalX = c.x - hw;
+    else if (goalX - c.x > hw) goalX = c.x + hw;
+    if (c.y - goalY > hh) goalY = c.y - hh;
+    else if (goalY - c.y > hh) goalY = c.y + hh;
+    camX = lerp(camX, goalX, followAlpha);
+    camY = lerp(camY, goalY, followAlpha);
+  }
+  return { cx: camX, cy: camY, goalX, goalY };
+}
+
+/**
+ * Evaluate tactile micro-recoil impulses (`{ t_sec, duration_sec, dx, dy, scale_delta }`) aligned to audio clicks/snaps.
+ * Returns strictly `{ dx: 0, dy: 0, scaleDelta: 0 }` outside impulse windows.
+ */
+export function evaluateTactileRecoil(t, impulses) {
+  if (!Array.isArray(impulses) || impulses.length === 0) {
+    return { dx: 0, dy: 0, scaleDelta: 0 };
+  }
+  let dx = 0, dy = 0, scaleDelta = 0;
+  for (const imp of impulses) {
+    if (!imp) continue;
+    const t0 = Number(imp.t_sec ?? 0);
+    const dur = Math.max(1e-3, Number(imp.duration_sec ?? 0.085));
+    if (t >= t0 && t < t0 + dur) {
+      const tau = (t - t0) / dur;
+      const env = Math.sin(Math.PI * tau) * Math.exp(-3.2 * tau) * 1.85;
+      dx += Number(imp.dx ?? 0) * env;
+      dy += Number(imp.dy ?? 0) * env;
+      scaleDelta += Number(imp.scale_delta ?? 0) * env;
+    }
+  }
+  return { dx, dy, scaleDelta };
+}
+
+/** Derive staggered 2.5D UI layer offsets/elevations from `layerExplode` + camera tilt angles. */
+export function evaluateLayerStackTransforms(layerExplode, tiltX = 0, tiltY = 0, layerCount = 4) {
+  const k = Math.max(0, Number(layerExplode || 0));
+  const out = [];
+  const count = Math.max(1, Math.round(Number(layerCount || 4)));
+  for (let i = 0; i < count; i++) {
+    if (k <= 1e-4) {
+      out.push({ index: i, zPx: 0, txPx: 0, tyPx: 0, shadowAlpha: 0 });
+    } else {
+      out.push({
+        index: i,
+        zPx: Number((k * i * 38).toFixed(2)),
+        txPx: Number((k * i * (-Number(tiltY || 0) * 3.2)).toFixed(2)),
+        tyPx: Number((k * i * (Number(tiltX || 0) * 3.2 - 6.0)).toFixed(2)),
+        shadowAlpha: Number((clamp01(k) * (0.12 + 0.04 * i)).toFixed(4)),
+      });
+    }
+  }
+  return out;
+}
+
+/** Evaluate optical Before/After split-wipe line position (`xPx`) & edge glow opacity at time `t`. */
+export function evaluateSplitWipe(cfg, t, width = 1920) {
+  if (!cfg || typeof cfg !== 'object') return null;
+  const t0 = Number(cfg.t_start ?? 0);
+  const t1 = Math.max(t0 + 1e-4, Number(cfg.t_end ?? t0 + 1.0));
+  const u = clamp01((t - t0) / (t1 - t0));
+  const p = evalSpeedCurve(cfg.speed_profile || 'apple_keynote_settle', u, cfg);
+  const direction = cfg.direction === 'right_to_left' ? 'right_to_left' : 'left_to_right';
+  const progress = direction === 'right_to_left' ? (1 - p) : p;
+  const glowAlpha = Math.sin(Math.PI * u) * Number(cfg.glow_max_alpha ?? 0.85);
+  return {
+    progress: Number(progress.toFixed(5)),
+    xPx: Number((progress * Number(width || 1920)).toFixed(2)),
+    glowAlpha: Number(glowAlpha.toFixed(4)),
+    direction,
+  };
+}
+
+/**
  * Evaluate a multi-waypoint C1-continuous camera track (`plan.waypoints`) OR segmented plan (`plan.segments`).
- * Returns `{ cx, cy, scale, tiltX, tiltY, vx, vy, vw, vh, mode, segmentId, readable }`.
+ * Returns `{ cx, cy, scale, tiltX, tiltY, focusPlane, layerExplode, splitWipe, vx, vy, vw, vh, mode, segmentId, readable }`.
  */
 export function evaluateCameraAt(plan, t) {
   const W = Number(plan.canvas?.width || 1920);
   const H = Number(plan.canvas?.height || 1080);
 
-  let cx = W / 2, cy = H / 2, scale = 1.0, tiltX = 0, tiltY = 0, focusPlane = 1.0;
+  let cx = W / 2, cy = H / 2, scale = 1.0, tiltX = 0, tiltY = 0, focusPlane = 1.0, layerExplode = 0.0;
+  let activeSeg = null;
   let mode = 'locked_closeup';
   let segmentId = 'default';
   let readable = true;
@@ -271,13 +386,13 @@ export function evaluateCameraAt(plan, t) {
   if (Array.isArray(plan.waypoints) && plan.waypoints.length >= 2) {
     const wps = plan.waypoints;
     if (t <= wps[0].t) {
-      ({ cx = W / 2, cy = H / 2, scale = 1, tilt_x: tiltX = 0, tilt_y: tiltY = 0, focus_plane: focusPlane = 1.0 } = wps[0]);
+      ({ cx = W / 2, cy = H / 2, scale = 1, tilt_x: tiltX = 0, tilt_y: tiltY = 0, focus_plane: focusPlane = 1.0, layer_explode: layerExplode = 0.0 } = wps[0]);
       mode = wps[0].mode || 'locked_closeup';
       segmentId = wps[0].id || 'wp_0';
       readable = wps[0].readable !== false;
     } else if (t >= wps[wps.length - 1].t) {
       const last = wps[wps.length - 1];
-      ({ cx = W / 2, cy = H / 2, scale = 1, tilt_x: tiltX = 0, tilt_y: tiltY = 0, focus_plane: focusPlane = 1.0 } = last);
+      ({ cx = W / 2, cy = H / 2, scale = 1, tilt_x: tiltX = 0, tilt_y: tiltY = 0, focus_plane: focusPlane = 1.0, layer_explode: layerExplode = 0.0 } = last);
       mode = last.mode || 'locked_closeup';
       segmentId = last.id || `wp_${wps.length - 1}`;
       readable = last.readable !== false;
@@ -317,6 +432,7 @@ export function evaluateCameraAt(plan, t) {
       tiltX = lerp(p1.tilt_x || 0, p2.tilt_x || 0, s);
       tiltY = lerp(p1.tilt_y || 0, p2.tilt_y || 0, s);
       focusPlane = lerp(Number(p1.focus_plane ?? 1.0), Number(p2.focus_plane ?? 1.0), s);
+      layerExplode = lerp(Number(p1.layer_explode ?? 0.0), Number(p2.layer_explode ?? 0.0), s);
       mode = p1.mode || 'push_in_target';
       segmentId = p1.id || `wp_${i}`;
       readable = Boolean(p1.readable);
@@ -328,6 +444,7 @@ export function evaluateCameraAt(plan, t) {
       if (t >= s.t_start && t <= s.t_end) { seg = s; break; }
       if (t < s.t_start) { seg = s; break; }
     }
+    activeSeg = seg;
     const u = clamp01((t - seg.t_start) / Math.max(1e-6, seg.t_end - seg.t_start));
     const isHold = seg.mode === 'locked_closeup' || seg.speed_profile === 'hold';
     const segScaleMode = seg.scale_mode === 'linear' ? 'linear' : planScaleMode;
@@ -480,6 +597,24 @@ export function evaluateCameraAt(plan, t) {
       const baseScale = interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode);
       const dip = 1 - Math.max(0, Math.min(0.4, Number(seg.whip_zoom_dip ?? 0.08))) * Math.sin(Math.PI * pZoom);
       scale = Math.max(1.0, baseScale * dip);
+    } else if (seg.path_type === 'magnetic_follow') {
+      const trackPts = Array.isArray(seg.cursor_keyframes) && seg.cursor_keyframes.length >= 2
+        ? seg.cursor_keyframes
+        : [
+            { t: seg.t_start, x: a.cx, y: a.cy },
+            { t: seg.t_end, x: b.cx, y: b.cy },
+          ];
+      const mf = evaluateMagneticFollowTrack(trackPts, {
+        t,
+        startX: a.cx,
+        startY: a.cy,
+        deadzoneW: seg.deadzone_w ?? 260,
+        deadzoneH: seg.deadzone_h ?? 160,
+        settleSec: seg.follow_settle_sec ?? 0.16,
+      });
+      cx = mf.cx;
+      cy = mf.cy;
+      scale = Math.max(1.0, interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode));
     } else if (hasViaCatmull) {
       const pts = [a, ...seg.via, b];
       const scaled = pPan * (pts.length - 1);
@@ -543,10 +678,21 @@ export function evaluateCameraAt(plan, t) {
     tiltX = lerp(a.tilt_x || 0, b.tilt_x || 0, pZoom);
     tiltY = lerp(a.tilt_y || 0, b.tilt_y || 0, pZoom);
     focusPlane = lerp(Number(a.focus_plane ?? 1.0), Number(b.focus_plane ?? 1.0), pFocus);
+    layerExplode = lerp(Number(a.layer_explode ?? 0.0), Number(b.layer_explode ?? 0.0), seg.mode === 'z_layer_explode' ? evalSpeedCurve(seg.speed_profile || 'apple_smooth', u, seg) : pZoom);
     mode = seg.mode || 'locked_closeup';
     segmentId = seg.id || 'seg';
     readable = seg.readable !== undefined ? Boolean(seg.readable) : (mode === 'locked_closeup');
   }
+
+  const recoil = evaluateTactileRecoil(t, [
+    ...(Array.isArray(plan.recoil_impulses) ? plan.recoil_impulses : []),
+    ...(activeSeg && Array.isArray(activeSeg.recoil_impulses) ? activeSeg.recoil_impulses : []),
+  ]);
+  cx += recoil.dx;
+  cy += recoil.dy;
+  scale = Math.max(1.0, scale + recoil.scaleDelta);
+
+  const splitWipe = evaluateSplitWipe((activeSeg && activeSeg.split_wipe) || plan.split_wipe || null, t, W);
 
   const vw = W / scale;
   const vh = H / scale;
@@ -555,14 +701,14 @@ export function evaluateCameraAt(plan, t) {
   const normDx = Number(((cx - W / 2) / W).toFixed(5));
   const normDy = Number(((cy - H / 2) / H).toFixed(5));
   const zoomNorm = Number((Math.log(Math.max(1.0, scale)) / Math.log(4.0)).toFixed(5));
-  return { cx, cy, scale, tiltX, tiltY, focusPlane, vx, vy, vw, vh, mode, segmentId, readable, normDx, normDy, zoomNorm };
+  return { cx, cy, scale, tiltX, tiltY, focusPlane, layerExplode, splitWipe, vx, vy, vw, vh, mode, segmentId, readable, normDx, normDy, zoomNorm };
 }
 
 /**
  * Derive subtle 2.5D Keynote glass parallax & specular light sweep telemetry from consecutive camera poses.
- * Automatically decays smoothly to 0 during locked holds so precision text/boundaries never drift.
+ * Supports optional `{ sweepSyncTrack, frameIndex }` so software UI specular sweeps match a 3D Blender Cycles `sweep_light`.
  */
-export function evaluateCameraParallax(camPrev, camCurr, dtSec) {
+export function evaluateCameraParallax(camPrev, camCurr, dtSec, opts = null) {
   const dt = Math.max(1e-4, Number(dtSec || (1 / 60)));
   const panVx = (camCurr.cx - camPrev.cx) / dt;
   const panVy = (camCurr.cy - camPrev.cy) / dt;
@@ -573,14 +719,22 @@ export function evaluateCameraParallax(camPrev, camCurr, dtSec) {
   const parallaxX = Number((-(clampedVx / 900) * 6.0).toFixed(3));
   const parallaxY = Number((-(clampedVy / 900) * 6.0 - Math.max(-1, Math.min(1, zoomVel / 2.2)) * 2.5).toFixed(3));
   const motionEnergy = clamp01((panVelPxS / 420) * 0.55 + (Math.abs(zoomVel) / 1.8) * 0.65);
-  const sweepProgress = Number(clamp01(camCurr.zoomNorm * 0.72 + (0.5 + camCurr.normDx) * 0.28).toFixed(4));
+  let sweepProgress = clamp01(camCurr.zoomNorm * 0.72 + (0.5 + camCurr.normDx) * 0.28);
+  const rawTrack = opts && opts.sweepSyncTrack;
+  if (rawTrack) {
+    const arr = Array.isArray(rawTrack) ? rawTrack : rawTrack.frames;
+    if (Array.isArray(arr) && arr.length > 0) {
+      const fIdx = Math.max(0, Math.min(arr.length - 1, Math.round(Number(opts.frameIndex ?? 0))));
+      sweepProgress = clamp01(Number(arr[fIdx] ?? sweepProgress));
+    }
+  }
   return {
     panVelPxS: Number(panVelPxS.toFixed(2)),
     zoomVel: Number(zoomVel.toFixed(4)),
     parallaxX,
     parallaxY,
     motionEnergy: Number(motionEnergy.toFixed(4)),
-    sweepProgress,
+    sweepProgress: Number(sweepProgress.toFixed(4)),
   };
 }
 
@@ -694,7 +848,7 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
       const isHold = mode === 'locked_closeup'
         || speedProfile === 'hold'
         || Boolean(s.intentional_hold)
-        || (mode === 'rack_focus_shift' && zeroCameraTravel);
+        || ((mode === 'rack_focus_shift' || mode === 'z_layer_explode') && zeroCameraTravel);
       units.push({
         id: s.id || `seg_${i}`,
         owner: `segments[${i}]`,
@@ -704,7 +858,7 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
         is_hold: isHold,
         t_start: Number(s.t_start),
         t_end: Number(s.t_end),
-        readable: s.readable !== undefined ? Boolean(s.readable) : (mode === 'locked_closeup' || mode === 'rack_focus_shift'),
+        readable: s.readable !== undefined ? Boolean(s.readable) : (mode === 'locked_closeup' || mode === 'rack_focus_shift' || mode === 'z_layer_explode'),
         from: s.from,
         to: s.to || s.from,
         pan_window: s.pan_window,
