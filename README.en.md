@@ -1,4 +1,4 @@
-# `apple-product-film` v3.2.1 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.3.0 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -72,6 +72,9 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 8. **v3.2.x Apple Optical Zoom, WWDC Spring Physics, 2.5D Depth & Guard Hardening ([`scripts/software_camera.mjs`](./scripts/software_camera.mjs))**
    - Defaults zoom interpolation to **optical exponential scale (`scale_mode: "exponential"`)**, adds analytical damped harmonic curves citing WWDC18 Session 803 & WWDC23 Session 10158 (`apple_keynote_settle`, `apple_smooth`, `apple_snappy`, `apple_spring`), explicit `zoom_window` or duration-proportional `stagger_ratio`, and `evaluateCameraParallax` 2.5D catchlight/parallax telemetry (strictly returning to `0° / 0 px/s` on holds);
    - Hardens `creative_brief_contract` to re-verify on-disk `available_assets` presence at QA time (explicitly bounding its scope vs. 1.0x human semantic review), and expands `plan.py` dependency exclusions for `.next`/`.nuxt`/`.vite`/`_site`/`_build`/`.turbo` plus project `exclude_dirs`.
+9. **v3.3.0 Expanded Software & 3D Camera Trajectory Library ([`references/camera_trajectories.md`](./references/camera_trajectories.md))**
+   - **Software / 2.5D Engine (`scripts/software_camera.mjs`)**: Expands `PATH_TYPES` from 3 to **8** (adding `s_curve`, `orbit_2d`, `l_dogleg`, `spiral_pull`, and `whip_pan`), expands `DIRECTOR_MODES` from 5 to **8** (adding `rack_focus_shift`, `match_cut_hop`, and `reveal_pullback`), adds `whip_snap` & `cinematic_breath` speed curves, and introduces the `focusPlane` / `focus_window` Z-depth pull channel;
+   - **3D Hardware / Hybrid Engine (`scripts/blender/animation.py`)**: Adds **6 new 3D trajectories** (`turntable_orbit`, `crane_pedestal`, `macro_slider_parallax`, `spiral_reveal`, `rack_focus_static`, `dolly_zoom_push` with automated `cam_data.lens` keyframes & perspective distance matching) alongside `spline`, `shallow_arc`, and `linear_dolly`, with standalone pure-Python `eval_3d_camera_pose` evaluation.
 
 ---
 
@@ -80,7 +83,7 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 | Track | Unified CLI Entrypoint | Blender Required? | Verified Example in This Repo |
 | --- | --- | --- | --- |
 | **Pure Software / Desktop Apps** | `film.py check --track software` → `web_capture` / `native_capture` | **NO** (verified under `APF_DISABLE_BLENDER=1`) | [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md) (24s WaveTrim editor, 16/16 QA PASS); [`examples/tuner/`](./examples/tuner/ASSETS.md) (**6s `PitchLock` Guitar Tuner** proving 3-approach brief + optical 2.5D motion, 17/17 QA PASS) |
-| **Pure 3D Hardware** | `film.py check --track hardware` → `cycles_scene` (`shallow_arc` / `linear_dolly`) | **Yes** (Blender 4.5 OptiX + AgX) | `macro_press` hardware shot in [`examples/fan/`](./examples/fan/ASSETS.md), plus 60s cold-start C1 `5.96s` shallow-arc reveal benchmark |
+| **Pure 3D Hardware** | `film.py check --track hardware` → `cycles_scene` (9 3D tracks incl. `shallow_arc` / `dolly_zoom_push`) | **Yes** (Blender 4.5 OptiX + AgX) | `macro_press` hardware shot in [`examples/fan/`](./examples/fan/ASSETS.md), plus 60s cold-start C1 `5.96s` shallow-arc reveal benchmark |
 | **Hardware + Software Hybrid** | `film.py check --track hybrid` → `cycles_scene` + `web_capture` + 32-bit Cryptomatte | **Yes** (Blender 4.5 OptiX + AgX) | [`examples/fan/`](./examples/fan/ASSETS.md): **8s smart-fan linkage benchmark** (100% backwards-compatible `v3.0` contract, 12/12 regression PASS) |
 
 ---
@@ -141,7 +144,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 - [`SKILL.md`](./SKILL.md): Complete agent operating manual, three-source routing, CLI reference, and blind-review protocol
 - [`schemas/film.schema.json`](./schemas/film.schema.json): Unified schema for `cycles_scene`, `web_capture`, `native_capture`, and `qa_declarations`
 - [`scripts/film.py`](./scripts/film.py): Single public CLI entrypoint
-- [`references/`](./references/): Render contract (`render_contract.md`), creative ideation (`creative_approaches.md`), art direction (`marcom_art_direction.md`), pure-software canvas craft (`software_canvas_film.md`), and continuous-dolly shaders (`hybrid_webgl_shaders.md`)
+- [`references/`](./references/): Camera trajectory shot book (`camera_trajectories.md`), render contract (`render_contract.md`), creative ideation (`creative_approaches.md`), art direction (`marcom_art_direction.md`), pure-software canvas craft (`software_canvas_film.md`), and continuous-dolly shaders (`hybrid_webgl_shaders.md`)
 - [`examples/fan/`](./examples/fan/ASSETS.md): 8s hardware+software linkage benchmark (runs untouched under v3.1)
 - [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md): 24s pure-software desktop audio editor showcase (zero Blender, interactive app, same-gain passthrough, real-PCM brand morph)
 - [`examples/tuner/`](./examples/tuner/ASSETS.md): 6s pure-software `PitchLock` chromatic guitar tuner (zero Blender, 3-approach `creative_brief.json` + sound-first proof sample)

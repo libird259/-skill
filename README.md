@@ -1,4 +1,4 @@
-# `apple-product-film` v3.2.1 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
+# `apple-product-film` v3.3.0 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -75,6 +75,9 @@
    - 软件缩放默认采用**光学指数缩放（`scale_mode: "exponential"`）**，消除大倍率推拉前后快慢失衡；
    - 新增 WWDC18/23（Session 803 / 10158）阻尼谐振解析弹簧曲线（`apple_keynote_settle`、`apple_smooth`、`apple_snappy`、`apple_spring`）、固定窗或按段长比例（`stagger_ratio`）缩/移错轴制动、以及 `evaluateCameraParallax` 2.5D 玻璃视差/高光扫掠通道（停稳区严格归 `0° / 0 px/s`）；
    - `creative_brief_contract` 会在 QA 时实查 `available_assets` 文件在磁盘上的实时存在性并标明仅核验结构与素材存在性（视频语义一致性仍靠原速/盲审）；`plan.py` 补充排除 `.next`/`.nuxt`/`.vite`/`_site`/`_build`/`.turbo` 与自定义 `exclude_dirs`。
+9. **v3.3.0 软硬双栖运镜轨迹与机位库（[`references/camera_trajectories.md`](./references/camera_trajectories.md)）**
+   - **纯软件 / 2.5D 相机引擎扩展（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**：空间轨迹由 3 种增至 **8 种**（新增 `s_curve` 优雅斜切、`orbit_2d` 围绕圆心环绕、`l_dogleg` 圆角折线平移、`spiral_pull` 对数螺旋拉远、`whip_pan` 甩镜横移带微幅呼吸缩放），导演模式由 5 种增至 **8 种**（新增 `rack_focus_shift` 景深焦点转移、`match_cut_hop` 动作接力匹配跳切、`reveal_pullback` 全景揭晓回拉），新增 `whip_snap` 与 `cinematic_breath` 速度曲线及独立 `focusPlane` 景深通道；
+   - **3D 硬件 / 混合 Cycles 引擎扩展（[`scripts/blender/animation.py`](./scripts/blender/animation.py)）**：在 `spline`/`shallow_arc`/`linear_dolly` 基础上新增 **6 种** 物理 3D 运镜轨迹（`turntable_orbit` 360° 展示台环绕、`crane_pedestal` 摇臂升降俯仰、`macro_slider_parallax` 微距电控滑轨、`spiral_reveal` 对数螺旋揭幕、`rack_focus_static` 固定机位前/后景拉焦、`dolly_zoom_push` 希区柯克变焦推拉兼顾自动 `lens` 关键帧与视角透视补偿），全部支持无 Blender 纯 Python 求值测试。
 
 ---
 
@@ -83,7 +86,7 @@
 | 产品类型 | 唯一入口命令轨道 | 需要 Blender？ | 本仓库已实际验证的示例 |
 | --- | --- | --- | --- |
 | **纯软件 / 桌面应用** | `film.py check --track software` → `web_capture` / `native_capture` | **不需要**（支持 `APF_DISABLE_BLENDER=1`） | [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md)（24 秒波形剪辑器，16/16 QA PASS）；[`examples/tuner/`](./examples/tuner/ASSETS.md)（**6 秒 `PitchLock` 吉他调音器**，验证三案推演 + 光学指数运镜 + 2.5D 玻璃景深，17/17 QA PASS） |
-| **纯硬件外观展示** | `film.py check --track hardware` → `cycles_scene`（`shallow_arc` / `linear_dolly`） | **需要**（Blender 4.5 OptiX + AgX） | [`examples/fan/`](./examples/fan/ASSETS.md) 中的 `macro_press` 微距镜头，及本地 60 秒旗舰冷启动 C1 5.96s 浅弧外观开场基准 |
+| **纯硬件外观展示** | `film.py check --track hardware` → `cycles_scene`（9 种 3D 运镜，含 `shallow_arc` / `dolly_zoom_push` 等） | **需要**（Blender 4.5 OptiX + AgX） | [`examples/fan/`](./examples/fan/ASSETS.md) 中的 `macro_press` 微距镜头，及本地 60 秒旗舰冷启动 C1 5.96s 浅弧外观开场基准 |
 | **软硬联动设备** | `film.py check --track hybrid` → `cycles_scene` + `web_capture` + 32 位 Cryptomatte | **需要**（Blender 4.5 OptiX + AgX） | [`examples/fan/`](./examples/fan/ASSETS.md)：**8 秒智能风扇软硬联动**（旧版 `v3.0` 契约零改动兼容，12/12 回归 PASS） |
 
 ---
@@ -143,10 +146,10 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.1 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.3.0 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
-- [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：渲染契约、创意推演、镜头美术规范与纯软件画布指南
+- [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南
 - [`examples/fan/`](./examples/fan/ASSETS.md)：8 秒智能风扇软硬联动示例（保留旧 `v3.0` 契约零改动兼容）
 - [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md)：24 秒 `WaveTrim` 纯软件桌面波形音频剪辑器示例（零 Blender、可交互网页应用、同增益直通、真实 PCM 波峰收束品牌落版）
 - [`examples/tuner/`](./examples/tuner/ASSETS.md)：6 秒 `PitchLock` 吉他调音器纯软件示例（零 Blender、完整三案推演 `creative_brief.json` 与声音先行原速小样）

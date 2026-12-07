@@ -1,18 +1,18 @@
 ---
 name: apple-product-film
 description: >-
-  End-to-end production workflow (v3.1) for creating Apple-Keynote-grade 1080p 60fps product films
+  End-to-end production workflow (v3.3.0) for creating Apple-Keynote-grade 1080p 60fps product films
   across Hardware, Pure Software (zero Blender), and Hardware+Software Linkage tracks through ONE
   unified CLI (`scripts/film.py`). Supports three first-class shot sources on one 60/1 fps / 48 kHz
-  frame clock: `cycles_scene` (real Blender Cycles OptiX + AgX + 32-bit Cryptomatte, shallow-arc &
-  linear-dolly tracks), `web_capture` (monotonic 60.000fps virtual-clock browser/frontend capture),
+  frame clock: `cycles_scene` (real Blender Cycles OptiX + AgX + 32-bit Cryptomatte, 9 3D camera
+  trajectories), `web_capture` (monotonic 60.000fps virtual-clock browser/frontend capture),
   and `native_capture` (screen recording or frame sequence import with PTS/CFR/A-V sync audit).
   Includes 15-gate tri-state QA (PASS/REVIEW/FAIL) catching 20Hz-in-60fps screen stutter and
   hidden post-cut loudness boosts, plus post-delivery handoff to `video-shotcraft` Motion Workbench
   and Windows JianYing drafts.
 ---
 
-# `apple-product-film` v3.2.1 — Unified Hardware, Software & Hybrid 60fps Product Film Skill
+# `apple-product-film` v3.3.0 — Unified Hardware, Software & Hybrid 60fps Product Film Skill
 
 Produce **1080p 60fps BT.709 keynote-caliber product films** through **one unified public CLI (`scripts/film.py`)**, one shared frame clock (`60/1 fps`, `48000 Hz`, exact `800 samples/frame`), one contract (`edit-plan.json` + `edit_frame_map.json`), and one tri-state QA engine (`PASS / REVIEW / FAIL`).
 
@@ -33,7 +33,7 @@ Produce **1080p 60fps BT.709 keynote-caliber product films** through **one unifi
    - **390px Silhouette Gate**: Place all 4 keyframes side-by-side at `390px` phone width. **If they still look like four zoom levels of the same software screenshot, stop and redesign shot scale, contrast, and transitions before rendering a full master.**
    - **Duration Derived from Comprehension & Firsthand Proof**: Derive total duration from *what actions the viewer must see clearly and what results they must experience firsthand* (e.g., hearing an entire before/after sentence at `1:1` real speed). Never hardcode a fixed runtime template—example durations (8s, 24s, 60s) belong strictly to their respective products.
    - **One Motion Hero per Beat & Explicit Attention Handoff**: Assign **one clear motion hero** to every beat—hardware form shots let the **camera** reveal contour; software action shots hand control to the **cursor or UI object** while the frame holds steady; hybrid linkage shots hand attention from the **control end** to the **response end**. Reviewers must be able to point to the exact moment attention hands off and verify it reads clearly.
-   - **Speed-Graph Camera Contract & 4-Layer Motion Choreography**: Every moving camera segment (or outgoing moving waypoint span `[waypoints[i].t, waypoints[i+1].t]`) in `camera_plan.json` (`scripts/software_camera.mjs`) MUST declare four fields (`follow_target`, `why_start_now`, `peak_speed_at_sec`, `settle_before_read_sec`) with finite timestamps matching an explicit `time_base` (`timeline_sec` or `segment_local_sec`) within the active interval, alongside the 3-question brief (omitted or out-of-range fields raise `REVIEW` in CLI/QA reports while `locked_closeup`/holds stay exempt). Camera zoom defaults to **optical exponential scaling** (`scale_mode: "exponential"`), `pan_window` and `zoom_window` evaluate independently (stagger settle by ~4–6 frames), and speed curves include Apple WWDC damped springs + high-influence settles (`apple_keynote_settle`, `apple_smooth`, `apple_snappy`, `apple_spring`, `fluid_drift_chase_brake`, `fast_open_long_settle`, `asym_cruise`, `precision_dock`)—while real audio, playhead, data, and UI feedback always remain on the product's own `1:1` clock. Separate **camera**, **cursor/gesture**, **UI objects**, and **status/copy overlays** across 5 modes (`push_in_target`, `follow_subject`, `control_to_result`, `locked_closeup`, `light_perspective` returning to `0°` before reading/dragging), with opt-in 2.5D glass parallax (`evaluateCameraParallax`) and independent motion blur (`0 px` on readable/landing beats). See [`references/software_canvas_film.md`](./references/software_canvas_film.md).
+   - **Speed-Graph Camera Contract & 4-Layer Motion Choreography**: Every moving camera segment (or outgoing moving waypoint span `[waypoints[i].t, waypoints[i+1].t]`) in `camera_plan.json` (`scripts/software_camera.mjs`) MUST declare four fields (`follow_target`, `why_start_now`, `peak_speed_at_sec`, `settle_before_read_sec`) with finite timestamps matching an explicit `time_base` (`timeline_sec` or `segment_local_sec`) within the active interval, alongside the 3-question brief (omitted or out-of-range fields raise `REVIEW` in CLI/QA reports while `locked_closeup`/static `rack_focus_shift` holds stay exempt). Camera zoom defaults to **optical exponential scaling** (`scale_mode: "exponential"`), `pan_window`, `zoom_window`, and `focus_window` evaluate independently (or use duration-proportional `stagger_ratio`), spatial paths span **8 trajectories** (`linear`, `arc`, `catmull_rom`, `s_curve`, `orbit_2d`, `l_dogleg`, `spiral_pull`, `whip_pan`), and speed curves include Apple WWDC damped springs + expressive eases (`apple_keynote_settle`, `apple_smooth`, `apple_snappy`, `apple_spring`, `whip_snap`, `cinematic_breath`, `fluid_drift_chase_brake`, `fast_open_long_settle`, `asym_cruise`, `precision_dock`)—while real audio, playhead, data, and UI feedback always remain on the product's own `1:1` clock. Separate **camera**, **cursor/gesture**, **UI objects**, and **status/copy overlays** across **8 modes** (`push_in_target`, `follow_subject`, `control_to_result`, `locked_closeup`, `light_perspective` returning to `0°`, `rack_focus_shift`, `match_cut_hop`, `reveal_pullback`), with `focusPlane` depth pull, opt-in 2.5D glass parallax (`evaluateCameraParallax`), and independent motion blur (`0 px` on readable/landing beats). See [`references/software_canvas_film.md`](./references/software_canvas_film.md) and [`references/camera_trajectories.md`](./references/camera_trajectories.md).
 
 ---
 
@@ -41,7 +41,7 @@ Produce **1080p 60fps BT.709 keynote-caliber product films** through **one unifi
 
 | Shot `kind` | Use Case | Blender Needed? | Pipeline Behavior |
 |---|---|---|---|
-| **`cycles_scene`** *(also accepts legacy `hardware_macro`, `dual_device_studio`)* | Physical 3D hardware, multi-device dark studio, glass reflections, behind-subject Cryptomatte titles | **Yes** (OptiX + AgX) | Captures bound UI via `capture_ui.mjs`, renders 16-bit linear `beauty_*.exr` + 32-bit `crypto_*.exr` + AgX `display_*.png` in resumable batches. Supports `spline`, `shallow_arc`, and `linear_dolly` camera tracks. |
+| **`cycles_scene`** *(also accepts legacy `hardware_macro`, `dual_device_studio`)* | Physical 3D hardware, multi-device dark studio, glass reflections, behind-subject Cryptomatte titles | **Yes** (OptiX + AgX) | Captures bound UI via `capture_ui.mjs`, renders 16-bit linear `beauty_*.exr` + 32-bit `crypto_*.exr` + AgX `display_*.png` in resumable batches. Supports **9 3D trajectories** (`spline`, `shallow_arc`, `linear_dolly`, `turntable_orbit`, `crane_pedestal`, `macro_slider_parallax`, `spiral_reveal`, `rack_focus_static`, `dolly_zoom_push`) via `references/camera_trajectories.md`. |
 | **`web_capture`** | Real interactive web apps, Electron/browser desktop apps (e.g., `examples/wavetrim`) | **NO** | Captures real UI at strictly monotonic `60.000fps` (`capture_ui_60fps_template.mjs` virtual clock + `static_root`), preserving real sensor/timer update cadences without 20Hz wall-clock stutter. |
 | **`native_capture`** | Native desktop screen recordings (`.mp4`/`.mov`/`.mkv`) or external image sequences | **NO** | Probes source timestamps (monotonic PTS), actual CFR/VFR fps, resolution, and A/V sync offset via `ffprobe`, then extracts lossless 1:1 PNGs onto the shared frame clock. |
 
@@ -99,7 +99,7 @@ python scripts/film.py export-jianying  --project <path/to/film.json> --out <bui
 
 ## 5. Automated 15-Gate Tri-State QA & Anti-False-Pass Guarantees
 
-See [`references/render_contract.md`](./references/render_contract.md), [`references/marcom_art_direction.md`](./references/marcom_art_direction.md), and [`references/software_canvas_film.md`](./references/software_canvas_film.md).
+See [`references/render_contract.md`](./references/render_contract.md), [`references/camera_trajectories.md`](./references/camera_trajectories.md), [`references/marcom_art_direction.md`](./references/marcom_art_direction.md), and [`references/software_canvas_film.md`](./references/software_canvas_film.md).
 
 - **Hard Technical Gates (`FAIL` / `MISSING_EVIDENCE`)**: Exact frame count, strict `60/1` CFR, explicit 4-tag BT.709 (`tv/bt709/bt709/bt709`), `+faststart` (`moov < mdat`), `ffmpeg -xerror` clean decode, `1:1` speed ratio, 48 kHz stereo AAC + 3 zero-aligned WAV stems, cache freshness, and required artifact completeness.
 - **Intent-Aware Duration & Unintended Freeze (Gates 10–11)**: Long continuous reveal shots (e.g., `5.96s` C1 opening) pass when declared (`intent` + `max_duration_sec`); undeclared long shots return `REVIEW` with locating PNG frames instead of blind `FAIL`. Unintentional stagnation plateaus still flag `REVIEW` (excluding explicit `intentional_hold_ranges_sec`).

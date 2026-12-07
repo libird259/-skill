@@ -1,6 +1,6 @@
 # Apple Marcom Art Direction & Production Principles (`v3.0`)
 
-General creative & visual standards applicable to **any** physical hardware product film produced with `apple-product-film`. For pre-storyboard concept ideation ("one selling point, three approaches" including Action Relay across control and response ends), see [`creative_approaches.md`](./creative_approaches.md). Product-specific values (e.g., Snowtuft fan colors, angles, PWM tables) live strictly inside each project folder (such as `examples/fan/`).
+General creative & visual standards applicable to **any** physical hardware product film produced with `apple-product-film`. For pre-storyboard concept ideation ("one selling point, three approaches" including Action Relay across control and response ends), see [`creative_approaches.md`](./creative_approaches.md), and for the full 9-trajectory 3D shot catalog (`turntable_orbit`, `crane_pedestal`, `macro_slider_parallax`, `spiral_reveal`, `rack_focus_static`, `dolly_zoom_push`, etc.), see [`camera_trajectories.md`](./camera_trajectories.md). Product-specific values (e.g., product colors, angles, PWM tables) live strictly inside each project folder.
 
 ---
 
