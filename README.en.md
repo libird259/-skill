@@ -1,4 +1,4 @@
-# `apple-product-film` v3.4.2 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.4.3 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 

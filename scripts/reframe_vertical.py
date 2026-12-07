@@ -197,7 +197,7 @@ def export_vertical_pack(
             ], check=True)
             with Image.open(png_p) as im_raw:
                 im = im_raw.convert("RGB").resize((card_w, card_h), Image.Resampling.LANCZOS)
-            strip.paste(im, (pad + i * (card_w + pad * 2), pad))
+            strip.paste(im, (pad + i * (card_w + pad), pad))
     strip_path = export_out / "storyboard_4kf_390px.png"
     strip.save(strip_path)
 
