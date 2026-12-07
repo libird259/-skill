@@ -85,6 +85,7 @@ def build_portal_bridge(
     out_path.mkdir(parents=True, exist_ok=True)
     stage_dir = Path(tempfile.mkdtemp(prefix=".portal_stage_", dir=str(out_path)))
     out_idx = 0
+    keep_stage_for_backup = False
 
     try:
         def _emit_img(rgb_arr: np.ndarray) -> None:
@@ -173,14 +174,27 @@ def build_portal_bridge(
                     os.replace(backup_dir, preserved)
                     preserved_msg = str(preserved.resolve())
                 except Exception:
-                    preserved_msg = "(backup could not be moved out of stage)"
+                    keep_stage_for_backup = True
+                    preserved_msg = str(backup_dir.resolve())
                 raise RuntimeError(
                     f"Portal bridge commit failed ({commit_err}) and rollback hit error(s) ({'; '.join(rollback_errors)}). "
                     f"Backup preserved at: {preserved_msg}"
                 ) from commit_err
             raise
     finally:
-        shutil.rmtree(stage_dir, ignore_errors=True)
+        if keep_stage_for_backup:
+            for item in stage_dir.iterdir():
+                if item.name == "_backup":
+                    continue
+                try:
+                    if item.is_dir():
+                        shutil.rmtree(item, ignore_errors=True)
+                    else:
+                        item.unlink()
+                except Exception:
+                    pass
+        else:
+            shutil.rmtree(stage_dir, ignore_errors=True)
 
     print(f"[portal-bridge] Built {out_idx} frames ({direction}, handoff={hf}f) -> {out_path}")
     return manifest
