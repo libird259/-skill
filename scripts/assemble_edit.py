@@ -136,14 +136,63 @@ def _assert_seq_exists(seq_dir: Path, pattern_fmt: str, start_num: int, count: i
         raise FileNotFoundError(f"Missing {len(missing)} frames in {seq_dir} (first missing: {pattern_fmt % missing[0]})")
 
 
-def video_clips_cache_key(plan: dict, clean_plate: bool = False) -> str:
+def _collect_3d_plate_render_sig(plan: dict, out_dir: Path, shot_id: str, s0: int, s1: int) -> dict | None:
+    """Summarize actual rendered 3D outputs/metadata on disk so higher-sample/color updates invalidate video cache."""
+    shot = next((s for s in plan.get("shots", []) if s.get("id") == shot_id), None)
+    if not shot or not shot.get("is_3d", shot.get("kind") in ("cycles_scene", "hardware_macro", "dual_device_studio")):
+        return None
+    plate_dir, plate_pat = resolve_shot_plate(plan, out_dir, shot_id)
+    render_root = plate_dir.parent if plate_dir.name == "display" else (out_dir / "renders" / f"{shot_id}__default")
+    if not render_root.exists():
+        return None
+
+    metrics_sig = None
+    metrics_p = render_root / "render_metrics.json"
+    if metrics_p.exists():
+        try:
+            m = json.loads(metrics_p.read_text(encoding="utf-8"))
+            metrics_sig = {
+                "cache_key": m.get("cache_key"),
+                "samples": m.get("samples"),
+                "res_scale": m.get("res_scale"),
+            }
+        except Exception:
+            metrics_sig = {"error": True}
+
+    frame_sigs = []
+    for bf in range(int(s0) + 1, int(s1) + 1):
+        meta_p = render_root / "frames" / f"frame_{bf:04d}.meta.json"
+        disp_rel = (plate_pat % bf) if "%" in plate_pat else plate_pat
+        disp_p = plate_dir / disp_rel
+        meta_sig = None
+        if meta_p.exists():
+            try:
+                fm = json.loads(meta_p.read_text(encoding="utf-8"))
+                meta_sig = {
+                    "cache_key": fm.get("cache_key"),
+                    "samples": fm.get("samples"),
+                    "res_scale": fm.get("res_scale"),
+                }
+            except Exception:
+                meta_sig = {"error": True}
+        disp_sha = hashlib.sha256(disp_p.read_bytes()).hexdigest()[:16] if disp_p.is_file() else None
+        frame_sigs.append({"bf": bf, "meta": meta_sig, "display_sha256_16": disp_sha})
+    return {"metrics": metrics_sig, "frames": frame_sigs}
+
+
+def video_clips_cache_key(plan: dict, clean_plate: bool = False, out_dir: Path | None = None) -> str:
     ed = plan["edit"]
     shot_by_id = {s["id"]: s for s in plan.get("shots", [])}
     ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
     clip_sigs = []
     for cl in ed["clips"]:
         sig = dict(cl)
-        if cl.get("source_kind") == "overlay":
+        s0, s1 = cl["src_range"]
+        if cl.get("source_kind") == "shot" and out_dir is not None:
+            rsig = _collect_3d_plate_render_sig(plan, out_dir, cl["source_id"], s0, s1)
+            if rsig is not None:
+                sig["plate_render_sig"] = rsig
+        elif cl.get("source_kind") == "overlay":
             ov = ov_by_id.get(cl["source_id"], {})
             plate_sid = ov.get("plate_shot_id")
             if clean_plate and plate_sid:
@@ -153,6 +202,10 @@ def video_clips_cache_key(plan: dict, clean_plate: bool = False) -> str:
             sig["matte_cache_key"] = None if clean_plate else ov.get("matte_cache_key")
             sig["overlay_kind"] = ov.get("kind")
             sig["background_color"] = ov.get("background_color")
+            if out_dir is not None and plate_sid:
+                rsig = _collect_3d_plate_render_sig(plan, out_dir, plate_sid, s0, s1)
+                if rsig is not None:
+                    sig["plate_render_sig"] = rsig
         clip_sigs.append(sig)
     payload = {
         "clips": clip_sigs,
@@ -179,7 +232,7 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
     edit_dir.mkdir(parents=True, exist_ok=True)
     stem_name = f"{ed['master_id']}_clean_plate" if clean_plate else f"{ed['master_id']}_video_only"
     vid_only = edit_dir / f"{stem_name}.mp4"
-    vkey = video_clips_cache_key(plan, clean_plate=clean_plate)
+    vkey = video_clips_cache_key(plan, clean_plate=clean_plate, out_dir=out_dir)
     vkey_file = edit_dir / f"{stem_name}.cache_key"
     if vid_only.exists() and vkey_file.exists() and vkey_file.read_text(encoding="utf-8").strip() == vkey:
         print(f"[assemble] Video cache HIT ({vkey}): copying existing video stream untouched -> {vid_only}")

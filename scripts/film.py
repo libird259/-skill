@@ -474,17 +474,25 @@ def run_render(
             batches.append(cur)
 
         metrics_file = shot_dir / "render_metrics.json"
-        metrics = json.loads(metrics_file.read_text(encoding="utf-8")) if metrics_file.exists() else {
-            "shot_id": shot["id"],
-            "variant": variant,
-            "preview": preview,
-            "blender_version": tc["blender"].get("version"),
-            "optix_devices": tc["blender"].get("optix_devices", []),
-            "samples": samples,
-            "res_scale": res_scale,
-            "cache_key": cache_key,
-            "batches": [],
-        }
+        if metrics_file.exists():
+            metrics = json.loads(metrics_file.read_text(encoding="utf-8"))
+            metrics["samples"] = samples
+            metrics["res_scale"] = res_scale
+            metrics["cache_key"] = cache_key
+            metrics["blender_version"] = tc["blender"].get("version")
+            metrics["optix_devices"] = tc["blender"].get("optix_devices", [])
+        else:
+            metrics = {
+                "shot_id": shot["id"],
+                "variant": variant,
+                "preview": preview,
+                "blender_version": tc["blender"].get("version"),
+                "optix_devices": tc["blender"].get("optix_devices", []),
+                "samples": samples,
+                "res_scale": res_scale,
+                "cache_key": cache_key,
+                "batches": [],
+            }
 
         for bi, batch in enumerate(batches, start=1):
             bf_start, bf_end = batch[0], batch[-1]
@@ -828,7 +836,7 @@ def run_install(dest: Path, force: bool) -> None:
     tmp_dir = Path(tempfile.mkdtemp(prefix=".apf_install_stage_", dir=str(dest_dir)))
     stage_target = tmp_dir / "apple-product-film"
     backup_target = tmp_dir / "_old_backup"
-    had_existing = False
+    backup_moved = False
     swapped_new = False
     restored_old = False
     try:
@@ -850,14 +858,14 @@ def run_install(dest: Path, force: bool) -> None:
         if leaks:
             raise RuntimeError("Portability leak check FAILED:\n  " + "\n  ".join(leaks))
 
-        had_existing = target.exists()
-        if had_existing:
+        if target.exists():
             target.rename(backup_target)
+            backup_moved = True
         try:
             stage_target.rename(target)
             swapped_new = True
         except Exception as swap_err:
-            if had_existing and backup_target.exists():
+            if backup_moved and backup_target.exists():
                 if not target.exists():
                     try:
                         backup_target.rename(target)
@@ -874,19 +882,19 @@ def run_install(dest: Path, force: bool) -> None:
                     ) from swap_err
             raise
     finally:
-        # Preserve backup_target whenever an existing install was moved out and neither swapped nor restored.
-        if not had_existing or swapped_new or restored_old:
+        # Only preserve backup_target when an existing install was moved out and neither swapped nor restored.
+        if not backup_moved or swapped_new or restored_old:
             shutil.rmtree(tmp_dir, ignore_errors=True)
         elif stage_target.exists():
             shutil.rmtree(stage_target, ignore_errors=True)
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.3.3 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v3.3.4 -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.3.3 Unified Public CLI")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.3.4 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[
