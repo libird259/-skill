@@ -217,7 +217,7 @@ export function evalCinematicBreath(u) {
   return clamp01(0.5 * cosEase + 0.5 * quintic);
 }
 
-export function evalSpeedCurve(profile, u, segOrOpts = null) {
+function evalRawSpeedCurve(profile, u, segOrOpts = null) {
   const x = clamp01(u);
   switch (profile) {
     case 'hold': return 0;
@@ -244,6 +244,71 @@ export function evalSpeedCurve(profile, u, segOrOpts = null) {
     default:
       return evalAsymCruise(x);
   }
+}
+
+const _peakWarpGammaCache = new Map();
+
+function solvePeakWarpGamma(profile, uTarget, segOrOpts = null) {
+  const springCfg = (profile === 'apple_spring' && segOrOpts) ? (segOrOpts.spring || segOrOpts) : null;
+  const springKey = springCfg
+    ? `${springCfg.bounce ?? ''}:${springCfg.damping_ratio ?? ''}:${springCfg.sharpness ?? ''}`
+    : '';
+  const cacheKey = `${profile}|${uTarget.toFixed(4)}|${springKey}`;
+  if (_peakWarpGammaCache.has(cacheKey)) {
+    return _peakWarpGammaCache.get(cacheKey);
+  }
+
+  const N = 240;
+  const peakUOf = (gamma) => {
+    let bestK = 0;
+    let bestDv = -1;
+    let prev = evalRawSpeedCurve(profile, 0, segOrOpts);
+    for (let k = 1; k <= N; k++) {
+      const u = k / N;
+      const cur = evalRawSpeedCurve(profile, Math.pow(u, gamma), segOrOpts);
+      const dv = Math.abs(cur - prev);
+      if (dv > bestDv) {
+        bestDv = dv;
+        bestK = k;
+      }
+      prev = cur;
+    }
+    return (bestK - 0.5) / N;
+  };
+
+  let lo = -1.9; // gamma ~ 0.15
+  let hi = 2.8;  // gamma ~ 16.4
+  for (let it = 0; it < 18; it++) {
+    const mid = 0.5 * (lo + hi);
+    const pMid = peakUOf(Math.exp(mid));
+    if (pMid < uTarget) lo = mid;
+    else hi = mid;
+  }
+  const gamma = Math.exp(0.5 * (lo + hi));
+  if (_peakWarpGammaCache.size >= 512) _peakWarpGammaCache.clear();
+  _peakWarpGammaCache.set(cacheKey, gamma);
+  return gamma;
+}
+
+export function evalSpeedCurve(profile, u, segOrOpts = null) {
+  if (profile === 'hold') return 0;
+  const x = clamp01(u);
+  if (
+    segOrOpts &&
+    typeof segOrOpts === 'object' &&
+    Number.isFinite(Number(segOrOpts.peak_time_sec)) &&
+    Number.isFinite(Number(segOrOpts.t_start)) &&
+    Number.isFinite(Number(segOrOpts.t_end)) &&
+    Number(segOrOpts.t_end) > Number(segOrOpts.t_start)
+  ) {
+    const uTarget = (Number(segOrOpts.peak_time_sec) - Number(segOrOpts.t_start)) /
+      Math.max(1e-6, Number(segOrOpts.t_end) - Number(segOrOpts.t_start));
+    if (uTarget > 0.02 && uTarget < 0.98) {
+      const gamma = solvePeakWarpGamma(profile, uTarget, segOrOpts);
+      return evalRawSpeedCurve(profile, Math.pow(x, gamma), segOrOpts);
+    }
+  }
+  return evalRawSpeedCurve(profile, x, segOrOpts);
 }
 
 /** Centripetal Catmull-Rom interpolation across scalar control points (prevents overshoot & preserves C1 flow). */
@@ -461,11 +526,17 @@ export function evaluateCameraAt(plan, t) {
     const p = isHold ? 0 : evalSpeedCurve(seg.speed_profile || 'asym_cruise', u, seg);
 
     // Optional staggered channel timing (`pan_window`, `zoom_window`, or proportional `stagger_ratio`) so pan and zoom settle independently!
+    const panSegOpts = seg.pan_window
+      ? { ...seg, t_start: seg.pan_window[0], t_end: seg.pan_window[1] }
+      : seg;
+    const zoomSegOpts = seg.zoom_window
+      ? { ...seg, t_start: seg.zoom_window[0], t_end: seg.zoom_window[1] }
+      : seg;
     const pPan = isHold ? 0 : ((seg.pan_window || seg.pan_speed_profile || staggerRatio > 0)
-      ? evalSpeedCurve(seg.pan_speed_profile || seg.speed_profile || 'asym_cruise', panU, seg)
+      ? evalSpeedCurve(seg.pan_speed_profile || seg.speed_profile || 'asym_cruise', panU, panSegOpts)
       : p);
     const pZoom = isHold ? 0 : ((seg.zoom_window || seg.zoom_speed_profile || staggerRatio > 0)
-      ? evalSpeedCurve(seg.zoom_speed_profile || seg.speed_profile || 'asym_cruise', zoomU, seg)
+      ? evalSpeedCurve(seg.zoom_speed_profile || seg.speed_profile || 'asym_cruise', zoomU, zoomSegOpts)
       : p);
     const focusU = seg.focus_window
       ? clamp01((t - seg.focus_window[0]) / Math.max(1e-6, seg.focus_window[1] - seg.focus_window[0]))
@@ -1112,8 +1183,9 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
   };
 }
 
-// Optional CLI validator mode
-const isMain = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+// Optional CLI validator mode (disabled under `-e` / `--eval` inline imports)
+const isEvalMode = process.execArgv.some((f) => f === '-e' || f === '--eval' || f === '-p' || f === '--print');
+const isMain = !isEvalMode && Boolean(process.argv[1]) && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
 if (isMain) {
   const arg = (flag, fb = null) => {
     const i = process.argv.indexOf(flag);

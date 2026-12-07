@@ -642,19 +642,31 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
     compiled_overlays = []
     for ov in film.get("overlays", []):
         oid = ov["id"]
-        ov_html = (project_root / ov["html_path"]).resolve()
-        if not ov_html.exists():
-            raise FileNotFoundError(f"Overlay '{oid}' HTML not found: {ov_html}")
-        ov_html_sha = sha256_file(ov_html)
-        ov_deps, ov_deps_sha = _collect_dependency_digests(
-            [ov_html],
-            static_root=None,
-            project_root=project_root,
-            out_dir=out_dir,
-            explicit_patterns=ov.get("dependencies") or ov.get("watch_files"),
-            exclude_files={ov_html},
-            extra_excluded_dirs=film_excl_dirs,
-        )
+        ov_kind = ov["kind"]
+        raw_html_path = ov.get("html_path")
+        if raw_html_path:
+            ov_html = (project_root / raw_html_path).resolve()
+            if not ov_html.exists():
+                raise FileNotFoundError(f"Overlay '{oid}' HTML not found: {ov_html}")
+            ov_html_rel = rel_posix(ov_html, project_root)
+            ov_html_sha = sha256_file(ov_html)
+            ov_deps, ov_deps_sha = _collect_dependency_digests(
+                [ov_html],
+                static_root=None,
+                project_root=project_root,
+                out_dir=out_dir,
+                explicit_patterns=ov.get("dependencies") or ov.get("watch_files"),
+                exclude_files={ov_html},
+                extra_excluded_dirs=film_excl_dirs,
+            )
+        elif ov_kind == "spatial_weave":
+            ov_html_rel = None
+            ov_html_sha = None
+            ov_deps = []
+            ov_deps_sha = None
+        else:
+            raise KeyError(f"Overlay '{oid}' missing required 'html_path'")
+
         ov_copy = copy_data.get("overlays", {}).get(oid, {})
         plate_sid = ov.get("plate_shot_id")
         if plate_sid and plate_sid not in shot_by_id:
@@ -671,9 +683,23 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "duration_frames": dur,
             })[:16]
 
+        overlay_rel_dir = str(ov.get("overlay_rel_dir") or ov.get("overlay_dir") or f"overlays/{oid}").replace("\\", "/")
+        matte_rel_raw = ov.get("matte_rel_dir") or ov.get("matte_dir")
+        matte_rel_dir = (
+            str(matte_rel_raw).replace("\\", "/")
+            if matte_rel_raw
+            else (f"mattes/{oid}" if (matte_cache_key or ov_kind in ("behind_subject_title", "spatial_weave")) else None)
+        )
+        front_rel_raw = ov.get("front_overlay_rel_dir") or ov.get("front_overlay_dir")
+        front_overlay_rel_dir = (
+            str(front_rel_raw).replace("\\", "/")
+            if front_rel_raw
+            else (f"overlays/{oid}_front" if ov_kind == "spatial_weave" else None)
+        )
+
         overlay_cache_key = sha256_obj({
             "id": oid,
-            "kind": ov["kind"],
+            "kind": ov_kind,
             "html_sha256": ov_html_sha,
             "dependencies_sha256": ov_deps_sha,
             "copy": ov_copy,
@@ -681,13 +707,16 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "duration_frames": dur,
             "resolution": film["resolution"],
             "fps": fps,
+            "overlay_rel_dir": overlay_rel_dir,
+            "matte_rel_dir": matte_rel_dir,
+            "front_overlay_rel_dir": front_overlay_rel_dir,
         })[:16]
 
         compiled_overlays.append({
             "id": oid,
-            "kind": ov["kind"],
+            "kind": ov_kind,
             "description": ov.get("description", ""),
-            "html_rel": rel_posix(ov_html, project_root),
+            "html_rel": ov_html_rel,
             "html_sha256": ov_html_sha,
             "dependencies": ov_deps,
             "dependencies_sha256": ov_deps_sha,
@@ -695,9 +724,10 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "duration_frames": dur,
             "duration_sec": round(dur / fps, 4),
             "matte_objects": matte_objects,
-            "matte_rel_dir": f"mattes/{oid}" if matte_cache_key else None,
+            "matte_rel_dir": matte_rel_dir,
             "matte_cache_key": matte_cache_key,
-            "overlay_rel_dir": f"overlays/{oid}",
+            "overlay_rel_dir": overlay_rel_dir,
+            "front_overlay_rel_dir": front_overlay_rel_dir,
             "overlay_cache_key": overlay_cache_key,
             "background_color": ov.get("background_color", "#07090E"),
             "copy": ov_copy,
