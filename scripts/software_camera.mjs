@@ -290,10 +290,13 @@ function solvePeakWarpGamma(profile, uTarget, segOrOpts = null) {
   return gamma;
 }
 
+export const CONSTANT_VELOCITY_PROFILES = new Set(['hold', 'linear', 'continuous_through']);
+
 export function evalSpeedCurve(profile, u, segOrOpts = null) {
   if (profile === 'hold') return 0;
   const x = clamp01(u);
   if (
+    !CONSTANT_VELOCITY_PROFILES.has(profile) &&
     segOrOpts &&
     typeof segOrOpts === 'object' &&
     Number.isFinite(Number(segOrOpts.peak_time_sec)) &&
@@ -900,6 +903,7 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
         to: p2,
         three_questions: p1.three_questions,
         motion_contract: p1.motion_contract,
+        peak_time_sec: p1.peak_time_sec,
         intentional_pause_at_end: Boolean(p1.intentional_pause_at_end || p1.brake || p2.brake),
       });
     }
@@ -937,6 +941,7 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
         focus_window: s.focus_window,
         three_questions: s.three_questions,
         motion_contract: s.motion_contract,
+        peak_time_sec: s.peak_time_sec,
         intentional_pause_at_end: Boolean(s.intentional_pause_at_end),
       });
     }
@@ -971,6 +976,12 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
     }
     if ((u.readable || u.mode === 'locked_closeup') && (Math.abs(u.from?.tilt_x || 0) > 0.1 || Math.abs(u.from?.tilt_y || 0) > 0.1)) {
       issues.push(`${u.owner} '${u.id}' starts a readable/locked beat while light_perspective tilt is non-zero!`);
+    }
+    const rawProf = u.speed_profile || 'asym_cruise';
+    if (u.peak_time_sec !== undefined && u.peak_time_sec !== null && CONSTANT_VELOCITY_PROFILES.has(rawProf)) {
+      warnings.push(
+        `${u.owner} '${u.id}' specifies peak_time_sec=${u.peak_time_sec} on constant-velocity speed_profile '${rawProf}', which has no interior velocity peak to warp.`
+      );
     }
 
     const q = u.three_questions || {};

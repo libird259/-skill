@@ -11,8 +11,14 @@ from pathlib import Path
 import argparse
 import json
 import math
+import os
+import re
+import shutil
+import tempfile
 import numpy as np
 from PIL import Image
+
+NUMBERED_FRAME_RE = re.compile(r"^frame_(\d{4,})\.png$")
 
 
 def _list_indexed_frames(seq_dir: Path, pat: str) -> list[Path]:
@@ -32,10 +38,11 @@ def _list_indexed_frames(seq_dir: Path, pat: str) -> list[Path]:
 
 
 def _load_resized_rgb(path: Path, width: int, height: int) -> np.ndarray:
-    im = Image.open(path).convert("RGB")
-    if im.size != (width, height):
-        im = im.resize((width, height), Image.Resampling.LANCZOS)
-    return np.asarray(im, dtype=np.float32)
+    with Image.open(path) as raw_im:
+        im = raw_im.convert("RGB")
+        if im.size != (width, height):
+            im = im.resize((width, height), Image.Resampling.LANCZOS)
+        return np.asarray(im, dtype=np.float32)
 
 
 def _zoom_crop_rgb(arr: np.ndarray, zoom_factor: float, width: int, height: int) -> np.ndarray:
@@ -76,44 +83,63 @@ def build_portal_bridge(
     if out_resolved == Path(dir_a).resolve() or out_resolved == Path(dir_b).resolve():
         raise ValueError(f"portal_bridge out_dir must differ from input directories: {out_path}")
     out_path.mkdir(parents=True, exist_ok=True)
-    for stale in out_path.glob("frame_*.png"):
-        stale.unlink()
-
+    stage_dir = Path(tempfile.mkdtemp(prefix=".portal_stage_", dir=str(out_path)))
     out_idx = 0
 
-    def _emit_img(rgb_arr: np.ndarray) -> None:
-        nonlocal out_idx
-        out_idx += 1
-        out_f = out_path / f"frame_{out_idx:04d}.png"
-        Image.fromarray(np.clip(np.round(rgb_arr), 0, 255).astype(np.uint8), mode="RGB").save(out_f)
+    try:
+        def _emit_img(rgb_arr: np.ndarray) -> None:
+            nonlocal out_idx
+            out_idx += 1
+            out_f = stage_dir / f"frame_{out_idx:04d}.png"
+            Image.fromarray(np.clip(np.round(rgb_arr), 0, 255).astype(np.uint8), mode="RGB").save(out_f)
 
-    for p in lead_a:
-        _emit_img(_load_resized_rgb(p, width, height))
+        for p in lead_a:
+            _emit_img(_load_resized_rgb(p, width, height))
 
-    for k in range(hf):
-        u = (k + 0.5) / hf
-        alpha = 0.5 - 0.5 * math.cos(math.pi * u)  # Smooth C1 feather cross-dissolve
-        z_a = math.pow(1.06, u) if direction == "3d_to_software" else math.pow(0.94, u)
-        z_b = math.pow(1.06, 1.0 - u) if direction == "software_to_3d" else 1.0
-        img_a = _zoom_crop_rgb(_load_resized_rgb(blend_a[k], width, height), max(1.0, z_a), width, height)
-        img_b = _zoom_crop_rgb(_load_resized_rgb(blend_b[k], width, height), max(1.0, z_b), width, height)
-        blended = (1.0 - alpha) * img_a + alpha * img_b
-        _emit_img(blended)
+        for k in range(hf):
+            u = (k + 0.5) / hf
+            alpha = 0.5 - 0.5 * math.cos(math.pi * u)  # Smooth C1 feather cross-dissolve
+            z_a = math.pow(1.06, u) if direction == "3d_to_software" else math.pow(0.94, u)
+            z_b = math.pow(1.06, 1.0 - u) if direction == "software_to_3d" else 1.0
+            img_a = _zoom_crop_rgb(_load_resized_rgb(blend_a[k], width, height), max(1.0, z_a), width, height)
+            img_b = _zoom_crop_rgb(_load_resized_rgb(blend_b[k], width, height), max(1.0, z_b), width, height)
+            blended = (1.0 - alpha) * img_a + alpha * img_b
+            _emit_img(blended)
 
-    for p in tail_b:
-        _emit_img(_load_resized_rgb(p, width, height))
+        for p in tail_b:
+            _emit_img(_load_resized_rgb(p, width, height))
 
-    manifest = {
-        "schema_version": "3.4",
-        "direction": direction,
-        "handoff_frames": hf,
-        "lead_frames": len(lead_a),
-        "tail_frames": len(tail_b),
-        "total_frames": out_idx,
-        "resolution": [width, height],
-        "pattern": "frame_%04d.png",
-    }
-    (out_path / "portal_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        manifest = {
+            "schema_version": "3.4",
+            "direction": direction,
+            "handoff_frames": hf,
+            "lead_frames": len(lead_a),
+            "tail_frames": len(tail_b),
+            "total_frames": out_idx,
+            "resolution": [width, height],
+            "pattern": "frame_%04d.png",
+        }
+        (stage_dir / "portal_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+        # Verify full staged output before modifying out_path
+        for idx in range(1, out_idx + 1):
+            sf = stage_dir / f"frame_{idx:04d}.png"
+            if not sf.is_file() or sf.stat().st_size <= 0:
+                raise RuntimeError(f"Portal bridge staged frame missing/empty: {sf}")
+
+        # Atomic commit: replace frame_0001..N, prune only numbered frames > out_idx, then replace manifest
+        for idx in range(1, out_idx + 1):
+            os.replace(stage_dir / f"frame_{idx:04d}.png", out_path / f"frame_{idx:04d}.png")
+        for existing in out_path.iterdir():
+            if not existing.is_file():
+                continue
+            m = NUMBERED_FRAME_RE.match(existing.name)
+            if m and int(m.group(1)) > out_idx:
+                existing.unlink()
+        os.replace(stage_dir / "portal_manifest.json", out_path / "portal_manifest.json")
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
     print(f"[portal-bridge] Built {out_idx} frames ({direction}, handoff={hf}f) -> {out_path}")
     return manifest
 

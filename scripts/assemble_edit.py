@@ -180,6 +180,19 @@ def _collect_3d_plate_render_sig(plan: dict, out_dir: Path, shot_id: str, s0: in
     return {"metrics": metrics_sig, "frames": frame_sigs}
 
 
+def _collect_seq_frames_sig(seq_dir: Path | None, pat: str, s0: int, s1: int) -> list[dict] | None:
+    """Hash actual rendered overlay/matte PNG frame bytes on disk so in-place edits invalidate cache."""
+    if seq_dir is None or not seq_dir.exists():
+        return None
+    out = []
+    for bf in range(int(s0) + 1, int(s1) + 1):
+        rel = (pat % bf) if "%" in pat else pat
+        fp = seq_dir / rel
+        f_sha = hashlib.sha256(fp.read_bytes()).hexdigest()[:16] if fp.is_file() else None
+        out.append({"bf": bf, "sha256_16": f_sha})
+    return out
+
+
 def video_clips_cache_key(plan: dict, clean_plate: bool = False, out_dir: Path | None = None) -> str:
     ed = plan["edit"]
     shot_by_id = {s["id"]: s for s in plan.get("shots", [])}
@@ -205,6 +218,19 @@ def video_clips_cache_key(plan: dict, clean_plate: bool = False, out_dir: Path |
             sig["overlay_rel_dir"] = ov.get("overlay_rel_dir")
             sig["matte_rel_dir"] = ov.get("matte_rel_dir")
             sig["front_overlay_rel_dir"] = ov.get("front_overlay_rel_dir")
+            if out_dir is not None and not clean_plate:
+                if ov.get("overlay_rel_dir"):
+                    sig["overlay_frames_sig"] = _collect_seq_frames_sig(
+                        out_dir / ov["overlay_rel_dir"], "frame_%04d.png", s0, s1
+                    )
+                if ov.get("matte_rel_dir") and ov.get("kind") in ("behind_subject_title", "spatial_weave"):
+                    sig["matte_frames_sig"] = _collect_seq_frames_sig(
+                        out_dir / ov["matte_rel_dir"], "matte_%04d.png", s0, s1
+                    )
+                if ov.get("front_overlay_rel_dir") and ov.get("kind") == "spatial_weave":
+                    sig["front_overlay_frames_sig"] = _collect_seq_frames_sig(
+                        out_dir / ov["front_overlay_rel_dir"], "frame_%04d.png", s0, s1
+                    )
             if out_dir is not None and plate_sid:
                 rsig = _collect_3d_plate_render_sig(plan, out_dir, plate_sid, s0, s1)
                 if rsig is not None:

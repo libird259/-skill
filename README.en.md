@@ -1,4 +1,4 @@
-# `apple-product-film` v3.4.1 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.4.2 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -79,7 +79,7 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 10. **v3.4.0 Flagship Camera Expansion & Hybrid Showpiece Pipeline ([`references/camera_trajectories.md`](./references/camera_trajectories.md))**
    - **14 3D Trajectories (`scripts/blender/animation.py`)**: Adds `horizon_roll_settle` (`Studio_CamRig` roll without aim drift), `overhead_knolling_drop` (gimbal-safe zenith `-Z` drop), `edge_skim_macro` (115mm `f/2.0` bokeh wipe), `pendulum_swing` (`pendulum` gravity ease), and `portal_dive` (exact pinhole screen-fill approach `d_fill`), plus `export_sweep_sync_track` for frame-exact lighting telemetry;
    - **9 Software Paths + 9 Modes (`scripts/software_camera.mjs`)**: Adds `magnetic_follow` (deadzone-clamped pointer follower), `z_layer_explode` (`evaluateLayerStackTransforms`), `evaluateTactileRecoil` (4–6 frame critically damped micro-snaps), `evaluateSplitWipe` (Before/After optical line), and `evaluateCameraParallax` 3D `sweepSyncTrack` lighting lock;
-   - **Hybrid & Vertical Tooling (`scripts/film.py`)**: Adds `portal-bridge` (`scripts/portal_bridge.py` C1 cross-dissolve 3D ↔ software transition), `snap-audio` (`scripts/transient_snap.py` 48 kHz onset detector & ±1 frame snap), `spatial_weave` (`scripts/assemble_edit.py` behind+front 32-bit Cryptomatte composite), and `export-vertical` (`scripts/reframe_vertical.py` focus-tracked `1080×1920 60/1 BT.709` MP4 + `storyboard_4kf_390px.png`).
+   - **Hybrid & Vertical Tooling (`scripts/film.py`)**: Adds `portal-bridge` (`scripts/portal_bridge.py` C1 cross-dissolve 3D ↔ software transition), `snap-audio` (`scripts/transient_snap.py` 48 kHz continuous-overlap onset detector: snaps `recoil_impulses` on any segment and ±1-frame velocity peaks on non-constant eased/spring curves such as `apple_keynote_settle`, `whip_snap`, `asym_cruise`, and `smooth`, while warning & skipping constant-velocity `linear`/`continuous_through`/`hold`), `spatial_weave` (`scripts/assemble_edit.py` behind+front 32-bit Cryptomatte composite), and `export-vertical` (`scripts/reframe_vertical.py` exact per-frame focus-tracked `1080×1920 60/1 BT.709` MP4 + `storyboard_4kf_390px.png`).
 
 ---
 
