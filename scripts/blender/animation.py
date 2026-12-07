@@ -1,8 +1,57 @@
-"""v3.0 Module 1: Sub-Frame Evaluable Camera, Sweep Light, Button & Rotor Kinematics."""
+"""v3.3 Module 1: Sub-Frame Evaluable Camera (9 3D Trajectories), Sweep Light, Button & Rotor Kinematics."""
 from __future__ import annotations
 import math
-import bpy
-from mathutils import Vector
+
+try:
+    import bpy
+    from mathutils import Vector
+except ImportError:
+    bpy = None
+
+    class Vector:  # Lightweight pure-Python Vector fallback when evaluating trajectories outside Blender.
+        def __init__(self, coords=(0.0, 0.0, 0.0)):
+            if isinstance(coords, Vector):
+                self.x, self.y, self.z = coords.x, coords.y, coords.z
+            else:
+                vals = tuple(float(c) for c in coords)
+                self.x, self.y, self.z = vals[0], vals[1], vals[2]
+
+        def lerp(self, other, t: float) -> "Vector":
+            o = Vector(other)
+            return Vector((
+                self.x + (o.x - self.x) * t,
+                self.y + (o.y - self.y) * t,
+                self.z + (o.z - self.z) * t,
+            ))
+
+        def __add__(self, other) -> "Vector":
+            o = Vector(other)
+            return Vector((self.x + o.x, self.y + o.y, self.z + o.z))
+
+        def __sub__(self, other) -> "Vector":
+            o = Vector(other)
+            return Vector((self.x - o.x, self.y - o.y, self.z - o.z))
+
+        def __mul__(self, scalar: float) -> "Vector":
+            return Vector((self.x * scalar, self.y * scalar, self.z * scalar))
+
+        __rmul__ = __mul__
+
+        def __iter__(self):
+            return iter((self.x, self.y, self.z))
+
+
+CAMERA_TRAJECTORIES_3D = (
+    "spline",
+    "shallow_arc",
+    "linear_dolly",
+    "turntable_orbit",
+    "crane_pedestal",
+    "macro_slider_parallax",
+    "spiral_reveal",
+    "rack_focus_static",
+    "dolly_zoom_push",
+)
 
 
 def _smootherstep(x: float) -> float:
@@ -48,6 +97,181 @@ def _lerp_vec(a, b, t: float) -> Vector:
     return va.lerp(vb, t)
 
 
+def eval_apple_smooth(u: float, bounce: float = 0.0, sharpness: float = 6.8) -> float:
+    """Analytical damped harmonic spring inspired by Apple WWDC18/WWDC23 Fluid Interfaces."""
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return 1.0
+    zeta = max(0.25, 1.0 - max(0.0, float(bounce)) * 0.75)
+    w = max(2.0, float(sharpness))
+
+    def _raw(t: float) -> float:
+        if t <= 0.0:
+            return 0.0
+        if abs(zeta - 1.0) < 1e-4:
+            return 1.0 - math.exp(-w * t) * (1.0 + w * t)
+        if zeta < 1.0:
+            wd = w * math.sqrt(1.0 - zeta * zeta)
+            return 1.0 - math.exp(-zeta * w * t) * (math.cos(wd * t) + (zeta * w / wd) * math.sin(wd * t))
+        root = w * math.sqrt(zeta * zeta - 1.0)
+        r1, r2 = -zeta * w + root, -zeta * w - root
+        c1, c2 = r2 / (r2 - r1), -r1 / (r2 - r1)
+        return 1.0 - (c1 * math.exp(r1 * t) + c2 * math.exp(r2 * t))
+
+    end_val = _raw(1.0)
+    return u if abs(end_val) < 1e-6 else max(0.0, min(1.25, _raw(u) / end_val))
+
+
+def eval_apple_keynote_settle(u: float) -> float:
+    """Gentle Keynote ease-in + critically damped long deceleration tail (zero overshoot)."""
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return 1.0
+    return max(0.0, min(1.0, eval_apple_smooth(math.pow(u, 1.08), bounce=0.0, sharpness=7.4)))
+
+
+def eval_cinematic_breath(u: float) -> float:
+    """Symmetric raised-cosine + quintic blend for ultra-gentle macro holds and rack focus."""
+    if u <= 0.0:
+        return 0.0
+    if u >= 1.0:
+        return 1.0
+    cos_ease = 0.5 - 0.5 * math.cos(math.PI * u)
+    return max(0.0, min(1.0, 0.5 * cos_ease + 0.5 * _smootherstep(u)))
+
+
+def eval_3d_speed(profile: str, u: float, cam_spec: dict | None = None) -> float:
+    """Evaluate named speed curve inside [0, 1], extrapolating linearly outside [0, 1] for shutter padding."""
+    if u < 0.0 or u > 1.0:
+        return u
+    spec = cam_spec or {}
+    if profile == "linear":
+        return u
+    if profile == "linear_dolly":
+        return eval_linear_dolly(u, spec.get("ramp", 0.22))
+    if profile == "asym_cruise":
+        return eval_asym_cruise(u, spec.get("ramp_in", 0.14), spec.get("ramp_out", 0.34))
+    if profile == "apple_smooth":
+        return eval_apple_smooth(u, spec.get("bounce", 0.0), spec.get("sharpness", 6.8))
+    if profile == "apple_keynote_settle":
+        return eval_apple_keynote_settle(u)
+    if profile == "cinematic_breath":
+        return eval_cinematic_breath(u)
+    return _smootherstep(u)
+
+
+def eval_3d_camera_pose(cam_spec: dict, u: float) -> tuple[tuple[float, float, float], tuple[float, float, float], float]:
+    """Evaluate 3D camera `(pos_xyz, target_xyz, lens_mm)` at normalized progress `u` across all 9 trajectories."""
+    traj = cam_spec.get("trajectory", "spline")
+    p0 = cam_spec.get("start_location", (0.0, -1.0, 0.5))
+    p1 = cam_spec.get("end_location", p0)
+    t0 = cam_spec["start_target"]
+    t1 = cam_spec.get("end_target", t0)
+    mid_p = cam_spec.get("mid_location")
+    mid_t = cam_spec.get("mid_target")
+    arc_y = float(cam_spec.get("arc_offset_y", 0.0))
+    base_lens = float(cam_spec.get("lens_mm", 50.0))
+    lens_mm = base_lens
+    prof = cam_spec.get("speed_profile")
+
+    if traj == "shallow_arc":
+        s = eval_3d_speed(prof or "asym_cruise", u, cam_spec)
+        center = Vector(cam_spec.get("arc_center", [0.0, 0.0, 0.0]))
+        ang = math.radians(float(cam_spec["start_deg"]) + (float(cam_spec["end_deg"]) - float(cam_spec["start_deg"])) * s)
+        rad = float(cam_spec["radius_start"]) + (float(cam_spec["radius_end"]) - float(cam_spec["radius_start"])) * s
+        z_val = float(cam_spec["z_start"]) + (float(cam_spec["z_end"]) - float(cam_spec["z_start"])) * s
+        pos = Vector((center.x + rad * math.sin(ang), center.y - rad * math.cos(ang), z_val))
+        tgt = _lerp_vec(t0, t1, s)
+    elif traj == "turntable_orbit":
+        s = eval_3d_speed(prof or "linear_dolly", u, {"ramp": cam_spec.get("ramp", 0.16), **cam_spec})
+        center = Vector(cam_spec.get("arc_center", [0.0, 0.0, 0.0]))
+        start_deg = float(cam_spec.get("start_deg", 0.0))
+        end_deg = float(cam_spec.get("end_deg", 360.0))
+        r0 = float(cam_spec.get("radius_start", cam_spec.get("radius", 1.8)))
+        r1 = float(cam_spec.get("radius_end", r0))
+        z0 = float(cam_spec.get("z_start", cam_spec.get("z", p0[2] if len(p0) > 2 else 0.5)))
+        z1 = float(cam_spec.get("z_end", z0))
+        ang = math.radians(start_deg + (end_deg - start_deg) * s)
+        rad = r0 + (r1 - r0) * s
+        z_val = z0 + (z1 - z0) * s
+        pos = Vector((center.x + rad * math.sin(ang), center.y - rad * math.cos(ang), z_val))
+        tgt = _lerp_vec(t0, t1, s)
+    elif traj == "crane_pedestal":
+        s = eval_3d_speed(prof or "asym_cruise", u, {"ramp_in": cam_spec.get("ramp_in", 0.16), "ramp_out": cam_spec.get("ramp_out", 0.36), **cam_spec})
+        pos = _lerp_vec(p0, p1, s)
+        crane_arc = cam_spec.get("crane_arc_offset", [0.0, 0.0, 0.0])
+        arc_k = math.sin(max(0.0, min(1.0, s)) * math.pi)
+        pos = Vector((
+            pos.x + float(crane_arc[0]) * arc_k,
+            pos.y + float(crane_arc[1]) * arc_k,
+            pos.z + float(crane_arc[2]) * arc_k,
+        ))
+        tgt = _lerp_vec(t0, t1, s)
+    elif traj == "macro_slider_parallax":
+        s = eval_3d_speed(prof or "apple_keynote_settle", u, cam_spec)
+        pos = _lerp_vec(p0, p1, s)
+        bow = float(cam_spec.get("slider_bow_y", 0.0)) * math.sin(max(0.0, min(1.0, s)) * math.pi)
+        pos = Vector((pos.x, pos.y + bow, pos.z))
+        tgt = _lerp_vec(t0, t1, s)
+    elif traj == "spiral_reveal":
+        s = eval_3d_speed(prof or "asym_cruise", u, {"ramp_in": cam_spec.get("ramp_in", 0.14), "ramp_out": cam_spec.get("ramp_out", 0.38), **cam_spec})
+        center = Vector(cam_spec.get("arc_center", [0.0, 0.0, 0.0]))
+        start_deg = float(cam_spec.get("start_deg", -35.0))
+        end_deg = float(cam_spec.get("end_deg", 120.0))
+        r0 = max(0.05, float(cam_spec.get("radius_start", 0.65)))
+        r1 = max(0.05, float(cam_spec.get("radius_end", 2.10)))
+        z0 = float(cam_spec.get("z_start", 0.28))
+        z1 = float(cam_spec.get("z_end", 0.85))
+        ang = math.radians(start_deg + (end_deg - start_deg) * s)
+        rad = max(0.02, r0 * math.pow(max(1e-4, r1 / r0), s))
+        z_val = z0 + (z1 - z0) * s
+        pos = Vector((center.x + rad * math.sin(ang), center.y - rad * math.cos(ang), z_val))
+        tgt = _lerp_vec(t0, t1, s)
+    elif traj == "rack_focus_static":
+        s = eval_3d_speed(prof or "apple_smooth", u, cam_spec)
+        pos = Vector(p0)
+        tgt = _lerp_vec(t0, t1, s)
+    elif traj == "dolly_zoom_push":
+        s = eval_3d_speed(prof or "apple_keynote_settle", u, cam_spec)
+        l0 = max(10.0, float(cam_spec.get("lens_start", base_lens)))
+        l1 = max(10.0, float(cam_spec.get("lens_end", max(l0 * 1.5, 85.0))))
+        lens_mm = max(10.0, l0 * math.pow(max(1e-4, l1 / l0), s))
+        tgt = _lerp_vec(t0, t1, s)
+        if "end_location" in cam_spec:
+            pos = _lerp_vec(p0, p1, s)
+        else:
+            delta = Vector(p0) - Vector(t0)
+            pos = tgt + delta * (lens_mm / l0)
+    elif traj == "linear_dolly":
+        s = eval_3d_speed(prof or "linear_dolly", u, cam_spec)
+        pos = _lerp_vec(p0, p1, s)
+        tgt = _lerp_vec(t0, t1, s)
+    else:
+        s = eval_3d_speed(prof or "smootherstep", u, cam_spec)
+        if mid_p:
+            w0, w1, w2 = (1 - s) ** 2, 2 * (1 - s) * s, s ** 2
+            pos = Vector(p0) * w0 + Vector(mid_p) * w1 + Vector(p1) * w2
+        else:
+            pos = _lerp_vec(p0, p1, s)
+            pos = Vector((pos.x, pos.y + math.sin(max(0.0, min(1.0, s)) * math.pi) * arc_y, pos.z))
+
+        if mid_t:
+            w0, w1, w2 = (1 - s) ** 2, 2 * (1 - s) * s, s ** 2
+            tgt = Vector(t0) * w0 + Vector(mid_t) * w1 + Vector(t1) * w2
+        else:
+            tgt = _lerp_vec(t0, t1, s)
+
+    if traj != "dolly_zoom_push" and "lens_end" in cam_spec:
+        l0 = max(10.0, float(cam_spec.get("lens_start", base_lens)))
+        l1 = max(10.0, float(cam_spec["lens_end"]))
+        lens_s = eval_3d_speed(prof or "apple_smooth", u, cam_spec)
+        lens_mm = max(10.0, l0 * math.pow(max(1e-4, l1 / l0), lens_s))
+
+    return (float(pos.x), float(pos.y), float(pos.z)), (float(tgt.x), float(tgt.y), float(tgt.z)), float(lens_mm)
+
+
 def _set_bezier_handles(fcurves):
     for fc in fcurves:
         for kp in fc.keyframe_points:
@@ -90,55 +314,29 @@ def setup_camera_and_dof(scene, shot: dict) -> tuple[bpy.types.Object, bpy.types
     pad_post = shot["motion_pad_after"]
     dur = max(1, bf_end - bf_start)
 
-    p0, p1 = cam_spec.get("start_location"), cam_spec.get("end_location")
-    t0, t1 = cam_spec["start_target"], cam_spec["end_target"]
-    mid_p = cam_spec.get("mid_location")
-    mid_t = cam_spec.get("mid_target")
-    arc_y = float(cam_spec.get("arc_offset_y", 0.0))
-    traj = cam_spec.get("trajectory", "spline")
-
     # Sample densely (every frame + padding outside [1..N]) so sub-frame shutter evaluation is exact!
+    dynamic_lens = (
+        cam_spec.get("trajectory") == "dolly_zoom_push"
+        or "lens_end" in cam_spec
+        or "lens_start" in cam_spec
+    )
     for bf in range(bf_start - pad_pre, bf_end + pad_post + 1):
         u = (bf - bf_start) / dur
-        if traj == "shallow_arc":
-            # Generalized orbital perspective-reveal arc (e.g. 12-20 deg sweep onto engraving/detail)
-            s = eval_asym_cruise(u, cam_spec.get("ramp_in", 0.14), cam_spec.get("ramp_out", 0.34)) if 0.0 <= u <= 1.0 else u
-            center = Vector(cam_spec.get("arc_center", [0.0, 0.0, 0.0]))
-            ang = math.radians(float(cam_spec["start_deg"]) + (float(cam_spec["end_deg"]) - float(cam_spec["start_deg"])) * s)
-            rad = float(cam_spec["radius_start"]) + (float(cam_spec["radius_end"]) - float(cam_spec["radius_start"])) * s
-            z_val = float(cam_spec["z_start"]) + (float(cam_spec["z_end"]) - float(cam_spec["z_start"])) * s
-            pos = Vector((center.x + rad * math.sin(ang), center.y - rad * math.cos(ang), z_val))
-            tgt = _lerp_vec(t0, t1, s)
-        elif traj == "linear_dolly":
-            # Constant-speed straight rail dolly (soft parabolic ramps, no drift)
-            s = eval_linear_dolly(u, cam_spec.get("ramp", 0.22)) if 0.0 <= u <= 1.0 else u
-            pos = _lerp_vec(p0, p1, s)
-            tgt = _lerp_vec(t0, t1, s)
-        else:
-            s = _smootherstep(u) if 0.0 <= u <= 1.0 else u
-            if mid_p:
-                # Quadratic Bezier spline through start -> mid -> end
-                w0, w1, w2 = (1 - s) ** 2, 2 * (1 - s) * s, s ** 2
-                pos = Vector(p0) * w0 + Vector(mid_p) * w1 + Vector(p1) * w2
-            else:
-                pos = _lerp_vec(p0, p1, s)
-                pos.y += math.sin(max(0.0, min(1.0, s)) * math.pi) * arc_y
-
-            if mid_t:
-                w0, w1, w2 = (1 - s) ** 2, 2 * (1 - s) * s, s ** 2
-                tgt = Vector(t0) * w0 + Vector(mid_t) * w1 + Vector(t1) * w2
-            else:
-                tgt = _lerp_vec(t0, t1, s)
-
-        cam.location = pos
+        pos_xyz, tgt_xyz, lens_mm = eval_3d_camera_pose(cam_spec, u)
+        cam.location = Vector(pos_xyz)
         cam.keyframe_insert(data_path="location", frame=bf)
-        focus_empty.location = tgt
+        focus_empty.location = Vector(tgt_xyz)
         focus_empty.keyframe_insert(data_path="location", frame=bf)
+        if dynamic_lens:
+            cam_data.lens = lens_mm
+            cam_data.keyframe_insert(data_path="lens", frame=bf)
 
     if cam.animation_data and cam.animation_data.action:
         _set_bezier_handles(cam.animation_data.action.fcurves)
     if focus_empty.animation_data and focus_empty.animation_data.action:
         _set_bezier_handles(focus_empty.animation_data.action.fcurves)
+    if dynamic_lens and cam_data.animation_data and cam_data.animation_data.action:
+        _set_bezier_handles(cam_data.animation_data.action.fcurves)
 
     return cam, focus_empty
 

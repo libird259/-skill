@@ -1,15 +1,22 @@
 #!/usr/bin/env node
 /**
- * apple-product-film v3.1 — Reusable Software Camera Track & 4-Layer Motion Engine
+ * apple-product-film v3.3 — Reusable Software Camera Track & 4-Layer Motion Engine
  *
- * Separates spatial path (`linear`, `arc`, `catmull_rom`) from speed curve
- * (`hold`, `linear`, `asym_cruise`, `precision_dock`, `continuous_through`),
- * supports all 5 software director modes:
+ * Separates spatial path (`linear`, `arc`, `catmull_rom`, `s_curve`, `orbit_2d`,
+ * `l_dogleg`, `spiral_pull`, `whip_pan`) from speed curve (`hold`, `linear`,
+ * `asym_cruise`, `precision_dock`, `continuous_through`, `ease_in_to_cruise`,
+ * `cruise_to_settle`, `fluid_drift_chase_brake`, `fast_open_long_settle`,
+ * `whip_snap`, `cinematic_breath`, `smooth`, `apple_smooth`, `apple_keynote_settle`,
+ * `apple_snappy`, `apple_spring`),
+ * supports all 8 software director modes:
  *   1. `push_in_target`    — Full canvas -> target control + result in same frame, settle with readable hold
  *   2. `follow_subject`    — Follow moving object across canvas while retaining a fixed boundary/ruler reference
  *   3. `control_to_result` — Pan/recompose from trigger end to result end inside the same canvas
  *   4. `locked_closeup`    — Lock critical boundary during fine delete/snap/reflow so UI owns the motion
  *   5. `light_perspective` — Subtle multi-layer tilt/parallax depth, always returning to 0° before reading/dragging
+ *   6. `rack_focus_shift`  — Shift Z-depth focus plane (`focusPlane`) between foreground/background planes while locked or drifting
+ *   7. `match_cut_hop`     — High-energy whip/snap transition bridging distant controls or panels with directional continuity
+ *   8. `reveal_pullback`   — Exponential or spiraling pullback from macro detail to full workspace overview
  *
  * Also evaluates independent motion blur budgets for camera, cursor, and UI objects,
  * auto-clamping to 0px whenever text, waveform peaks, or boundaries must be read clearly.
@@ -27,6 +34,20 @@ export const DIRECTOR_MODES = [
   'control_to_result',
   'locked_closeup',
   'light_perspective',
+  'rack_focus_shift',
+  'match_cut_hop',
+  'reveal_pullback',
+];
+
+export const PATH_TYPES = [
+  'linear',
+  'arc',
+  'catmull_rom',
+  's_curve',
+  'orbit_2d',
+  'l_dogleg',
+  'spiral_pull',
+  'whip_pan',
 ];
 
 export const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -170,6 +191,28 @@ export function evalFastOpenLongSettle(u) {
   return clamp01(0.18 * s + 0.82 * longOut);
 }
 
+/**
+ * High-energy symmetric Whip-Snap curve for match-cut hops and rapid cross-canvas jumps:
+ * steep peak velocity centered at u=0.5 with long feather tails at both endpoints.
+ */
+export function evalWhipSnap(u) {
+  const x = clamp01(u);
+  return x < 0.5
+    ? 0.5 * Math.pow(2 * x, 4.2)
+    : 1 - 0.5 * Math.pow(2 * (1 - x), 4.2);
+}
+
+/**
+ * Symmetric ultra-soft Cinematic Breath curve blending raised cosine and C2 quintic smootherstep:
+ * ideal for ambient drifts, rack-focus plane transitions, and meditative macro holds.
+ */
+export function evalCinematicBreath(u) {
+  const x = clamp01(u);
+  const cosEase = 0.5 - 0.5 * Math.cos(Math.PI * x);
+  const quintic = x * x * x * (x * (x * 6 - 15) + 10);
+  return clamp01(0.5 * cosEase + 0.5 * quintic);
+}
+
 export function evalSpeedCurve(profile, u, segOrOpts = null) {
   const x = clamp01(u);
   switch (profile) {
@@ -180,6 +223,8 @@ export function evalSpeedCurve(profile, u, segOrOpts = null) {
     case 'cruise_to_settle': return clamp01(evalCruiseToSettle(x));
     case 'fluid_drift_chase_brake': return evalFluidDriftChaseBrake(x);
     case 'fast_open_long_settle': return evalFastOpenLongSettle(x);
+    case 'whip_snap': return evalWhipSnap(x);
+    case 'cinematic_breath': return evalCinematicBreath(x);
     case 'precision_dock': return evalPrecisionDock(x);
     case 'smooth': return evalSmooth(x);
     case 'apple_smooth':
@@ -217,7 +262,7 @@ export function evaluateCameraAt(plan, t) {
   const W = Number(plan.canvas?.width || 1920);
   const H = Number(plan.canvas?.height || 1080);
 
-  let cx = W / 2, cy = H / 2, scale = 1.0, tiltX = 0, tiltY = 0;
+  let cx = W / 2, cy = H / 2, scale = 1.0, tiltX = 0, tiltY = 0, focusPlane = 1.0;
   let mode = 'locked_closeup';
   let segmentId = 'default';
   let readable = true;
@@ -226,13 +271,13 @@ export function evaluateCameraAt(plan, t) {
   if (Array.isArray(plan.waypoints) && plan.waypoints.length >= 2) {
     const wps = plan.waypoints;
     if (t <= wps[0].t) {
-      ({ cx = W / 2, cy = H / 2, scale = 1, tilt_x: tiltX = 0, tilt_y: tiltY = 0 } = wps[0]);
+      ({ cx = W / 2, cy = H / 2, scale = 1, tilt_x: tiltX = 0, tilt_y: tiltY = 0, focus_plane: focusPlane = 1.0 } = wps[0]);
       mode = wps[0].mode || 'locked_closeup';
       segmentId = wps[0].id || 'wp_0';
       readable = wps[0].readable !== false;
     } else if (t >= wps[wps.length - 1].t) {
       const last = wps[wps.length - 1];
-      ({ cx = W / 2, cy = H / 2, scale = 1, tilt_x: tiltX = 0, tilt_y: tiltY = 0 } = last);
+      ({ cx = W / 2, cy = H / 2, scale = 1, tilt_x: tiltX = 0, tilt_y: tiltY = 0, focus_plane: focusPlane = 1.0 } = last);
       mode = last.mode || 'locked_closeup';
       segmentId = last.id || `wp_${wps.length - 1}`;
       readable = last.readable !== false;
@@ -271,6 +316,7 @@ export function evaluateCameraAt(plan, t) {
       }
       tiltX = lerp(p1.tilt_x || 0, p2.tilt_x || 0, s);
       tiltY = lerp(p1.tilt_y || 0, p2.tilt_y || 0, s);
+      focusPlane = lerp(Number(p1.focus_plane ?? 1.0), Number(p2.focus_plane ?? 1.0), s);
       mode = p1.mode || 'push_in_target';
       segmentId = p1.id || `wp_${i}`;
       readable = Boolean(p1.readable);
@@ -304,6 +350,16 @@ export function evaluateCameraAt(plan, t) {
     const pZoom = isHold ? 0 : ((seg.zoom_window || seg.zoom_speed_profile || staggerRatio > 0)
       ? evalSpeedCurve(seg.zoom_speed_profile || seg.speed_profile || 'asym_cruise', zoomU, seg)
       : p);
+    const focusU = seg.focus_window
+      ? clamp01((t - seg.focus_window[0]) / Math.max(1e-6, seg.focus_window[1] - seg.focus_window[0]))
+      : null;
+    const pFocus = (isHold && seg.mode !== 'rack_focus_shift')
+      ? 0
+      : (focusU !== null
+        ? evalSpeedCurve(seg.focus_speed_profile || seg.speed_profile || 'apple_smooth', focusU, seg)
+        : (seg.mode === 'rack_focus_shift'
+          ? evalSpeedCurve(seg.speed_profile || 'apple_smooth', u, seg)
+          : pZoom));
 
     const a = seg.from;
     const b = seg.to || seg.from;
@@ -323,6 +379,107 @@ export function evaluateCameraAt(plan, t) {
       cx = om * om * a.cx + 2 * om * pPan * mx + pPan * pPan * b.cx;
       cy = om * om * a.cy + 2 * om * pPan * my + pPan * pPan * b.cy;
       scale = Math.max(1.0, interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode));
+    } else if (seg.path_type === 's_curve') {
+      // Cubic Bezier S-inflection swing smoothly connecting distant panel diagonal transitions
+      const dx = b.cx - a.cx;
+      const dy = b.cy - a.cy;
+      const dist = Math.hypot(dx, dy);
+      const nx = dist > 1e-4 ? -dy / dist : 0;
+      const ny = dist > 1e-4 ? dx / dist : -1;
+      const rawOff = seg.s_curve_offset ?? seg.arc_offset;
+      let ox, oy;
+      if (Array.isArray(rawOff)) {
+        ox = Number(rawOff[0] || 0);
+        oy = Number(rawOff[1] || 0);
+      } else {
+        const amp = Number(rawOff ?? Math.min(180, Math.max(60, dist * 0.18)));
+        ox = nx * amp;
+        oy = ny * amp;
+      }
+      const c1x = lerp(a.cx, b.cx, 0.30) + ox;
+      const c1y = lerp(a.cy, b.cy, 0.30) + oy;
+      const c2x = lerp(a.cx, b.cx, 0.70) - ox;
+      const c2y = lerp(a.cy, b.cy, 0.70) - oy;
+      const om = 1 - pPan;
+      cx = om * om * om * a.cx + 3 * om * om * pPan * c1x + 3 * om * pPan * pPan * c2x + pPan * pPan * pPan * b.cx;
+      cy = om * om * om * a.cy + 3 * om * om * pPan * c1y + 3 * om * pPan * pPan * c2y + pPan * pPan * pPan * b.cy;
+      scale = Math.max(1.0, interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode));
+    } else if (seg.path_type === 'orbit_2d') {
+      // 2D orbital sweep around an anchor center (or bow arc if orbit_center omitted)
+      const oc = seg.orbit_center || seg.center;
+      let handledOrbit = false;
+      if (oc) {
+        const pcx = Array.isArray(oc) ? Number(oc[0]) : Number(oc.cx ?? W / 2);
+        const pcy = Array.isArray(oc) ? Number(oc[1]) : Number(oc.cy ?? H / 2);
+        const v0x = a.cx - pcx, v0y = a.cy - pcy;
+        const v1x = b.cx - pcx, v1y = b.cy - pcy;
+        const r0 = Math.hypot(v0x, v0y);
+        const r1 = Math.hypot(v1x, v1y);
+        if (r0 > 1e-3 && r1 > 1e-3) {
+          const ang0 = Math.atan2(v0y, v0x);
+          const ang1 = Math.atan2(v1y, v1x);
+          let dAng = Math.atan2(Math.sin(ang1 - ang0), Math.cos(ang1 - ang0));
+          if (Math.hypot(b.cx - a.cx, b.cy - a.cy) < 1.0 && seg.orbit_angle_deg !== undefined) {
+            dAng = (Number(seg.orbit_angle_deg) * Math.PI) / 180;
+          } else if (seg.orbit_angle_deg !== undefined && Number(seg.orbit_angle_deg) !== 0 && Math.sign(Number(seg.orbit_angle_deg)) !== Math.sign(dAng)) {
+            dAng += Math.sign(Number(seg.orbit_angle_deg)) * Math.PI * 2;
+          }
+          const ang = ang0 + dAng * pPan;
+          const rad = lerp(r0, r1, pPan);
+          cx = pcx + rad * Math.cos(ang);
+          cy = pcy + rad * Math.sin(ang);
+          handledOrbit = true;
+        }
+      }
+      if (!handledOrbit) {
+        const dx = b.cx - a.cx;
+        const dy = b.cy - a.cy;
+        const bow = Math.sin(Math.PI * pPan) * Number(seg.orbit_bulge ?? 0.26);
+        cx = lerp(a.cx, b.cx, pPan) - dy * bow;
+        cy = lerp(a.cy, b.cy, pPan) + dx * bow;
+      }
+      scale = Math.max(1.0, interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode));
+    } else if (seg.path_type === 'l_dogleg') {
+      // C1 filleted horizontal-then-vertical (or y_first) L-shaped pan along structured UI grids
+      const r = Math.max(0.05, Math.min(0.45, Number(seg.corner_radius ?? 0.22)));
+      const tx = clamp01(pPan / (0.5 + r));
+      const ty = clamp01((pPan - (0.5 - r)) / (0.5 + r));
+      const sx = tx * tx * (3 - 2 * tx);
+      const sy = ty * ty * (3 - 2 * ty);
+      if (seg.dogleg_order === 'y_first') {
+        cx = lerp(a.cx, b.cx, sy);
+        cy = lerp(a.cy, b.cy, sx);
+      } else {
+        cx = lerp(a.cx, b.cx, sx);
+        cy = lerp(a.cy, b.cy, sy);
+      }
+      scale = Math.max(1.0, interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode));
+    } else if (seg.path_type === 'spiral_pull') {
+      // Logarithmic spiral reveal combining rotational unwind and exponential zoom pullback/push
+      const sweepRad = (Number(seg.spiral_deg ?? 28) * Math.PI) / 180;
+      const vx0 = a.cx - b.cx;
+      const vy0 = a.cy - b.cy;
+      const ang = sweepRad * pPan;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      const swirlR = Number(seg.spiral_radius ?? (Math.hypot(vx0, vy0) < 1.0 ? 80 : 0));
+      const swirlAmp = swirlR * Math.sin(Math.PI * pPan);
+      cx = b.cx + (1 - pPan) * (vx0 * cosA - vy0 * sinA) + swirlAmp * Math.cos(ang);
+      cy = b.cy + (1 - pPan) * (vx0 * sinA + vy0 * cosA) + swirlAmp * Math.sin(ang);
+      scale = Math.max(1.0, interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode));
+    } else if (seg.path_type === 'whip_pan') {
+      // High-velocity lateral whip with subtle mid-flight zoom breather dip
+      const arcShift = Math.sin(Math.PI * pPan) * Number(seg.whip_arc ?? 0);
+      const dx = b.cx - a.cx;
+      const dy = b.cy - a.cy;
+      const dist = Math.hypot(dx, dy);
+      const nx = dist > 1e-4 ? -dy / dist : 0;
+      const ny = dist > 1e-4 ? dx / dist : 0;
+      cx = lerp(a.cx, b.cx, pPan) + nx * arcShift;
+      cy = lerp(a.cy, b.cy, pPan) + ny * arcShift;
+      const baseScale = interpolateScale(a.scale ?? 1, b.scale ?? 1, pZoom, segScaleMode);
+      const dip = 1 - Math.max(0, Math.min(0.4, Number(seg.whip_zoom_dip ?? 0.08))) * Math.sin(Math.PI * pZoom);
+      scale = Math.max(1.0, baseScale * dip);
     } else if (hasViaCatmull) {
       const pts = [a, ...seg.via, b];
       const scaled = pPan * (pts.length - 1);
@@ -385,6 +542,7 @@ export function evaluateCameraAt(plan, t) {
     }
     tiltX = lerp(a.tilt_x || 0, b.tilt_x || 0, pZoom);
     tiltY = lerp(a.tilt_y || 0, b.tilt_y || 0, pZoom);
+    focusPlane = lerp(Number(a.focus_plane ?? 1.0), Number(b.focus_plane ?? 1.0), pFocus);
     mode = seg.mode || 'locked_closeup';
     segmentId = seg.id || 'seg';
     readable = seg.readable !== undefined ? Boolean(seg.readable) : (mode === 'locked_closeup');
@@ -397,7 +555,7 @@ export function evaluateCameraAt(plan, t) {
   const normDx = Number(((cx - W / 2) / W).toFixed(5));
   const normDy = Number(((cy - H / 2) / H).toFixed(5));
   const zoomNorm = Number((Math.log(Math.max(1.0, scale)) / Math.log(4.0)).toFixed(5));
-  return { cx, cy, scale, tiltX, tiltY, vx, vy, vw, vh, mode, segmentId, readable, normDx, normDy, zoomNorm };
+  return { cx, cy, scale, tiltX, tiltY, focusPlane, vx, vy, vw, vh, mode, segmentId, readable, normDx, normDy, zoomNorm };
 }
 
 /**
@@ -525,20 +683,33 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
       const s = segs[i];
       const mode = s.mode || 'locked_closeup';
       const speedProfile = s.speed_profile || 'asym_cruise';
-      const isHold = mode === 'locked_closeup' || speedProfile === 'hold' || Boolean(s.intentional_hold);
+      const sFrom = s.from || {};
+      const sTo = s.to || sFrom;
+      const zeroCameraTravel =
+        Math.abs((sFrom.cx ?? 0) - (sTo.cx ?? 0)) < 1e-4 &&
+        Math.abs((sFrom.cy ?? 0) - (sTo.cy ?? 0)) < 1e-4 &&
+        Math.abs((sFrom.scale ?? 1) - (sTo.scale ?? 1)) < 1e-4 &&
+        Math.abs((sFrom.tilt_x || 0) - (sTo.tilt_x || 0)) < 1e-4 &&
+        Math.abs((sFrom.tilt_y || 0) - (sTo.tilt_y || 0)) < 1e-4;
+      const isHold = mode === 'locked_closeup'
+        || speedProfile === 'hold'
+        || Boolean(s.intentional_hold)
+        || (mode === 'rack_focus_shift' && zeroCameraTravel);
       units.push({
         id: s.id || `seg_${i}`,
         owner: `segments[${i}]`,
         mode,
+        path_type: s.path_type || null,
         speed_profile: speedProfile,
         is_hold: isHold,
         t_start: Number(s.t_start),
         t_end: Number(s.t_end),
-        readable: s.readable !== undefined ? Boolean(s.readable) : (mode === 'locked_closeup'),
+        readable: s.readable !== undefined ? Boolean(s.readable) : (mode === 'locked_closeup' || mode === 'rack_focus_shift'),
         from: s.from,
         to: s.to || s.from,
         pan_window: s.pan_window,
         zoom_window: s.zoom_window,
+        focus_window: s.focus_window,
         three_questions: s.three_questions,
         motion_contract: s.motion_contract,
         intentional_pause_at_end: Boolean(s.intentional_pause_at_end),
@@ -570,6 +741,9 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
     if (!DIRECTOR_MODES.includes(u.mode)) {
       issues.push(`${u.owner} '${u.id}' has unknown mode '${u.mode}' (allowed: ${DIRECTOR_MODES.join(', ')})`);
     }
+    if (u.path_type && !PATH_TYPES.includes(u.path_type)) {
+      issues.push(`${u.owner} '${u.id}' has unknown path_type '${u.path_type}' (allowed: ${PATH_TYPES.join(', ')})`);
+    }
     if ((u.readable || u.mode === 'locked_closeup') && (Math.abs(u.from?.tilt_x || 0) > 0.1 || Math.abs(u.from?.tilt_y || 0) > 0.1)) {
       issues.push(`${u.owner} '${u.id}' starts a readable/locked beat while light_perspective tilt is non-zero!`);
     }
@@ -586,8 +760,8 @@ export function auditCameraPlan(plan, fps = 60, totalFrames = null) {
       );
     }
 
-    // Check optional pan_window / zoom_window bounds
-    for (const wKey of ['pan_window', 'zoom_window']) {
+    // Check optional pan_window / zoom_window / focus_window bounds
+    for (const wKey of ['pan_window', 'zoom_window', 'focus_window']) {
       if (u[wKey] !== undefined && u[wKey] !== null) {
         const win = u[wKey];
         const validWin = Array.isArray(win) && win.length === 2

@@ -43,9 +43,9 @@ Break every software canvas scene into **four independently controllable motion 
 
 ---
 
-## 2. Five Software Camera Modes & When to Use Each
+## 2. Eight Software Camera Modes & When to Use Each
 
-Every software camera segment in `camera_plan.json` MUST declare one of these five modes in `scripts/software_camera.mjs` and answer the **Three Continuous-Shot Questions** (`start_focus`, `motion_reveals`, `end_focus`):
+Every software camera segment in `camera_plan.json` MUST declare one of these eight modes in `scripts/software_camera.mjs` and answer the **Three Continuous-Shot Questions** (`start_focus`, `motion_reveals`, `end_focus`). Full trajectory catalog & copy-paste snippets live in [`camera_trajectories.md`](./camera_trajectories.md).
 
 | Mode | When to Use | Non-Negotiable Guardrail |
 | --- | --- | --- |
@@ -54,6 +54,9 @@ Every software camera segment in `camera_plan.json` MUST declare one of these fi
 | **`control_to_result`** *(操作端移向结果端)* | Left sidebar/control changes a setting while right canvas renders the result, or pulling out after a local edit to show global change. | Pan/recompose inside the **same continuous canvas** so the previous focus hands off to the next—never jump-reset camera position. |
 | **`locked_closeup`** *(固定近景看变化)* | Fine deletion, ripple splice, snapping, sorting, or layout reflow (e.g., WaveTrim's `7.30–11.78s` splice window). | **Lock critical boundary (`0 px/s`)** so the UI object itself owns 100% of the motion. *If a moving camera makes the target harder to track, always choose `locked_closeup`.* |
 | **`light_perspective`** *(轻透视展示空间)* | Multi-window stacks, layered cards, or spatial hierarchy where front/back depth must read. | **Return strictly to `0°` orthographic clarity** before reading small text, dragging handles, or comparing numbers. |
+| **`rack_focus_shift`** *(景深焦点转移)* | Shifting `focusPlane` blur depth smoothly between foreground overlay/dial and background timeline/waveform. | Static `from === to` camera racks stay hold-exempt; moving racks require `motion_contract`. |
+| **`match_cut_hop`** *(匹配跳切接力)* | Bridging distant regions/panels in `< 0.55s` along matched entry/exit velocity vectors. | Pair with `whip_pan` + `whip_snap` and finish onto a crisp readable hold (`0 px/s`). |
+| **`reveal_pullback`** *(全景揭晓回拉)* | Pulling or spiraling out from macro readout to reveal full workspace change or brand bar. | Use `scale_mode: "exponential"` + `spiral_pull` / `fast_open_long_settle` to avoid end-lag. |
 
 - **Flat UI vs. 3D Hardware Rule**: For flat software UI, capture the real running app at high DPI (`capture_dpr: 2.0`, `3840×2160` internal Retina store) and reframe cleanly with `software_camera.mjs`. Only launch Blender Cycles (`cycles_scene`) when physical 3D parallax, chamfer specular sweeps, or real depth occlusion are required.
 
@@ -62,8 +65,8 @@ Every software camera segment in `camera_plan.json` MUST declare one of these fi
 ## 3. Solving "Keyframe Braking" and "Everything Moving at Once"
 
 1. **Decouple Spatial Path from Speed Curve**:
-   - Paths: `linear`, `arc` (shallow lateral curve via `arc_offset`), or `catmull_rom` (C1-continuous multi-waypoint spline).
-   - Speeds: `asym_cruise` (gentle launch -> fluent mid-cruise -> deliberate settle), `precision_dock` (critically damped, **0 overshoot**), `linear` (constant audio/playhead clock), `hold` (`0 px/s`).
+   - Paths (8): `linear`, `arc`, `catmull_rom`, `s_curve`, `orbit_2d`, `l_dogleg`, `spiral_pull`, and `whip_pan` (see [`camera_trajectories.md`](./camera_trajectories.md)).
+   - Speeds: `apple_smooth`, `apple_keynote_settle`, `apple_snappy`, `apple_spring`, `asym_cruise`, `precision_dock`, `whip_snap`, `cinematic_breath`, `fast_open_long_settle`, `fluid_drift_chase_brake`, `linear`, `hold`.
    - Run `node scripts/software_camera.mjs --plan <camera_plan.json> --audit` to verify **zero unintended brake-to-zero junctions** (`braking_junctions: []`) across chained waypoints—only brake to zero when the viewer needs to read or land.
 2. **Object-Appropriate Physics**:
    - **Playhead**: Strict `1.0×` linear audio clock.
