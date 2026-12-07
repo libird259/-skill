@@ -37,6 +37,12 @@ except ImportError:
 
         __rmul__ = __mul__
 
+        def __neg__(self) -> "Vector":
+            return Vector((-self.x, -self.y, -self.z))
+
+        def __truediv__(self, scalar: float) -> "Vector":
+            return Vector((self.x / scalar, self.y / scalar, self.z / scalar))
+
         def __iter__(self):
             return iter((self.x, self.y, self.z))
 

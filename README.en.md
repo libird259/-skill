@@ -1,4 +1,4 @@
-# `apple-product-film` v3.3.0 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.3.1 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -72,9 +72,10 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 8. **v3.2.x Apple Optical Zoom, WWDC Spring Physics, 2.5D Depth & Guard Hardening ([`scripts/software_camera.mjs`](./scripts/software_camera.mjs))**
    - Defaults zoom interpolation to **optical exponential scale (`scale_mode: "exponential"`)**, adds analytical damped harmonic curves citing WWDC18 Session 803 & WWDC23 Session 10158 (`apple_keynote_settle`, `apple_smooth`, `apple_snappy`, `apple_spring`), explicit `zoom_window` or duration-proportional `stagger_ratio`, and `evaluateCameraParallax` 2.5D catchlight/parallax telemetry (strictly returning to `0° / 0 px/s` on holds);
    - Hardens `creative_brief_contract` to re-verify on-disk `available_assets` presence at QA time (explicitly bounding its scope vs. 1.0x human semantic review), and expands `plan.py` dependency exclusions for `.next`/`.nuxt`/`.vite`/`_site`/`_build`/`.turbo` plus project `exclude_dirs`.
-9. **v3.3.0 Expanded Software & 3D Camera Trajectory Library ([`references/camera_trajectories.md`](./references/camera_trajectories.md))**
+9. **v3.3.x Expanded Software & 3D Camera Trajectory Library + Engineering Hardening ([`references/camera_trajectories.md`](./references/camera_trajectories.md))**
    - **Software / 2.5D Engine (`scripts/software_camera.mjs`)**: Expands `PATH_TYPES` from 3 to **8** (adding `s_curve`, `orbit_2d`, `l_dogleg`, `spiral_pull`, and `whip_pan`), expands `DIRECTOR_MODES` from 5 to **8** (adding `rack_focus_shift`, `match_cut_hop`, and `reveal_pullback`), adds `whip_snap` & `cinematic_breath` speed curves, and introduces the `focusPlane` / `focus_window` Z-depth pull channel;
-   - **3D Hardware / Hybrid Engine (`scripts/blender/animation.py`)**: Adds **6 new 3D trajectories** (`turntable_orbit`, `crane_pedestal`, `macro_slider_parallax`, `spiral_reveal`, `rack_focus_static`, `dolly_zoom_push` with automated `cam_data.lens` keyframes & perspective distance matching) alongside `spline`, `shallow_arc`, and `linear_dolly`, with standalone pure-Python `eval_3d_camera_pose` evaluation.
+   - **3D Hardware / Hybrid Engine (`scripts/blender/animation.py`)**: Adds **6 new 3D trajectories** (`turntable_orbit`, `crane_pedestal`, `macro_slider_parallax`, `spiral_reveal`, `rack_focus_static`, `dolly_zoom_push` with automated `cam_data.lens` keyframes & perspective distance matching) alongside `spline`, `shallow_arc`, and `linear_dolly`, with standalone pure-Python `eval_3d_camera_pose` evaluation;
+   - **v3.3.1 Hardening**: Replaces hardcoded personal leak patterns in `film.py` with generic host-path detection + gitignored `leak_patterns.txt`, switches `plan.py` BFS to `collections.deque` + missing-Node audit warning, vectorizes `_phase_corr_shift` with NumPy, tightens `max_corr_with_lag` to `step=1`, shapes `_decode_video_window_rgb` output explicitly, and clarifies skipped short-clip windows in Gate 11.
 
 ---
 

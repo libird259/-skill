@@ -51,8 +51,21 @@ import assemble_edit as edit_mod  # noqa: E402
 import verify_master_mp4 as qa_mod  # noqa: E402
 
 CORE_LEAK_RE = re.compile(
-    r"(C:\\Users\\libird|d:\\gemini|D:/gemini|fan_ppt|apple_flagship|clears_phone_x684|clears_oled_y370|keycap_bottom_out|phone_touch_g3)"
+    r"([A-Za-z]:\\+Users\\+[^\\\s\"'`<>]+|/Users/[^/\s\"'`<>]+|/home/[^/\s\"'`<>]+)"
 )
+
+
+def _load_leak_regexes() -> list[re.Pattern]:
+    """Build portability leak patterns from generic host-path regex plus optional gitignored sidecar file."""
+    patterns = [CORE_LEAK_RE]
+    env_p = os.environ.get("APF_LEAK_PATTERNS_FILE", "").strip()
+    extra_file = Path(env_p) if env_p else (SKILL_ROOT / "leak_patterns.txt")
+    if extra_file.is_file():
+        for raw_line in extra_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if line and not line.startswith("#"):
+                patterns.append(re.compile(line))
+    return patterns
 
 
 def load_plan(project: Path, out_dir: Path, recompile: bool = True) -> dict:
@@ -174,6 +187,11 @@ def import_native_capture(plan: dict, out_dir: Path, shot: dict) -> dict:
                 f"native_capture '{shot['id']}' failed CFR/PTS stability check "
                 f"(is_cfr={is_cfr}, r_frame_rate={v.get('r_frame_rate')}, avg_frame_rate={v.get('avg_frame_rate')}, "
                 f"max_pts_jitter_ms={max_pts_jitter_ms}ms > 8.0ms)."
+            )
+        if is_cfr and 2.0 < max_pts_jitter_ms <= 8.0:
+            print(
+                f"[capture][WARN] native_capture '{shot['id']}' has mild source PTS jitter "
+                f"({max_pts_jitter_ms}ms); normalizing onto strict {fps}fps frame clock via ffmpeg."
             )
         exp_src_fps = float(shot.get("expected_source_fps", fps))
         if not shot.get("allow_fps_resample", False) and abs(avg_fps - exp_src_fps) > 1.0:
@@ -784,16 +802,18 @@ def run_install(dest: Path, force: bool) -> None:
         shutil.rmtree(target)
 
     skip_dirs = {"__pycache__", ".git", "build", "out", "dist", "node_modules"}
+    skip_files = {"leak_patterns.txt"}
 
     def ignore_fn(_src, names):
         out = []
         for n in names:
-            if n in skip_dirs or n.endswith(".pyc") or n.startswith(".chrome_") or n.startswith(".cdp_60fps_"):
+            if n in skip_dirs or n in skip_files or n.endswith(".pyc") or n.startswith(".chrome_") or n.startswith(".cdp_60fps_"):
                 out.append(n)
         return out
 
     shutil.copytree(SKILL_ROOT, target, ignore=ignore_fn)
 
+    leak_regexes = _load_leak_regexes()
     leaks = []
     for p in target.rglob("*"):
         if not p.is_file() or "examples" in p.parts:
@@ -803,18 +823,19 @@ def run_install(dest: Path, force: bool) -> None:
         if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".glb", ".wav", ".mp4", ".exr"):
             continue
         txt = p.read_text(encoding="utf-8", errors="ignore")
-        for m in CORE_LEAK_RE.finditer(txt):
-            leaks.append(f"{p.relative_to(target)}: {m.group(0)}")
+        for pat in leak_regexes:
+            for m in pat.finditer(txt):
+                leaks.append(f"{p.relative_to(target)}: {m.group(0)}")
     if leaks:
         raise RuntimeError("Portability leak check FAILED:\n  " + "\n  ".join(leaks))
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.3.0 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v3.3.1 -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.3.0 Unified Public CLI")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.3.1 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[

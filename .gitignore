@@ -10,3 +10,4 @@ dist/
 *.blend1
 *.tmp
 node_modules/
+leak_patterns.txt

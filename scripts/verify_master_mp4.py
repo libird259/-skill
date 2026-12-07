@@ -54,14 +54,16 @@ def _get_toolchain() -> dict:
     return _TC_CACHE
 
 
-def _decode_video_window_rgb(ffmpeg: str, mp4: Path, start_sec: float, count: int) -> np.ndarray:
-    """Decode `count` consecutive full-HD RGB24 frames starting at `start_sec`."""
+def _decode_video_window_rgb(ffmpeg: str, mp4: Path, start_sec: float, count: int, width: int = 1920, height: int = 1080) -> np.ndarray:
+    """Decode `count` consecutive RGB24 frames starting at `start_sec`, returning shape `(actual_n, height, width, 3)`."""
     raw = subprocess.check_output([
         ffmpeg, "-v", "error", "-ss", f"{start_sec:.5f}", "-i", str(mp4),
         "-vframes", str(count), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
     ])
-    # Infer frame dimensions via ffprobe if non-1080p, defaulting to 1920x1080
-    return np.frombuffer(raw, dtype=np.uint8)
+    frame_bytes = int(height) * int(width) * 3
+    buf = np.frombuffer(raw, dtype=np.uint8)
+    actual_n = len(buf) // frame_bytes if frame_bytes > 0 else 0
+    return buf[: actual_n * frame_bytes].reshape(actual_n, int(height), int(width), 3)
 
 
 def _phase_corr_shift(ref_gray: np.ndarray, cur_gray: np.ndarray, max_shift: int = 28) -> tuple[int, int]:
@@ -78,16 +80,15 @@ def _phase_corr_shift(ref_gray: np.ndarray, cur_gray: np.ndarray, max_shift: int
     cps = np.where(denom > 1e-8, cps / np.maximum(denom, 1e-8), 0.0)
     corr = np.fft.irfft2(cps, s=r.shape)
     h, w = corr.shape
-    # Restrict search strictly to [-max_shift, +max_shift]
-    best_val = -1e9
-    best_dy, best_dx = 0, 0
-    for dy in range(-min(max_shift, h // 4), min(max_shift, h // 4) + 1):
-        row = corr[dy % h]
-        for dx in range(-min(max_shift, w // 4), min(max_shift, w // 4) + 1):
-            val = float(row[dx % w])
-            if val > best_val:
-                best_val = val
-                best_dy, best_dx = dy, dx
+    # Restrict search strictly to [-max_shift, +max_shift] using vectorized NumPy slicing
+    lim_y = min(max_shift, h // 4)
+    lim_x = min(max_shift, w // 4)
+    ys = np.arange(-lim_y, lim_y + 1)
+    xs = np.arange(-lim_x, lim_x + 1)
+    sub = corr[np.ix_(ys % h, xs % w)]
+    flat = int(np.argmax(sub))
+    best_dy = int(ys[flat // sub.shape[1]])
+    best_dx = int(xs[flat % sub.shape[1]])
     # Sign convention: positive (dy, dx) means cur shifted by (-dy, -dx) relative to ref; rolling cur by (+dy, +dx) aligns it to ref
     return best_dy, best_dx
 
@@ -202,7 +203,7 @@ def band_rms_db(mono: np.ndarray, sr: int, lo_hz: float, hi_hz: float) -> float:
     return round(float(20.0 * math.log10(max(val, 1e-12))), 2)
 
 
-def max_corr_with_lag(a: np.ndarray, b: np.ndarray, max_lag: int = 240, step: int = 4) -> tuple[float, int]:
+def max_corr_with_lag(a: np.ndarray, b: np.ndarray, max_lag: int = 240, step: int = 1) -> tuple[float, int]:
     n = min(len(a), len(b))
     if n < max_lag * 2 + 1000:
         return 0.0, 0
@@ -520,7 +521,7 @@ def run_qa(
             ds = 4
             m_12k = master_st.mean(axis=1)[::ds]
             r_12k = mw_ref.mean(axis=1)[::ds]
-            corr_mp, lag_mp = max_corr_with_lag(r_12k, m_12k, max_lag=240, step=4)
+            corr_mp, lag_mp = max_corr_with_lag(r_12k, m_12k, max_lag=240, step=1)
             lag_mp_ms = round(lag_mp / (sr / ds) * 1000.0, 2)
             b_errs = []
             if corr_mp < 0.90:
@@ -544,7 +545,7 @@ def run_qa(
         win_t1 = 7.40 if exp_sec >= 7.5 else round(exp_sec * 0.90, 2)
         w0 = min(len(m_12k), int(win_t0 * (sr // ds)))
         w1 = min(len(m_12k), len(b_12k), int(win_t1 * (sr // ds)))
-        corr_master_bgm, lag_mb = max_corr_with_lag(b_12k[w0:w1], m_12k[w0:w1], max_lag=240, step=4)
+        corr_master_bgm, lag_mb = max_corr_with_lag(b_12k[w0:w1], m_12k[w0:w1], max_lag=240, step=1)
         lag_mb_ms = round(lag_mb / (sr / ds) * 1000.0, 2)
 
         bgm_cfg = ed["audio"]["bgm"]
@@ -553,7 +554,7 @@ def run_qa(
         if bgm_src and bgm_src.exists():
             raw_ref = mix_mod.decode_bgm_stereo(ffmpeg, bgm_src, float(bgm_cfg.get("offset_sec", 0.0)), exp_samples, sr)
             r_12k = raw_ref.mean(axis=1)[::ds]
-            corr_stem_src, _ = max_corr_with_lag(r_12k[w0:w1], b_12k[w0:w1], max_lag=240, step=4)
+            corr_stem_src, _ = max_corr_with_lag(r_12k[w0:w1], b_12k[w0:w1], max_lag=240, step=1)
 
         b_errs = []
         if corr_master_bgm < 0.72:
@@ -1026,19 +1027,29 @@ def run_qa(
             sm = extract_frames_to_dict(ffmpeg, master_mp4, [stag_ef], loc_dir, f"{case_label}_rhythm")
             stag_png = str(sm[stag_ef]) if stag_ef in sm else None
 
-        stag_review = (win_len >= 18 and bool(cand_windows) and min_win_mad < 0.18)
+        has_stag_window = (win_len >= 18 and bool(cand_windows))
+        stag_review = (has_stag_window and min_win_mad < 0.18)
+        full_mean_mad = round(float(np.mean(mads15)) if mads15 else 0.0, 3)
+        if not has_stag_window:
+            stag_msg = (
+                f"Skipped rhythm stagnation window check (<18 non-hold 15fps frames evaluated; "
+                f"full-film mean MAD={round(full_mean_mad, 2)})."
+            )
+        elif stag_review:
+            stag_msg = f"Detected unintended stagnation plateau ({stag_t0:.2f}-{stag_t1:.2f}s, mean MAD={min_win_mad} < 0.18) at edit f{stag_ef}; human pacing review needed."
+        else:
+            stag_msg = f"Lowest non-hold 1.5s motion window mean MAD={min_win_mad} (>= 0.18 floor; full-film mean={round(full_mean_mad, 2)})."
         add_gate(
             "rhythm_stagnation_check",
             "REVIEW" if stag_review else "PASS",
-            f"Lowest non-hold 1.5s motion window mean MAD={min_win_mad} (>= 0.18 floor; full-film mean={round(float(np.mean(mads15)) if mads15 else 0.0, 2)})."
-            if not stag_review
-            else f"Detected unintended stagnation plateau ({stag_t0:.2f}-{stag_t1:.2f}s, mean MAD={min_win_mad} < 0.18) at edit f{stag_ef}; human pacing review needed.",
+            stag_msg,
             {
                 "sample_fps": 15,
+                "stagnation_window_evaluated": has_stag_window,
                 "excluded_intentional_holds_sec": hold_ranges,
                 "window_sec": [stag_t0, stag_t1],
                 "min_1.5s_window_mean_mad": min_win_mad,
-                "full_film_mean_mad": round(float(np.mean(mads15)) if mads15 else 0.0, 3),
+                "full_film_mean_mad": full_mean_mad,
                 "locating_frame": stag_ef,
                 "locating_time_sec": stag_mid_sec,
                 "locating_png": stag_png,
@@ -1310,9 +1321,8 @@ def run_qa(
                                 mw_times.append(ss)
 
                 # Decoded MP4 ROI-aligned cadence check
-                raw_buf = _decode_video_window_rgb(ffmpeg, master_mp4, ss, n_f)
-                actual_n = len(raw_buf) // (exp_h * exp_w * 3)
-                frames_arr = raw_buf[: actual_n * exp_h * exp_w * 3].reshape(actual_n, exp_h, exp_w, 3)
+                frames_arr = _decode_video_window_rgb(ffmpeg, master_mp4, ss, n_f, width=exp_w, height=exp_h)
+                actual_n = int(frames_arr.shape[0])
                 diffs, shifts = _aligned_roi_diffs(frames_arr, roi, align_roi=align_roi)
                 active_flags = [d > min_diff for d in diffs]
                 active_cnt = sum(1 for a in active_flags if a)
@@ -1411,9 +1421,8 @@ def run_qa(
                 t0 = float(tc_cfg.get("start_sec", 0.0))
                 t1 = float(tc_cfg.get("end_sec", exp_sec))
                 n_cnt = max(2, int(round((t1 - t0) * fps)) + 1)
-                raw_buf = _decode_video_window_rgb(ffmpeg, master_mp4, t0, n_cnt)
-                actual_n = len(raw_buf) // (exp_h * exp_w * 3)
-                frames_arr = raw_buf[: actual_n * exp_h * exp_w * 3].reshape(actual_n, exp_h, exp_w, 3).astype(np.float32)
+                frames_arr = _decode_video_window_rgb(ffmpeg, master_mp4, t0, n_cnt, width=exp_w, height=exp_h).astype(np.float32)
+                actual_n = int(frames_arr.shape[0])
 
                 roi_t = tc_cfg.get("roi", [0, 0, exp_w, exp_h])
                 rx, ry, rw, rh = [int(v) for v in roi_t]
