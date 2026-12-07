@@ -1,4 +1,4 @@
-# `apple-product-film` v3.3.1 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.3.2 — Unified 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -75,7 +75,7 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 9. **v3.3.x Expanded Software & 3D Camera Trajectory Library + Engineering Hardening ([`references/camera_trajectories.md`](./references/camera_trajectories.md))**
    - **Software / 2.5D Engine (`scripts/software_camera.mjs`)**: Expands `PATH_TYPES` from 3 to **8** (adding `s_curve`, `orbit_2d`, `l_dogleg`, `spiral_pull`, and `whip_pan`), expands `DIRECTOR_MODES` from 5 to **8** (adding `rack_focus_shift`, `match_cut_hop`, and `reveal_pullback`), adds `whip_snap` & `cinematic_breath` speed curves, and introduces the `focusPlane` / `focus_window` Z-depth pull channel;
    - **3D Hardware / Hybrid Engine (`scripts/blender/animation.py`)**: Adds **6 new 3D trajectories** (`turntable_orbit`, `crane_pedestal`, `macro_slider_parallax`, `spiral_reveal`, `rack_focus_static`, `dolly_zoom_push` with automated `cam_data.lens` keyframes & perspective distance matching) alongside `spline`, `shallow_arc`, and `linear_dolly`, with standalone pure-Python `eval_3d_camera_pose` evaluation;
-   - **v3.3.1 Hardening**: Replaces hardcoded personal leak patterns in `film.py` with generic host-path detection + gitignored `leak_patterns.txt`, switches `plan.py` BFS to `collections.deque` + missing-Node audit warning, vectorizes `_phase_corr_shift` with NumPy, tightens `max_corr_with_lag` to `step=1`, shapes `_decode_video_window_rgb` output explicitly, and clarifies skipped short-clip windows in Gate 11.
+   - **v3.3.1–v3.3.2 Hardening & Bug Fixes**: Safe temp-staged atomic `install --force` with self-overwrite guard; shared `resolve_initial_lens_mm` + separate non-animated `Studio_AimTarget` for `rack_focus_static`; `stagger_ratio` honored inside `catmull_rom` `via` splines; strict stream dimension check in `_decode_video_window_rgb`; complete 13-case verification with explicit `SKIPPED` tracking and `--allow-partial` in `run_v31_falsepass_suite.py`; `numpy` added to `requirements.lock`.
 
 ---
 
@@ -134,7 +134,7 @@ python scripts/film.py qa            --project examples/fan/film.json --out buil
 # Original 12-case 8s fan regression suite (verifies 100% backwards compatibility)
 python scripts/run_qa_suite.py --build build/fan_run --project examples/fan/film.json --out build/qa_suite_fan
 
-# v3.1 9-case false-pass & native_capture suite (20Hz/30Hz moving phone, 60Hz+1Hz, +3dB boost, 5.96s C1, native_capture, 4K mislabeled as 1080p + missing BT.709 tags)
+# 13-case false-pass & native_capture regression suite (fails if Case 03 missing unless --allow-partial)
 python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out build/qa_suite_v31
 ```
 

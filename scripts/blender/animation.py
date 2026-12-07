@@ -168,6 +168,11 @@ def eval_3d_speed(profile: str, u: float, cam_spec: dict | None = None) -> float
     return _smootherstep(u)
 
 
+def resolve_initial_lens_mm(cam_spec: dict) -> float:
+    """Resolve starting focal length cleanly whether a shot specifies lens_start, lens_mm, or neither."""
+    return max(10.0, float(cam_spec.get("lens_start", cam_spec.get("lens_mm", 50.0))))
+
+
 def eval_3d_camera_pose(cam_spec: dict, u: float) -> tuple[tuple[float, float, float], tuple[float, float, float], float]:
     """Evaluate 3D camera `(pos_xyz, target_xyz, lens_mm)` at normalized progress `u` across all 9 trajectories."""
     traj = cam_spec.get("trajectory", "spline")
@@ -178,7 +183,7 @@ def eval_3d_camera_pose(cam_spec: dict, u: float) -> tuple[tuple[float, float, f
     mid_p = cam_spec.get("mid_location")
     mid_t = cam_spec.get("mid_target")
     arc_y = float(cam_spec.get("arc_offset_y", 0.0))
-    base_lens = float(cam_spec.get("lens_mm", 50.0))
+    base_lens = resolve_initial_lens_mm(cam_spec)
     lens_mm = base_lens
     prof = cam_spec.get("speed_profile")
 
@@ -287,10 +292,10 @@ def _set_bezier_handles(fcurves):
 
 
 def setup_camera_and_dof(scene, shot: dict) -> tuple[bpy.types.Object, bpy.types.Object]:
-    """Create camera with cubic-spline trajectory + animated DOF FocusTarget empty."""
+    """Create camera with 3D trajectory + animated DOF FocusTarget empty."""
     cam_spec = shot["camera"]
     cam_data = bpy.data.cameras.new("StudioCamera")
-    cam_data.lens = float(cam_spec["lens_mm"])
+    cam_data.lens = resolve_initial_lens_mm(cam_spec)
     cam_data.sensor_width = float(cam_spec.get("sensor_width_mm", 36.0))
     cam_data.clip_start = 0.005
     cam_data.clip_end = 50.0
@@ -304,9 +309,20 @@ def setup_camera_and_dof(scene, shot: dict) -> tuple[bpy.types.Object, bpy.types
     focus_empty.empty_display_size = 0.006
     scene.collection.objects.link(focus_empty)
 
-    # Track-to constraint keeps lens aimed smoothly at FocusTarget even at sub-frames!
+    # Decouple camera aim from DOF focus sweep on rack_focus_static so framing stays locked!
+    if cam_spec.get("trajectory") == "rack_focus_static":
+        aim_empty = bpy.data.objects.new("Studio_AimTarget", None)
+        aim_empty.empty_display_type = "PLAIN_AXES"
+        aim_empty.empty_display_size = 0.01
+        aim_empty.location = Vector(cam_spec.get("aim_target", cam_spec["start_target"]))
+        scene.collection.objects.link(aim_empty)
+        track_target = aim_empty
+    else:
+        track_target = focus_empty
+
+    # Track-to constraint keeps lens aimed smoothly at target even at sub-frames!
     track = cam.constraints.new("TRACK_TO")
-    track.target = focus_empty
+    track.target = track_target
     track.track_axis = "TRACK_NEGATIVE_Z"
     track.up_axis = "UP_Y"
 

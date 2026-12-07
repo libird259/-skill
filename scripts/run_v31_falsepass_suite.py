@@ -1,13 +1,9 @@
 #!/usr/bin/env python3
-"""v3.1 Extended Regression Suite: False-Pass Traps, Intent-Aware Duration & Native Capture Smoke Test.
+"""v3.1 Extended Regression Suite (13 cases): False-Pass Traps, Intent-Aware Duration & Native Capture Smoke Test.
 
-Tests 6 self-contained scenarios (ZERO Blender, ZERO external paths):
-  1. 01_bad_60fps_video_20hz_moving_phone  -> FAIL   (60fps moving phone with 3x-repeated 20Hz inner screen)
-  2. 02_good_60hz_playhead_plus_1hz_num    -> PASS   (60Hz smooth playhead + 1Hz numeric readout)
-  3. 03_bad_wavetrim_after_plus_3db        -> FAIL   (WaveTrim After-cut audio secretly boosted +3.0 dB)
-  4. 04_good_c1_5_96s_continuous_reveal    -> PASS   (5.96s C1 shot with declared continuous_reveal intent)
-  5. 05_review_undeclared_long_shot        -> REVIEW (5.96s shot with undeclared standard intent -> REVIEW + locating PNG)
-  6. 06_good_native_capture_import         -> PASS   (real native_capture MP4 import -> timestamp/CFR/AV-sync audit -> QA PASS)
+In full mode (default), ALL 13 `EXPECTED_CASE_IDS` must execute and match expected status; missing or skipped
+cases exit non-zero so partial runs can never report false completeness. Pass `--allow-partial` only for
+explicit smoke runs where Case 03 (`--wavetrim-build`) is intentionally omitted (explicitly logged as SKIPPED).
 """
 from __future__ import annotations
 from pathlib import Path
@@ -28,6 +24,23 @@ import detect_toolchain  # noqa: E402
 import plan as plan_mod  # noqa: E402
 import film as film_mod  # noqa: E402
 import verify_master_mp4 as qa_mod  # noqa: E402
+
+
+EXPECTED_CASE_IDS = (
+    "01_bad_60fps_video_20hz_moving_phone",
+    "02_good_60hz_playhead_plus_1hz_numeric",
+    "03_bad_wavetrim_after_plus_3db",
+    "04_good_c1_5_96s_continuous_reveal",
+    "05_review_undeclared_long_shot",
+    "06_good_native_capture_mp4_import",
+    "07_bad_60fps_video_30hz_moving_phone",
+    "08_bad_native_capture_fps_av_drift",
+    "09_bad_4k_mislabeled_1080p_missing_bt709",
+    "10_web_dependency_cache_invalidation",
+    "11_curved_zoom_window_and_trajectory",
+    "12_motion_contract_5_case_matrix",
+    "13_creative_brief_4_approaches_and_stale_asset",
+)
 
 
 def _write_wav(path: Path, stereo: np.ndarray, sr: int = 48000) -> None:
@@ -79,7 +92,7 @@ def _build_minimal_project(proj_dir: Path, build_dir: Path, film_doc: dict, fram
     return p
 
 
-def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
+def run_v31_suite(wavetrim_build: Path | None, out_root: Path, allow_partial: bool = False) -> dict:
     os.environ["APF_DISABLE_BLENDER"] = "1"
     tc = detect_toolchain.collect_report(include_blender=False, track="software")
     ffmpeg = tc["ffmpeg"]["executable"]
@@ -314,11 +327,20 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path) -> dict:
         r3 = qa_mod.run_qa(out_dir=c3_dir, report_dir=reports_dir, case_label="v31_03_bad_after_plus_3db", save_locating_frames=False)
         g15 = next(g for g in r3["gates"] if g["gate_id"] == "same_gain_before_after_audit")
         results["03_bad_wavetrim_after_plus_3db"] = {
+            "status": "RAN",
             "expected": "FAIL",
             "actual": r3["overall_status"],
             "matched": (r3["overall_status"] == "FAIL" and g15["status"] == "FAIL"),
             "same_gain_summary": g15["summary"],
             "pair_0": g15["evidence"]["pairs"][0],
+        }
+    else:
+        results["03_bad_wavetrim_after_plus_3db"] = {
+            "status": "SKIPPED",
+            "expected": "FAIL",
+            "actual": "SKIPPED",
+            "matched": False,
+            "reason": "WaveTrim build/master MP4 not provided via --wavetrim-build",
         }
 
     # ------------------------------------------------------------------
@@ -975,24 +997,52 @@ window.__FILM_SET_FRAME__ = async () => {
         "subchecks": {"all_4_valid": st_ok, "unexecutable": st_unexec, "stale_asset": st_stale, "too_few": st_few},
     }
 
-    all_ok = all(v["matched"] for v in results.values())
-    summary = {"all_cases_matched_expected": all_ok, "cases": results}
+    ran_cases = [cid for cid in EXPECTED_CASE_IDS if cid in results and results[cid].get("status") != "SKIPPED"]
+    skipped_cases = [cid for cid in EXPECTED_CASE_IDS if cid in results and results[cid].get("status") == "SKIPPED"]
+    missing_cases = [cid for cid in EXPECTED_CASE_IDS if cid not in results]
+
+    ran_ok = all(results[cid]["matched"] for cid in ran_cases)
+    all_ok = ran_ok and (len(skipped_cases) == 0) and (len(missing_cases) == 0) and (len(results) == len(EXPECTED_CASE_IDS))
+    summary = {
+        "allow_partial": bool(allow_partial),
+        "expected_case_count": len(EXPECTED_CASE_IDS),
+        "ran_case_count": len(ran_cases),
+        "skipped_cases": skipped_cases,
+        "missing_cases": missing_cases,
+        "all_ran_cases_matched": ran_ok,
+        "all_cases_matched_expected": all_ok,
+        "cases": results,
+    }
     (out_root / "v31_falsepass_suite_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
-    print("\n=== v3.1 FALSE-PASS & NATIVE-CAPTURE SUITE SUMMARY ===")
-    for k, v in results.items():
-        print(f"  {'OK  ' if v['matched'] else 'FAIL'} | {k:40s} | expected={v['expected']:6s} actual={v['actual']:6s}")
+    print(f"\n=== v3.1 FALSE-PASS & NATIVE-CAPTURE SUITE SUMMARY ({len(ran_cases)}/{len(EXPECTED_CASE_IDS)} ran) ===")
+    for cid in EXPECTED_CASE_IDS:
+        v = results.get(cid)
+        if not v:
+            print(f"  MISS | {cid:45s} | missing")
+        elif v.get("status") == "SKIPPED":
+            print(f"  SKIP | {cid:45s} | expected={v['expected']:8s} actual=SKIPPED ({v.get('reason', '')})")
+        else:
+            print(f"  {'OK  ' if v['matched'] else 'FAIL'} | {cid:45s} | expected={v['expected']:8s} actual={v['actual']:8s}")
+    if skipped_cases:
+        print("SKIPPED_CASES:", skipped_cases)
+    if missing_cases:
+        print("MISSING_CASES:", missing_cases)
     print("ALL_V31_CASES_MATCHED:", all_ok)
-    if not all_ok:
+    if allow_partial:
+        if not ran_ok or missing_cases:
+            sys.exit(1)
+    elif not all_ok:
         sys.exit(1)
     return summary
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Run v3.1 False-Pass (20Hz screen, +3dB gain) & Native-Capture Regression Suite")
-    ap.add_argument("--wavetrim-build", type=Path, default=None, help="WaveTrim build dir for +3dB counterexample")
+    ap = argparse.ArgumentParser(description="Run 13-Case False-Pass (20Hz screen, +3dB gain) & Native-Capture Regression Suite")
+    ap.add_argument("--wavetrim-build", type=Path, default=None, help="WaveTrim build dir for Case 03 +3dB counterexample")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--allow-partial", action="store_true", help="Permit omitting Case 03 when --wavetrim-build is absent (marks Case 03 SKIPPED and reports ran_ok)")
     args = ap.parse_args()
-    run_v31_suite(args.wavetrim_build, args.out)
+    run_v31_suite(args.wavetrim_build, args.out, allow_partial=args.allow_partial)
 
 
 if __name__ == "__main__":
