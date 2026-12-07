@@ -20,6 +20,8 @@ One optical & physical vocabulary shared across **2D/2.5D Software (`scripts/sof
 | **`whip_pan`** | High-velocity lateral throw with subtle mid-flight zoom breather | `whip_arc`, `whip_zoom_dip` *(default `0.08`)* | Fast `match_cut_hop` bridging distant regions in `< 0.55s` |
 
 > All scale transitions default to **optical exponential interpolation** (`scale_mode: "exponential"`: $s(p) = s_0 \cdot (s_1/s_0)^p$) so macro push-ins and wide pullbacks feel uniform to human vision.
+> - **Proportional axis staggering (`stagger_ratio`)**: When neither `pan_window` nor `zoom_window` is hardcoded, setting `stagger_ratio: r` (clamped `[0, 0.25]`) finishes zoom first over normalized timeline `[0, 1 - r]` while starting pan slightly later over `[0.25r, 1]` so zoom and translation never brake mechanically on the same frame.
+> - **Log-scale `catmull_rom` splines**: Multi-stop `via` splines interpolate `log(scale)` with centripetal Catmull-Rom; for sharply non-monotone `scale` values across intermediate `via` stops, set monotonic intermediate scales or override with an explicit `zoom_window` to prevent zoom overshoot.
 
 ---
 

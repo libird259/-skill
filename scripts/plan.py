@@ -9,6 +9,7 @@ Supports three first-class shot sources on ONE shared 60/1 fps / 48 kHz (800 sam
 Old v3.0 `film.json` files (such as `examples/fan/film.json`) compile unchanged with 100% compatibility.
 """
 from __future__ import annotations
+from collections import deque
 from pathlib import Path
 import argparse
 import hashlib
@@ -195,14 +196,14 @@ def _collect_dependency_digests(
     """Deterministically resolve and digest frontend + capture-script + explicit dependencies."""
     excl = {p.resolve() for p in (exclude_files or set())}
     visited: set[Path] = set()
-    queue: list[Path] = [p.resolve() for p in entry_files if p.exists() and p.is_file()]
+    queue: deque[Path] = deque(p.resolve() for p in entry_files if p.exists() and p.is_file())
     explicit_resolved = _expand_explicit_deps(explicit_patterns, project_root, out_dir, extra_excluded_dirs)
     for ep in explicit_resolved:
         queue.append(ep)
 
     collected: dict[str, str] = {}
     while queue:
-        cur = queue.pop(0).resolve()
+        cur = queue.popleft().resolve()
         if cur in visited or _is_ignored_dep_path(cur, project_root, out_dir, extra_excluded_dirs):
             continue
         visited.add(cur)
@@ -221,6 +222,8 @@ def _audit_camera_plan_file(cp_path: Path, fps: int, dur: int) -> dict | None:
     node = shutil.which("node")
     cam_script = SCRIPT_DIR / "software_camera.mjs"
     if not node or not cam_script.exists():
+        reason = "node runtime not found on PATH" if not node else f"missing {cam_script.name}"
+        print(f"[plan][WARN] Skipping camera_plan audit for {cp_path.name}: {reason}.")
         return None
     proc = subprocess.run(
         [node, str(cam_script), "--plan", str(cp_path), "--fps", str(fps), "--frames", str(dur), "--audit"],
@@ -238,7 +241,8 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
     project_root = film_path.parent
     film = json.loads(film_path.read_text(encoding="utf-8"))
 
-    schema_ver = str(film.get("schema_version", ""))
+    # schema_version '3.0': legacy hardware/hybrid contract; '3.1': adds native_capture, web_capture, qa_declarations, creative_brief_path, and exclude_dirs
+    schema_ver = str(film.get("schema_version", "")).strip()
     if schema_ver not in ("3.0", "3.1"):
         raise ValueError(f"Unsupported film schema_version: {schema_ver!r} (expected '3.0' or '3.1')")
     fps = int(film["fps"])
@@ -255,7 +259,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         if not p_file.exists():
             raise FileNotFoundError(f"Product spec '{pid}' not found: {p_file}")
         p_data = json.loads(p_file.read_text(encoding="utf-8"))
-        if str(p_data.get("schema_version", "")) not in ("3.0", "3.1"):
+        if str(p_data.get("schema_version", "")).strip() not in ("3.0", "3.1"):
             raise ValueError(f"Product '{pid}' schema_version must be '3.0' or '3.1'")
         model_file = (p_file.parent / p_data["model_path"]).resolve()
         if not model_file.exists():
