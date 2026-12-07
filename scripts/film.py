@@ -828,6 +828,9 @@ def run_install(dest: Path, force: bool) -> None:
     tmp_dir = Path(tempfile.mkdtemp(prefix=".apf_install_stage_", dir=str(dest_dir)))
     stage_target = tmp_dir / "apple-product-film"
     backup_target = tmp_dir / "_old_backup"
+    had_existing = False
+    swapped_new = False
+    restored_old = False
     try:
         shutil.copytree(src_root, stage_target, ignore=ignore_fn)
 
@@ -852,20 +855,38 @@ def run_install(dest: Path, force: bool) -> None:
             target.rename(backup_target)
         try:
             stage_target.rename(target)
-        except Exception:
-            if had_existing and backup_target.exists() and not target.exists():
-                backup_target.rename(target)
+            swapped_new = True
+        except Exception as swap_err:
+            if had_existing and backup_target.exists():
+                if not target.exists():
+                    try:
+                        backup_target.rename(target)
+                        restored_old = True
+                    except Exception as restore_err:
+                        raise RuntimeError(
+                            f"Install swap failed ({swap_err}) and restoring previous installation failed ({restore_err}). "
+                            f"Previous installation backup is preserved at: {backup_target.resolve()}"
+                        ) from restore_err
+                else:
+                    raise RuntimeError(
+                        f"Install swap failed ({swap_err}) and target path is now occupied ({target}). "
+                        f"Previous installation backup is preserved at: {backup_target.resolve()}"
+                    ) from swap_err
             raise
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        # Preserve backup_target whenever an existing install was moved out and neither swapped nor restored.
+        if not had_existing or swapped_new or restored_old:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        elif stage_target.exists():
+            shutil.rmtree(stage_target, ignore_errors=True)
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.3.2 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v3.3.3 -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.3.2 Unified Public CLI")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.3.3 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[
