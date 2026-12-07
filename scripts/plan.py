@@ -14,6 +14,7 @@ from pathlib import Path
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ EXCLUDED_DIR_NAMES = {
 }
 EXCLUDED_PREFIXES = (".chrome_", ".cdp_60fps_")
 EXCLUDED_FILE_NAMES = {"edit-plan.json", "render_metrics.json"}
+ALLOWED_MOTION_CADENCES = ("continuous_60hz", "periodic_1hz")
 ASSET_EXT_RE = r"(?:css|js|mjs|cjs|json|svg|png|jpe?g|webp|gif|avif|woff2?|ttf|otf|eot|wav|mp3|ogg|flac|m4a|mp4|webm)"
 HTML_ATTR_RE = re.compile(r"""(?:href|xlink:href|src|poster|data)\s*=\s*["']([^"'\n]+)["']""", re.IGNORECASE)
 CSS_URL_RE = re.compile(r"""url\(\s*["']?([^"')\s\n]+)["']?\s*\)""", re.IGNORECASE)
@@ -543,6 +545,8 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             src_video_rel = None
             src_video_sha = None
             src_seq_rel = None
+            src_seq_sha = None
+            src_seq_files: list[dict] = []
             if shot.get("source_video"):
                 sv = (project_root / shot["source_video"]).resolve()
                 if not sv.exists():
@@ -554,6 +558,18 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 if not sd.exists():
                     raise FileNotFoundError(f"native_capture shot '{sid}' source_sequence_dir missing: {sd}")
                 src_seq_rel = rel_posix(sd, project_root)
+                pat = shot.get("source_pattern", "frame_%04d.png")
+                exp_src_fps = float(shot.get("expected_source_fps", fps))
+                need_n = max(dur, int(math.ceil(dur * exp_src_fps / max(fps, 1))))
+                if "%" in pat:
+                    for idx in range(1, need_n + 1):
+                        fp = sd / (pat % idx)
+                        if fp.is_file():
+                            src_seq_files.append({"name": fp.name, "sha256": sha256_file(fp)})
+                if not src_seq_files:
+                    for fp in sorted(p for p in sd.iterdir() if p.is_file()):
+                        src_seq_files.append({"name": fp.name, "sha256": sha256_file(fp)})
+                src_seq_sha = sha256_obj(src_seq_files)
             else:
                 raise ValueError(f"native_capture shot '{sid}' must specify 'source_video' or 'source_sequence_dir'")
 
@@ -562,6 +578,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "shot": shot,
                 "source_video_sha256": src_video_sha,
                 "source_sequence_rel": src_seq_rel,
+                "source_sequence_sha256": src_seq_sha,
                 "resolution": film["resolution"],
                 "fps": fps,
             }
@@ -581,6 +598,8 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "source_video_rel": src_video_rel,
                 "source_video_sha256": src_video_sha,
                 "source_sequence_rel": src_seq_rel,
+                "source_sequence_sha256": src_seq_sha,
+                "source_sequence_file_count": len(src_seq_files),
                 "source_pattern": shot.get("source_pattern", "frame_%04d.png"),
                 "source_start_sec": float(shot.get("source_start_sec", 0.0)),
                 "expected_source_fps": float(shot.get("expected_source_fps", fps)),
@@ -835,6 +854,13 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
 
     # Resolve any relative file paths inside qa_declarations (e.g. same_gain_audit.source_raw_wav)
     qa_decl = json.loads(json.dumps(film.get("qa_declarations") or {}))
+    for mw in (qa_decl.get("motion_windows") or []):
+        cadence_val = mw.get("cadence", "continuous_60hz")
+        if cadence_val not in ALLOWED_MOTION_CADENCES:
+            raise ValueError(
+                f"Unsupported qa_declarations.motion_windows cadence {cadence_val!r} on '{mw.get('label', 'unnamed')}' "
+                f"(allowed: {', '.join(ALLOWED_MOTION_CADENCES)})"
+            )
     sga = qa_decl.get("same_gain_audit")
     if isinstance(sga, dict):
         for path_key in ("source_raw_wav", "source_cut_wav"):

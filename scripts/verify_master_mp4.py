@@ -45,6 +45,7 @@ import assemble_edit as edit_mod  # noqa: E402
 import mix_audio as mix_mod  # noqa: E402
 
 _TC_CACHE: dict | None = None
+ALLOWED_MOTION_CADENCES = ("continuous_60hz", "periodic_1hz")
 
 
 def _get_toolchain() -> dict:
@@ -781,9 +782,13 @@ def run_qa(
             )
         if fm_doc.get("total_frames") != exp_frames or len(fm_doc.get("frames", [])) != exp_frames:
             c_errs.append(f"edit_frame_map count mismatch ({len(fm_doc.get('frames', []))} != {exp_frames})")
+        has_3d_shots = any(
+            s.get("is_3d", s.get("kind") in ("cycles_scene", "hardware_macro", "dual_device_studio"))
+            for s in plan.get("shots", [])
+        )
         vkey_file = out_dir / "edit" / f"{master_id}_video_only.cache_key"
-        exp_vkey = edit_mod.video_clips_cache_key(plan)
-        if vkey_file.exists():
+        exp_vkey = edit_mod.video_clips_cache_key(plan, out_dir=out_dir)
+        if vkey_file.exists() and (not has_3d_shots or (out_dir / "renders").exists()):
             cur_vkey = vkey_file.read_text(encoding="utf-8").strip()
             if cur_vkey != exp_vkey:
                 c_errs.append(f"stale video cache: video_only.cache_key='{cur_vkey}' != expected '{exp_vkey}'")
@@ -1430,6 +1435,11 @@ def run_qa(
                             f"'{lbl}' periodic_1hz transitions={active_cnt} outside expected [{min_tr}, {max_tr}] in window {ss:.2f}-{win_end:.2f}s @ {fps}fps container"
                         )
                         mw_times.append(ss)
+                else:
+                    mw_fails.append(
+                        f"'{lbl}' has unsupported cadence {cadence!r} (expected one of {', '.join(ALLOWED_MOTION_CADENCES)})"
+                    )
+                    mw_times.append(ss)
 
             win_descs = [
                 f"{r['label']} [window={r['measurement_window_sec'][0]:.2f}-{r['measurement_window_sec'][1]:.2f}s, container={fps}fps, active={r['active_steps']}/{r['total_steps']} ({r['active_change_pct']}%), est_change_rate={r['effective_hz']}Hz]"

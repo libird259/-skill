@@ -1,4 +1,4 @@
-# `apple-product-film` v3.3.3 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
+# `apple-product-film` v3.3.4 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -78,7 +78,7 @@
 9. **v3.3.x 软硬双栖运镜轨迹与工程硬化（[`references/camera_trajectories.md`](./references/camera_trajectories.md)）**
    - **纯软件 / 2.5D 相机引擎扩展（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**：空间轨迹由 3 种增至 **8 种**（新增 `s_curve` 优雅斜切、`orbit_2d` 围绕圆心环绕、`l_dogleg` 圆角折线平移、`spiral_pull` 对数螺旋拉远、`whip_pan` 甩镜横移带微幅呼吸缩放），导演模式由 5 种增至 **8 种**（新增 `rack_focus_shift` 景深焦点转移、`match_cut_hop` 动作接力匹配跳切、`reveal_pullback` 全景揭晓回拉），新增 `whip_snap` 与 `cinematic_breath` 速度曲线及独立 `focusPlane` 景深通道；
    - **3D 硬件 / 混合 Cycles 引擎扩展（[`scripts/blender/animation.py`](./scripts/blender/animation.py)）**：在 `spline`/`shallow_arc`/`linear_dolly` 基础上新增 **6 种** 物理 3D 运镜轨迹（`turntable_orbit` 360° 展示台环绕、`crane_pedestal` 摇臂升降俯仰、`macro_slider_parallax` 微距电控滑轨、`spiral_reveal` 对数螺旋揭幕、`rack_focus_static` 固定机位前/后景拉焦、`dolly_zoom_push` 希区柯克变焦推拉兼顾自动 `lens` 关键帧与视角透视补偿），全部支持无 Blender 纯 Python 求值测试；
-   - **v3.3.1–v3.3.3 工程与兼容性加固**：`install` 采用同盘临时目录复制 + 泄漏自检通过后再原子切换（禁止覆盖活跃源码树，连续两次重命名失败时保留备份并输出绝对路径）；`animation.py` 共享初始焦距解析并解耦 `rack_focus_static` 的 `Studio_AimTarget` 朝向与景深目标；`software_camera.mjs` 修复 `catmull_rom` 带 `via` 点的 `stagger_ratio` 时序；`verify_master_mp4.py` 向量化相位相关并按文件 `stat` 版本校验解码流分辨率；`run_v31_falsepass_suite.py` 对齐 13 组完整回归并在缺 Case 03 时显式标记 `SKIPPED`；`requirements.lock` 补齐 `numpy`。
+   - **v3.3.1–v3.3.4 工程与兼容性加固**：`install` 采用同盘临时目录复制 + 泄漏自检通过后再原子切换（禁止覆盖活跃源码树，连续两次重命名失败保留备份，首步失败无残余空目录）；`plan.py` 对 `native_capture` 原生 PNG 序列逐帧计算内容摘要并严格校验 `motion_windows[].cadence` 枚举（`continuous_60hz` / `periodic_1hz`）；`assemble_edit.py` 将 3D 实际渲染摘要纳入母版视频缓存键；`animation.py` 共享初始焦距解析并解耦 `rack_focus_static`；`software_camera.mjs` 修复 `catmull_rom` `stagger_ratio` 时序；`verify_master_mp4.py` 向量化相位相关、按文件版本失效尺寸缓存并在 Gate 14 拒绝未知 `cadence`；`run_v31_falsepass_suite.py` 对齐 13 组完整回归；`requirements.lock` 补齐 `numpy`。
 
 ---
 
@@ -147,7 +147,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.3.3 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.3.4 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南
