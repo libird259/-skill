@@ -16,24 +16,32 @@ import detect_toolchain  # noqa: E402
 
 def _eval_focus_centers_from_camera_plan(camera_plan_path: Path, n_frames: int, fps: int) -> list[float]:
     import shutil
+    plan_file = Path(camera_plan_path)
+    if not plan_file.exists():
+        raise FileNotFoundError(f"Camera plan not found: {plan_file}")
     node = shutil.which("node")
     cam_js = SCRIPT_DIR / "software_camera.mjs"
-    if not node or not cam_js.exists():
-        return []
+    if not node:
+        raise RuntimeError("Node.js not found in PATH for camera_plan focus tracking")
+    if not cam_js.exists():
+        raise RuntimeError(f"Missing software_camera.mjs: {cam_js}")
     js_code = (
         "import fs from 'node:fs'; import { pathToFileURL } from 'node:url';"
-        "const mod = await import(pathToFileURL(process.argv[1]).href);"
-        "const plan = JSON.parse(fs.readFileSync(process.argv[2], 'utf-8'));"
-        "const n = Number(process.argv[3]); const fps = Number(process.argv[4]);"
+        "const mod = await import(pathToFileURL(process.argv[2]).href);"
+        "const plan = JSON.parse(fs.readFileSync(process.argv[3], 'utf-8'));"
+        "const n = Number(process.argv[4]); const fps = Number(process.argv[5]);"
         "const out = []; for (let f = 0; f < n; f++) out.push(Number(mod.evaluateCameraAt(plan, f / fps).cx.toFixed(2)));"
         "process.stdout.write(JSON.stringify(out));"
     )
     proc = subprocess.run(
-        [node, "--input-type=module", "-e", js_code, str(cam_js), str(camera_plan_path), str(n_frames), str(fps)],
+        [node, "--input-type=module", "-e", js_code, "eval_focus_centers", str(cam_js), str(plan_file), str(n_frames), str(fps)],
         capture_output=True, text=True, encoding="utf-8",
     )
     if proc.returncode != 0 or not proc.stdout.strip():
-        return []
+        raise RuntimeError(
+            f"Failed to evaluate camera_plan '{plan_file}' via software_camera.mjs "
+            f"(exit={proc.returncode}): {proc.stderr.strip() or '(no stderr)'}"
+        )
     return [float(x) for x in json.loads(proc.stdout)]
 
 
@@ -74,7 +82,7 @@ def export_vertical_pack(
         crop_w -= 1
     crop_w = min(src_w, crop_w)
 
-    centers = _eval_focus_centers_from_camera_plan(camera_plan_path, n_frames, fps) if (camera_plan_path and camera_plan_path.exists()) else []
+    centers = _eval_focus_centers_from_camera_plan(camera_plan_path, n_frames, fps) if camera_plan_path is not None else []
     if len(centers) >= 2:
         avg_cx = sum(centers) / len(centers)
     else:
@@ -136,7 +144,8 @@ def export_vertical_pack(
                 ffmpeg, "-y", "-v", "error", "-ss", f"{ts:.4f}", "-i", str(out_mp4),
                 "-vframes", "1", str(png_p),
             ], check=True)
-            im = Image.open(png_p).convert("RGB").resize((card_w, card_h), Image.Resampling.LANCZOS)
+            with Image.open(png_p) as im_raw:
+                im = im_raw.convert("RGB").resize((card_w, card_h), Image.Resampling.LANCZOS)
             strip.paste(im, (pad + i * (card_w + pad * 2), pad))
     strip_path = export_out / "storyboard_4kf_390px.png"
     strip.save(strip_path)

@@ -72,7 +72,12 @@ def build_portal_bridge(
     tail_b = seq2[hf:]
 
     out_path = Path(out_dir)
+    out_resolved = out_path.resolve()
+    if out_resolved == Path(dir_a).resolve() or out_resolved == Path(dir_b).resolve():
+        raise ValueError(f"portal_bridge out_dir must differ from input directories: {out_path}")
     out_path.mkdir(parents=True, exist_ok=True)
+    for stale in out_path.glob("frame_*.png"):
+        stale.unlink()
 
     out_idx = 0
 

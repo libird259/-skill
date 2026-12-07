@@ -33,22 +33,23 @@ def detect_audio_transients(
     min_gap_sec: float = 0.18,
     threshold_db: float = -24.0,
 ) -> list[dict]:
-    """Detect frame-aligned acoustic transient peaks in a PCM WAV via short-window RMS flux."""
+    """Detect frame-aligned acoustic transient peaks via continuous 1ms-hop 5ms RMS flux."""
     samples, sr = _read_wav_mono(Path(wav_path))
     if len(samples) == 0:
         return []
-    win = max(1, int(round(sr * 0.005)))  # 5ms window (~240 samples @ 48kHz)
-    hop = max(1, int(round(sr / max(1, fps))))  # exact 1-frame hop (800 samples @ 48kHz/60fps)
-    n_hops = max(0, (len(samples) - win) // hop + 1)
-    rms = np.zeros(n_hops, dtype=np.float64)
-    for i in range(n_hops):
-        seg = samples[i * hop : i * hop + win]
-        rms[i] = float(np.sqrt(np.mean(seg * seg) + 1e-12))
+    win = max(1, min(len(samples), int(round(sr * 0.005))))  # 5ms window (~240 samples @ 48kHz)
+    hop = max(1, int(round(sr * 0.001)))  # 1ms hop (~48 samples @ 48kHz, 80% overlap -> zero blind gaps)
+    starts = np.arange(0, len(samples) - win + 1, hop, dtype=np.int64)
+    if len(starts) == 0:
+        starts = np.array([0], dtype=np.int64)
+    sq = samples * samples
+    csum = np.concatenate(([0.0], np.cumsum(sq, dtype=np.float64)))
+    rms = np.sqrt((csum[starts + win] - csum[starts]) / float(win) + 1e-12)
 
-    # Spectral/envelope positive flux emphasizes true hit onsets over steady sustain
-    flux = np.maximum(0.0, np.diff(rms, prepend=rms[0] * 0.25 if n_hops > 0 else 0.0))
+    # Positive envelope flux emphasizes true hit onsets over steady sustain
+    flux = np.maximum(0.0, np.diff(rms, prepend=rms[0] * 0.25 if len(rms) > 0 else 0.0))
     floor_amp = math.pow(10.0, threshold_db / 20.0)
-    min_gap_frames = max(1, int(round(min_gap_sec * fps)))
+    n_hops = len(rms)
 
     candidates = []
     for i in range(n_hops):
@@ -56,20 +57,28 @@ def detect_audio_transients(
             left = flux[i - 1] if i > 0 else 0.0
             right = flux[i + 1] if i + 1 < n_hops else 0.0
             if flux[i] >= left and flux[i] >= right:
-                candidates.append((i, float(flux[i]), float(rms[i])))
+                w0 = int(starts[i])
+                w1 = min(len(samples), w0 + win)
+                onset_sample = w0 + int(np.argmax(np.abs(samples[w0:w1])))
+                raw_t_sec = onset_sample / float(sr)
+                candidates.append((raw_t_sec, float(flux[i]), float(rms[i])))
 
     selected: list[dict] = []
-    for idx, _fl, pk in sorted(candidates, key=lambda x: x[1], reverse=True):
-        if any(abs(idx - s["frame"]) < min_gap_frames for s in selected):
+    for raw_t, _fl, pk in sorted(candidates, key=lambda x: x[1], reverse=True):
+        if any(abs(raw_t - s["raw_t_sec"]) < min_gap_sec for s in selected):
+            continue
+        frame = int(round(raw_t * fps))
+        if min_gap_sec > 0 and any(s["frame"] == frame for s in selected):
             continue
         peak_db = round(20.0 * math.log10(max(pk, 1e-12)), 2)
         selected.append({
-            "frame": int(idx),
-            "t_sec": round(idx / fps, 6),
+            "frame": frame,
+            "t_sec": round(frame / fps, 6),
+            "raw_t_sec": round(raw_t, 6),
             "peak_db": peak_db,
         })
 
-    selected.sort(key=lambda x: x["frame"])
+    selected.sort(key=lambda x: (x["raw_t_sec"], x["frame"]))
     return selected
 
 
@@ -119,6 +128,7 @@ def snap_camera_plan_to_audio(
                 snaps.append({"target": f"segments[{s_idx}].recoil_impulses[{r_idx}]", "from_sec": orig_t, "to_sec": hit["t_sec"], "delta_ms": round((hit["t_sec"] - orig_t) * 1000.0, 2)})
 
         mc = seg.get("motion_contract")
+        snapped_mc_peak = False
         if isinstance(mc, dict) and isinstance(mc.get("peak_speed_at_sec"), (int, float)):
             orig_p = float(mc["peak_speed_at_sec"])
             tb = mc.get("time_base", updated.get("time_base", "timeline_sec"))
@@ -127,7 +137,16 @@ def snap_camera_plan_to_audio(
                 hit = _nearest(orig_p, lo=lo, hi=hi)
                 if hit is not None:
                     mc["peak_speed_at_sec"] = hit["t_sec"]
+                    seg["peak_time_sec"] = hit["t_sec"]
+                    snapped_mc_peak = True
                     snaps.append({"target": f"segments[{s_idx}].motion_contract.peak_speed_at_sec", "from_sec": orig_p, "to_sec": hit["t_sec"], "delta_ms": round((hit["t_sec"] - orig_p) * 1000.0, 2)})
+        if not snapped_mc_peak and isinstance(seg.get("peak_time_sec"), (int, float)):
+            orig_pt = float(seg["peak_time_sec"])
+            hi_limit = float(mc.get("settle_before_read_sec", t1)) if isinstance(mc, dict) else t1
+            hit = _nearest(orig_pt, lo=t0 + 0.02, hi=hi_limit - 0.01)
+            if hit is not None:
+                seg["peak_time_sec"] = hit["t_sec"]
+                snaps.append({"target": f"segments[{s_idx}].peak_time_sec", "from_sec": orig_pt, "to_sec": hit["t_sec"], "delta_ms": round((hit["t_sec"] - orig_pt) * 1000.0, 2)})
 
     return updated, snaps
 

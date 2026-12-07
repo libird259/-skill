@@ -202,6 +202,8 @@ def video_clips_cache_key(plan: dict, clean_plate: bool = False, out_dir: Path |
             sig["matte_cache_key"] = None if clean_plate else ov.get("matte_cache_key")
             sig["overlay_kind"] = ov.get("kind")
             sig["background_color"] = ov.get("background_color")
+            sig["overlay_rel_dir"] = ov.get("overlay_rel_dir")
+            sig["matte_rel_dir"] = ov.get("matte_rel_dir")
             sig["front_overlay_rel_dir"] = ov.get("front_overlay_rel_dir")
             if out_dir is not None and plate_sid:
                 rsig = _collect_3d_plate_render_sig(plan, out_dir, plate_sid, s0, s1)

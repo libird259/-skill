@@ -756,6 +756,9 @@ def run_overlay(plan: dict, out_dir: Path, overlay_id: str | None, start_local: 
         raise RuntimeError("Node.js not found in PATH")
     script = SCRIPT_DIR / "render_overlay.mjs"
     for ov in select_overlays(plan, overlay_id):
+        if not ov.get("html_rel"):
+            print(f"[overlay] Skipping HTML render for pre-rendered overlay '{ov['id']}' ({ov.get('overlay_rel_dir')})")
+            continue
         ov_dir = out_dir / ov["overlay_rel_dir"]
         manifest_p = ov_dir / "overlay_manifest.json"
         dur = int(ov["duration_frames"])
@@ -889,12 +892,12 @@ def run_install(dest: Path, force: bool) -> None:
             shutil.rmtree(stage_target, ignore_errors=True)
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.4.0 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v3.4.1 -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.4.0 Unified Public CLI")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.4.1 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[
