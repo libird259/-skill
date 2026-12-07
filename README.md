@@ -1,4 +1,4 @@
-# `apple-product-film` v3.3.4 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
+# `apple-product-film` v3.4.0 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -79,6 +79,10 @@
    - **纯软件 / 2.5D 相机引擎扩展（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**：空间轨迹由 3 种增至 **8 种**（新增 `s_curve` 优雅斜切、`orbit_2d` 围绕圆心环绕、`l_dogleg` 圆角折线平移、`spiral_pull` 对数螺旋拉远、`whip_pan` 甩镜横移带微幅呼吸缩放），导演模式由 5 种增至 **8 种**（新增 `rack_focus_shift` 景深焦点转移、`match_cut_hop` 动作接力匹配跳切、`reveal_pullback` 全景揭晓回拉），新增 `whip_snap` 与 `cinematic_breath` 速度曲线及独立 `focusPlane` 景深通道；
    - **3D 硬件 / 混合 Cycles 引擎扩展（[`scripts/blender/animation.py`](./scripts/blender/animation.py)）**：在 `spline`/`shallow_arc`/`linear_dolly` 基础上新增 **6 种** 物理 3D 运镜轨迹（`turntable_orbit` 360° 展示台环绕、`crane_pedestal` 摇臂升降俯仰、`macro_slider_parallax` 微距电控滑轨、`spiral_reveal` 对数螺旋揭幕、`rack_focus_static` 固定机位前/后景拉焦、`dolly_zoom_push` 希区柯克变焦推拉兼顾自动 `lens` 关键帧与视角透视补偿），全部支持无 Blender 纯 Python 求值测试；
    - **v3.3.1–v3.3.4 工程与兼容性加固**：`install` 采用同盘临时目录复制 + 泄漏自检通过后再原子切换（禁止覆盖活跃源码树，连续两次重命名失败保留备份，首步失败无残余空目录）；`plan.py` 对 `native_capture` 原生 PNG 序列逐帧计算内容摘要并严格校验 `motion_windows[].cadence` 枚举（`continuous_60hz` / `periodic_1hz`）；`assemble_edit.py` 将 3D 实际渲染摘要纳入母版视频缓存键；`animation.py` 共享初始焦距解析并解耦 `rack_focus_static`；`software_camera.mjs` 修复 `catmull_rom` `stagger_ratio` 时序；`verify_master_mp4.py` 向量化相位相关、按文件版本失效尺寸缓存并在 Gate 14 拒绝未知 `cadence`；`run_v31_falsepass_suite.py` 对齐 13 组完整回归；`requirements.lock` 补齐 `numpy`。
+10. **v3.4.0 旗舰级运镜全景与软硬联动炫技工具链（[`references/camera_trajectories.md`](./references/camera_trajectories.md)）**
+   - **3D 硬件侧扩展至 14 种运镜（[`scripts/blender/animation.py`](./scripts/blender/animation.py)）**：新增 `horizon_roll_settle`（斜角推入水平归正，`Studio_CamRig` 独立滚转无偏航）、`overhead_knolling_drop`（90° 正俯拍压降防万向锁翻转）、`edge_skim_macro`（115mm `f/2.0` 浅景深倒角擦拭）、`pendulum_swing`（物理单摆弧线）与 `portal_dive`（指数迫近直至精确填满屏幕宽高比 `d_fill`），并支持导出 3D `sweep_light` 逐帧同步轨（`export_sweep_sync_track`）；
+   - **软件 / 2.5D 扩展至 9 路径 + 9 模式（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**：新增 `magnetic_follow` 磁吸死区跟拍、`z_layer_explode` 2.5D UI 分层展开（`evaluateLayerStackTransforms`）、`evaluateTactileRecoil` 4–6 帧触觉微震回弹、`evaluateSplitWipe` 光学扫线对比，以及 `evaluateCameraParallax` 接收 3D `sweepSyncTrack` 同源扫光；
+   - **软硬炫技与交付工具（[`scripts/film.py`](./scripts/film.py)）**：新增 `portal-bridge`（3D↔软件穿屏一镜到底过渡合成）、`snap-audio`（48 kHz 声学瞬态检测与微震/峰值自动 ±1 帧卡点）、`spatial_weave`（32-bit Cryptomatte 后+前空间穿插合成）与 `export-vertical`（一键焦点追踪输出 `1080×1920 60fps BT.709` 竖屏版及 `390px` 4 关键帧故事板预览条）。
 
 ---
 
@@ -87,7 +91,7 @@
 | 产品类型 | 唯一入口命令轨道 | 需要 Blender？ | 本仓库已实际验证的示例 |
 | --- | --- | --- | --- |
 | **纯软件 / 桌面应用** | `film.py check --track software` → `web_capture` / `native_capture` | **不需要**（支持 `APF_DISABLE_BLENDER=1`） | [`examples/wavetrim/`](./examples/wavetrim/ASSETS.md)（24 秒波形剪辑器，16/16 QA PASS）；[`examples/tuner/`](./examples/tuner/ASSETS.md)（**6 秒 `PitchLock` 吉他调音器**，验证三案推演 + 光学指数运镜 + 2.5D 玻璃景深，17/17 QA PASS） |
-| **纯硬件外观展示** | `film.py check --track hardware` → `cycles_scene`（9 种 3D 运镜，含 `shallow_arc` / `dolly_zoom_push` 等） | **需要**（Blender 4.5 OptiX + AgX） | [`examples/fan/`](./examples/fan/ASSETS.md) 中的 `macro_press` 微距镜头，及本地 60 秒旗舰冷启动 C1 5.96s 浅弧外观开场基准 |
+| **纯硬件外观展示** | `film.py check --track hardware` → `cycles_scene`（14 种 3D 运镜，含 `horizon_roll_settle` / `edge_skim_macro` / `dolly_zoom_push` 等） | **需要**（Blender 4.5 OptiX + AgX） | [`examples/fan/`](./examples/fan/ASSETS.md) 中的 `macro_press` 微距镜头，及本地 60 秒旗舰冷启动 C1 5.96s 浅弧外观开场基准 |
 | **软硬联动设备** | `film.py check --track hybrid` → `cycles_scene` + `web_capture` + 32 位 Cryptomatte | **需要**（Blender 4.5 OptiX + AgX） | [`examples/fan/`](./examples/fan/ASSETS.md)：**8 秒智能风扇软硬联动**（旧版 `v3.0` 契约零改动兼容，12/12 回归 PASS） |
 
 ---
@@ -147,7 +151,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.3.4 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.4.0 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南

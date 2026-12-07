@@ -1,12 +1,12 @@
-# Camera Trajectory & Motion Shot Book (`v3.3.0`)
+# Camera Trajectory & Motion Shot Book (`v3.4.0`)
 
-One optical & physical vocabulary shared across **2D/2.5D Software (`scripts/software_camera.mjs`)** and **3D Cycles Hardware/Hybrid (`scripts/blender/animation.py`)**. Keep every spatial path cleanly decoupled from its temporal speed curve (`hold`, `asym_cruise`, `apple_keynote_settle`, `whip_snap`, etc.), and keep product/UI telemetry strictly on its real `1:1` clock.
+One optical & physical vocabulary shared across **2D/2.5D Software (`scripts/software_camera.mjs`)** and **3D Cycles Hardware/Hybrid (`scripts/blender/animation.py`)**, plus hybrid linkage utilities (`portal_bridge.py`, `transient_snap.py`, `reframe_vertical.py`, and `spatial_weave`). Keep every spatial path cleanly decoupled from its temporal speed curve (`hold`, `asym_cruise`, `apple_keynote_settle`, `whip_snap`, `pendulum`, etc.), and keep product/UI telemetry strictly on its real `1:1` clock.
 
 ---
 
 ## Part 1 — Software & 2.5D Canvas Library (`scripts/software_camera.mjs`)
 
-### 1.1 Eight Spatial Path Geometries (`PATH_TYPES`)
+### 1.1 Nine Spatial Path Geometries (`PATH_TYPES`)
 
 | `path_type` | Geometry | Key Config Fields | Best Used When |
 | --- | --- | --- | --- |
@@ -18,6 +18,7 @@ One optical & physical vocabulary shared across **2D/2.5D Software (`scripts/sof
 | **`l_dogleg`** | C1-filleted orthogonal L-turn (`x -> y` or `y -> x`) | `corner_radius` *(0.05–0.45)*, `dogleg_order: "x_first"\|"y_first"` | Structured grid UIs: ride across a header rail, corner smoothly, drop down a column |
 | **`spiral_pull`** | Logarithmic unwind + exponential zoom pullback/push | `spiral_deg`, `spiral_radius` | Macro-to-overview `reveal_pullback` shots with subtle rotational depth |
 | **`whip_pan`** | High-velocity lateral throw with subtle mid-flight zoom breather | `whip_arc`, `whip_zoom_dip` *(default `0.08`)* | Fast `match_cut_hop` bridging distant regions in `< 0.55s` |
+| **`magnetic_follow`** | Deadzone-clamped critically-damped cursor follow (`evaluateMagneticFollowTrack`) | `cursor_keyframes`, `deadzone_w`, `deadzone_h`, `follow_settle_sec` | Smooth UI tutorials: frame stays still while pointer moves inside safe box, follows gently outside |
 
 > All scale transitions default to **optical exponential interpolation** (`scale_mode: "exponential"`: $s(p) = s_0 \cdot (s_1/s_0)^p$) so macro push-ins and wide pullbacks feel uniform to human vision.
 > - **Proportional axis staggering (`stagger_ratio`)**: When neither `pan_window` nor `zoom_window` is hardcoded, setting `stagger_ratio: r` (clamped `[0, 0.25]`) finishes zoom first over normalized timeline `[0, 1 - r]` while starting pan slightly later over `[0.25r, 1]` so zoom and translation never brake mechanically on the same frame.
@@ -25,7 +26,7 @@ One optical & physical vocabulary shared across **2D/2.5D Software (`scripts/sof
 
 ---
 
-### 1.2 Eight Software Director Modes (`DIRECTOR_MODES`)
+### 1.2 Nine Software Director Modes (`DIRECTOR_MODES`)
 
 | Mode | Visual Intent | Audit & Hold Guardrails |
 | --- | --- | --- |
@@ -37,6 +38,11 @@ One optical & physical vocabulary shared across **2D/2.5D Software (`scripts/sof
 | **`rack_focus_shift`** | Pull `focusPlane` Z-depth (`0.0` foreground <-> `1.0` midground <-> `>1.0` background) | Static XY/scale (`from === to`) treated as hold-exempt; moving rack requires `motion_contract` |
 | **`match_cut_hop`** | Kinetic cross-canvas hop bridging matching directional vectors | Pair with `whip_pan` + `whip_snap` and finish onto a crisp readable hold |
 | **`reveal_pullback`** | Pull away from macro detail to full workspace or brand context | Pair with `spiral_pull` or `linear` + `fast_open_long_settle` |
+| **`z_layer_explode`** | 2.5D staggered UI depth separation (`layerExplode` + `evaluateLayerStackTransforms`) | Static XY/scale stays hold-exempt; return `layer_explode -> 0` before flat readable holds |
+
+> **Flagship 2.5D Overlays & Micro-Feels**:
+> - **Tactile Micro-Recoil (`evaluateTactileRecoil`)**: Declare `recoil_impulses: [{ t_sec, duration_sec: 0.085, dx, dy, scale_delta: 0.004 }]` on `plan` or `seg` to inject a critically-damped 4–6 frame physical snap at button/audio lock frames (`0` outside the impulse window).
+> - **Optical Split Wipe (`evaluateSplitWipe`)**: Declare `split_wipe: { t_start, t_end, direction: "left_to_right" | "right_to_left", speed_profile }` to expose synchronized `xPx` & `glowAlpha` for real-time Before/After comparisons.
 
 ---
 
@@ -141,7 +147,7 @@ One optical & physical vocabulary shared across **2D/2.5D Software (`scripts/sof
 
 Evaluated cleanly on sub-frames (`motion_pad_before` / `motion_pad_after`) via `eval_3d_camera_pose(cam_spec, u) -> (pos_xyz, target_xyz, lens_mm)` — testable directly in standalone Python even without Blender installed.
 
-### 2.1 Nine 3D Camera Trajectories (`CAMERA_TRAJECTORIES_3D`)
+### 2.1 Fourteen 3D Camera Trajectories (`CAMERA_TRAJECTORIES_3D`)
 
 | `trajectory` | Kinematic Motion | Key Parameters (`shot["camera"]`) | Editorial Sweet Spot |
 | --- | --- | --- | --- |
@@ -154,6 +160,11 @@ Evaluated cleanly on sub-frames (`motion_pad_before` / `motion_pad_after`) via `
 | **`spiral_reveal`** | Simultaneous azimuth sweep + exponential radial unwind + vertical climb | `arc_center`, `start_deg`, `end_deg`, `radius_start`, `radius_end`, `z_start`, `z_end` | Tight button/screen detail unwinding smoothly into full industrial silhouette |
 | **`rack_focus_static`** | Locked tripod (`start_location`) & fixed aim (`aim_target`, defaults to `start_target`), while `FocusTarget` sweeps `start_target -> end_target` | `start_location`, `start_target`, `end_target`, *(optional `aim_target`)*, `speed_profile` | Foreground bezel/glass reflection to sharp screen UI or companion device behind |
 | **`dolly_zoom_push`** | Exponential focal zoom (`lens_start -> lens_end`) + inverse perspective dolly | `lens_start`, `lens_end`, `start_location`, *(optional `end_location`)* | Dramatic background compression (`35mm -> 85mm`) while keeping foreground scale locked |
+| **`horizon_roll_settle`** | Canted macro roll settling smoothly to exact `0.0°` horizon via `Studio_CamRig` | `start_roll_deg` (`-18`), `end_roll_deg` (`0`), `roll_speed_profile` | Signature trailer reveal: dynamic tilted silhouette locking crisp level |
+| **`overhead_knolling_drop`** | Zenith `-Z` crane drop with gentle yaw (`0° -> 5°`, zero gimbal flip) | `cx`, `cy`, `z_start`, `z_end`, `start_roll_deg`, `end_roll_deg` | Hardware+accessories knolling layout & Bento grid match cut |
+| **`edge_skim_macro`** | 115mm `f/2.0` tele-macro graze with sinusoidal bokeh-wipe clearance | `start_location`, `end_location`, `skim_offset_y`, `skim_offset_z`, `lens_mm` (`115`), `fstop` (`2.0`) | Foreground shallow-DOF wipe across bezel chamfers, knobs, or lenses |
+| **`pendulum_swing`** | Harmonic pendulum ease (`pendulum`) peaking speed at nadir `z_dip` | `arc_center`, `start_deg`, `end_deg`, `radius`, `z_start`, `z_dip` | Weightless orbital sweep for wearables, audio gear & thin laptops |
+| **`portal_dive`** | Exponential approach/pullback hitting exact pinhole display fill `d_fill` | `screen_center`, `screen_normal`, `screen_width_m`, `start_distance_m`, `reverse` | One-take 3D device -> full-screen 60Hz `web_capture` transition (`portal-bridge`) |
 
 ### 2.2 Copy-Paste 3D Shot Specs (`film.json` / `shots[].camera`)
 
@@ -186,9 +197,11 @@ Evaluated cleanly on sub-frames (`motion_pad_before` / `motion_pad_after`) via `
 
 ---
 
-## Part 3 — Pairing Software + Hardware Moves (`track = hybrid`)
+## Part 3 — Hybrid Hardware ↔ Software Showpiece Tools (`v3.4.0`)
 
-When cutting or transitioning between a 3D `cycles_scene` shot and a 2D `web_capture` / `native_capture` shot:
-1. **Directional Vector Match (`Action Relay`)**: Match exit camera tangent vector on the 3D shot (`macro_slider_parallax` moving `+X` or `crane_pedestal` booming `+Z`) to the entry vector of the software shot (`whip_pan` / `s_curve` or `control_to_result`), landing both onto crisp `0 px/s` holds when specs or copy appear.
-2. **Depth Handoff**: Use `rack_focus_static` in 3D or `rack_focus_shift` in 2.5D UI so blurred-glass foreground recedes smoothly just as detailed UI telemetry sharpens.
-3. **Never Outrun Real Physics**: Camera springs (`apple_smooth` / `apple_keynote_settle`) shape framing and perspective—hardware audio, motor RPM, MIDI/pitch, and playheads stay strictly pinned to real `1:1` elapsed time.
+1. **One-Take Portal Bridge (`portal_dive` + `film.py portal-bridge`)**: Aim a 3D `portal_dive` shot straight into the hardware screen until pinhole fill `d_fill = screen_width_m * (lens_mm / sensor_width_mm)`, then splice directly into a 60Hz `web_capture` sequence via `scripts/portal_bridge.py` (C1 feathered scale-matched handoff).
+2. **Synchronized Studio Sweep Lighting (`export_sweep_sync_track` + `sweepSyncTrack`)**: Export 3D Cycles `sweep_light` normalized curves from `scripts/blender/animation.py` into `sweep_sync_track.json` and pass it to `evaluateCameraParallax(..., { sweepSyncTrack, frameIndex })` so glass sheen on software cards sweeps in lockstep with the physical studio luminaire.
+3. **32-bit Cryptomatte Spatial Weave (`ov.kind = "spatial_weave"`)**: Combine `overlay_rel_dir` (behind matte) + `matte_rel_dir` + `front_overlay_rel_dir` (foreground over hardware) inside `scripts/assemble_edit.py` so telemetry ribbons and callouts weave around 3D device silhouettes.
+4. **Acoustic Transient Snapper (`film.py snap-audio`)**: Analyze real 48 kHz Foley/plucks/clicks via `scripts/transient_snap.py` and lock `recoil_impulses[].t_sec` and `motion_contract.peak_speed_at_sec` within `±1` frame (`16.7ms`) of audio transients.
+5. **Auto 9:16 Vertical & 390px Storyboard Pack (`film.py export-vertical`)**: Export a `1080×1920 60/1 BT.709` focus-tracked vertical cut alongside `storyboard_4kf_390px.png` directly from `master.mp4` + `camera_plan.json` via `scripts/reframe_vertical.py`.
+6. **Directional Vector Match (`Action Relay`) & True Physics**: Match exit velocity vectors across hardware/software cuts and keep hardware sound, motors, MIDI/pitch, and playheads strictly pinned to real `1:1` elapsed time.

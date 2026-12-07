@@ -889,12 +889,12 @@ def run_install(dest: Path, force: bool) -> None:
             shutil.rmtree(stage_target, ignore_errors=True)
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.3.4 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v3.4.0 -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.3.4 Unified Public CLI")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.4.0 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[
@@ -902,6 +902,7 @@ def main() -> None:
             "plan", "capture", "render", "encode", "build", "verify",
             "matte", "overlay", "composite", "build-overlay",
             "mix", "assemble", "build-edit", "qa",
+            "snap-audio", "portal-bridge", "export-vertical",
             "export-workbench", "export-jianying",
         ],
     )
@@ -913,6 +914,12 @@ def main() -> None:
     ap.add_argument("--shot", type=str, default=None)
     ap.add_argument("--overlay", type=str, default=None)
     ap.add_argument("--bgm", type=Path, default=None)
+    ap.add_argument("--wav", type=Path, default=None, help="Audio WAV path for `snap-audio`")
+    ap.add_argument("--camera-plan", type=Path, default=None, help="Camera plan JSON path for `snap-audio` / `export-vertical`")
+    ap.add_argument("--dir-a", type=Path, default=None, help="Sequence A directory for `portal-bridge`")
+    ap.add_argument("--dir-b", type=Path, default=None, help="Sequence B directory for `portal-bridge`")
+    ap.add_argument("--handoff-frames", type=int, default=12, help="Blend frames for `portal-bridge`")
+    ap.add_argument("--direction", choices=["3d_to_software", "software_to_3d"], default="3d_to_software")
     ap.add_argument("--label", type=str, default="delivery")
     ap.add_argument("--start", type=int, default=None)
     ap.add_argument("--end", type=int, default=None)
@@ -934,6 +941,24 @@ def main() -> None:
         if not args.dest:
             ap.error("install requires --dest <target_skills_dir>")
         run_install(args.dest, args.force)
+        return
+
+    if args.command == "snap-audio":
+        if not args.wav or not args.camera_plan or not args.out:
+            ap.error("'snap-audio' requires --wav, --camera-plan, and --out")
+        subprocess.run([
+            sys.executable, str(SCRIPT_DIR / "transient_snap.py"),
+            "--wav", str(args.wav), "--camera-plan", str(args.camera_plan), "--out", str(args.out),
+        ], check=True)
+        return
+    if args.command == "portal-bridge":
+        if not args.dir_a or not args.dir_b or not args.out:
+            ap.error("'portal-bridge' requires --dir-a, --dir-b, and --out")
+        subprocess.run([
+            sys.executable, str(SCRIPT_DIR / "portal_bridge.py"),
+            "--dir-a", str(args.dir_a), "--dir-b", str(args.dir_b), "--out", str(args.out),
+            "--direction", args.direction, "--handoff-frames", str(args.handoff_frames),
+        ], check=True)
         return
 
     if not args.project or not args.out:
@@ -988,6 +1013,16 @@ def main() -> None:
         run_render(p, out_dir, args.shot, args.start, args.end, args.samples, args.preview, args.variant, args.batch_size, args.allow_cpu_preview)
         run_encode(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
         run_verify(p, out_dir, args.shot, args.variant, args.preview)
+    elif args.command == "export-vertical":
+        p = load_plan(args.project, out_dir, recompile=False)
+        v_out = (args.export_out or (out_dir / "vertical_9x16")).resolve()
+        cmd = [
+            sys.executable, str(SCRIPT_DIR / "reframe_vertical.py"),
+            "--plan", str(out_dir / "edit-plan.json"), "--build", str(out_dir), "--out", str(v_out),
+        ]
+        if args.camera_plan:
+            cmd.extend(["--camera-plan", str(args.camera_plan)])
+        subprocess.run(cmd, check=True)
     elif args.command == "export-workbench":
         p = load_plan(args.project, out_dir, recompile=False)
         node = shutil.which("node")
