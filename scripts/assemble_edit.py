@@ -208,17 +208,18 @@ def video_clips_cache_key(plan: dict, clean_plate: bool = False, out_dir: Path |
         elif cl.get("source_kind") == "overlay":
             ov = ov_by_id.get(cl["source_id"], {})
             plate_sid = ov.get("plate_shot_id")
-            if clean_plate and plate_sid:
+            skip_overlay_for_clean_plate = bool(clean_plate and plate_sid)
+            if skip_overlay_for_clean_plate:
                 sig["source_cache_key"] = None
             sig["plate_shot_id"] = plate_sid
             sig["plate_shot_cache_key"] = shot_by_id.get(plate_sid, {}).get("cache_key") if plate_sid else None
-            sig["matte_cache_key"] = None if clean_plate else ov.get("matte_cache_key")
+            sig["matte_cache_key"] = None if skip_overlay_for_clean_plate else ov.get("matte_cache_key")
             sig["overlay_kind"] = ov.get("kind")
             sig["background_color"] = ov.get("background_color")
             sig["overlay_rel_dir"] = ov.get("overlay_rel_dir")
             sig["matte_rel_dir"] = ov.get("matte_rel_dir")
             sig["front_overlay_rel_dir"] = ov.get("front_overlay_rel_dir")
-            if out_dir is not None and not clean_plate:
+            if out_dir is not None and not skip_overlay_for_clean_plate:
                 if ov.get("overlay_rel_dir"):
                     sig["overlay_frames_sig"] = _collect_seq_frames_sig(
                         out_dir / ov["overlay_rel_dir"], "frame_%04d.png", s0, s1

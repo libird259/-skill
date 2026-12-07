@@ -127,16 +127,58 @@ def build_portal_bridge(
             if not sf.is_file() or sf.stat().st_size <= 0:
                 raise RuntimeError(f"Portal bridge staged frame missing/empty: {sf}")
 
-        # Atomic commit: replace frame_0001..N, prune only numbered frames > out_idx, then replace manifest
-        for idx in range(1, out_idx + 1):
-            os.replace(stage_dir / f"frame_{idx:04d}.png", out_path / f"frame_{idx:04d}.png")
-        for existing in out_path.iterdir():
-            if not existing.is_file():
-                continue
-            m = NUMBERED_FRAME_RE.match(existing.name)
-            if m and int(m.group(1)) > out_idx:
-                existing.unlink()
-        os.replace(stage_dir / "portal_manifest.json", out_path / "portal_manifest.json")
+        # Transactional 2-phase commit with full rollback so partial replacements never leave mixed old/new outputs
+        backup_dir = stage_dir / "_backup"
+        backup_dir.mkdir(exist_ok=True)
+        new_names = [f"frame_{idx:04d}.png" for idx in range(1, out_idx + 1)] + ["portal_manifest.json"]
+        stale_names = [
+            existing.name
+            for existing in out_path.iterdir()
+            if existing.is_file()
+            and (m := NUMBERED_FRAME_RE.match(existing.name))
+            and int(m.group(1)) > out_idx
+        ]
+        affected_existing = [name for name in (*new_names, *stale_names) if (out_path / name).is_file()]
+
+        moved_to_backup: list[str] = []
+        placed_new: list[str] = []
+        try:
+            for name in affected_existing:
+                os.replace(out_path / name, backup_dir / name)
+                moved_to_backup.append(name)
+            for name in new_names:
+                os.replace(stage_dir / name, out_path / name)
+                placed_new.append(name)
+        except Exception as commit_err:
+            rollback_errors: list[str] = []
+            for name in reversed(placed_new):
+                try:
+                    dst = out_path / name
+                    if dst.exists():
+                        dst.unlink()
+                except Exception as exc:
+                    rollback_errors.append(f"unlink {name}: {exc}")
+            for name in reversed(moved_to_backup):
+                try:
+                    src_bak = backup_dir / name
+                    if src_bak.exists():
+                        os.replace(src_bak, out_path / name)
+                except Exception as exc:
+                    rollback_errors.append(f"restore {name}: {exc}")
+            if rollback_errors:
+                preserved = out_path / ".portal_rollback_backup"
+                if preserved.exists():
+                    preserved = out_path / f".portal_rollback_backup_{os.getpid()}"
+                try:
+                    os.replace(backup_dir, preserved)
+                    preserved_msg = str(preserved.resolve())
+                except Exception:
+                    preserved_msg = "(backup could not be moved out of stage)"
+                raise RuntimeError(
+                    f"Portal bridge commit failed ({commit_err}) and rollback hit error(s) ({'; '.join(rollback_errors)}). "
+                    f"Backup preserved at: {preserved_msg}"
+                ) from commit_err
+            raise
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
 
