@@ -54,16 +54,48 @@ def _get_toolchain() -> dict:
     return _TC_CACHE
 
 
+_DIM_CACHE: dict[str, tuple[int, int]] = {}
+
+
+def _probe_video_dimensions(mp4: Path) -> tuple[int, int]:
+    key = str(mp4.resolve())
+    if key not in _DIM_CACHE:
+        tc = _get_toolchain()
+        ffprobe = tc.get("ffprobe") or shutil.which("ffprobe")
+        if not ffprobe:
+            raise RuntimeError("ffprobe unavailable to verify decoded video dimensions")
+        raw = subprocess.check_output([
+            ffprobe, "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", str(mp4),
+        ], text=True, encoding="utf-8").strip().splitlines()[0]
+        w_s, h_s = raw.split("x", 1)
+        _DIM_CACHE[key] = (int(w_s), int(h_s))
+    return _DIM_CACHE[key]
+
+
 def _decode_video_window_rgb(ffmpeg: str, mp4: Path, start_sec: float, count: int, width: int = 1920, height: int = 1080) -> np.ndarray:
-    """Decode `count` consecutive RGB24 frames starting at `start_sec`, returning shape `(actual_n, height, width, 3)`."""
+    """Decode `count` consecutive RGB24 frames starting at `start_sec`, verifying actual stream dimensions."""
+    actual_w, actual_h = _probe_video_dimensions(mp4)
+    if (actual_w, actual_h) != (int(width), int(height)):
+        raise ValueError(
+            f"Stream dimensions of {mp4.name} are {actual_w}x{actual_h}, expected {int(width)}x{int(height)}"
+        )
     raw = subprocess.check_output([
         ffmpeg, "-v", "error", "-ss", f"{start_sec:.5f}", "-i", str(mp4),
         "-vframes", str(count), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
     ])
     frame_bytes = int(height) * int(width) * 3
     buf = np.frombuffer(raw, dtype=np.uint8)
-    actual_n = len(buf) // frame_bytes if frame_bytes > 0 else 0
-    return buf[: actual_n * frame_bytes].reshape(actual_n, int(height), int(width), 3)
+    if frame_bytes <= 0 or len(buf) % frame_bytes != 0:
+        raise ValueError(
+            f"Decoded byte length {len(buf)} is not divisible by frame size {frame_bytes} ({int(width)}x{int(height)}x3)"
+        )
+    actual_n = len(buf) // frame_bytes
+    if actual_n > int(count):
+        raise ValueError(
+            f"Decoded frame count {actual_n} exceeds requested {int(count)} for {mp4.name}"
+        )
+    return buf.reshape(actual_n, int(height), int(width), 3)
 
 
 def _phase_corr_shift(ref_gray: np.ndarray, cur_gray: np.ndarray, max_shift: int = 28) -> tuple[int, int]:
@@ -1321,7 +1353,12 @@ def run_qa(
                                 mw_times.append(ss)
 
                 # Decoded MP4 ROI-aligned cadence check
-                frames_arr = _decode_video_window_rgb(ffmpeg, master_mp4, ss, n_f, width=exp_w, height=exp_h)
+                try:
+                    frames_arr = _decode_video_window_rgb(ffmpeg, master_mp4, ss, n_f, width=exp_w, height=exp_h)
+                except ValueError as exc:
+                    mw_fails.append(f"'{lbl}' decoded stream mismatch: {exc}")
+                    mw_times.append(ss)
+                    continue
                 actual_n = int(frames_arr.shape[0])
                 diffs, shifts = _aligned_roi_diffs(frames_arr, roi, align_roi=align_roi)
                 active_flags = [d > min_diff for d in diffs]
@@ -1421,7 +1458,12 @@ def run_qa(
                 t0 = float(tc_cfg.get("start_sec", 0.0))
                 t1 = float(tc_cfg.get("end_sec", exp_sec))
                 n_cnt = max(2, int(round((t1 - t0) * fps)) + 1)
-                frames_arr = _decode_video_window_rgb(ffmpeg, master_mp4, t0, n_cnt, width=exp_w, height=exp_h).astype(np.float32)
+                try:
+                    frames_arr = _decode_video_window_rgb(ffmpeg, master_mp4, t0, n_cnt, width=exp_w, height=exp_h).astype(np.float32)
+                except ValueError as exc:
+                    traj_fails.append(f"'{lbl}' decoded stream mismatch: {exc}")
+                    traj_times.append(t0)
+                    continue
                 actual_n = int(frames_arr.shape[0])
 
                 roi_t = tc_cfg.get("roi", [0, 0, exp_w, exp_h])

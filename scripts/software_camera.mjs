@@ -492,7 +492,7 @@ export function evaluateCameraAt(plan, t) {
       cx = catmullRom1D(q0.cx, q1.cx, q2.cx, q3.cx, localU);
       cy = catmullRom1D(q0.cy, q1.cy, q2.cy, q3.cy, localU);
 
-      const hasIndependentZoom = Boolean(seg.zoom_window || seg.zoom_speed_profile);
+      const hasIndependentZoom = Boolean(seg.zoom_window || seg.zoom_speed_profile || staggerRatio > 0);
       if (!hasIndependentZoom) {
         if (segScaleMode === 'linear') {
           scale = Math.max(1.0, catmullRom1D(q0.scale ?? 1, q1.scale ?? 1, q2.scale ?? 1, q3.scale ?? 1, localU));

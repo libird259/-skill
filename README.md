@@ -1,4 +1,4 @@
-# `apple-product-film` v3.3.1 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
+# `apple-product-film` v3.3.2 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -78,7 +78,7 @@
 9. **v3.3.x 软硬双栖运镜轨迹与工程硬化（[`references/camera_trajectories.md`](./references/camera_trajectories.md)）**
    - **纯软件 / 2.5D 相机引擎扩展（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**：空间轨迹由 3 种增至 **8 种**（新增 `s_curve` 优雅斜切、`orbit_2d` 围绕圆心环绕、`l_dogleg` 圆角折线平移、`spiral_pull` 对数螺旋拉远、`whip_pan` 甩镜横移带微幅呼吸缩放），导演模式由 5 种增至 **8 种**（新增 `rack_focus_shift` 景深焦点转移、`match_cut_hop` 动作接力匹配跳切、`reveal_pullback` 全景揭晓回拉），新增 `whip_snap` 与 `cinematic_breath` 速度曲线及独立 `focusPlane` 景深通道；
    - **3D 硬件 / 混合 Cycles 引擎扩展（[`scripts/blender/animation.py`](./scripts/blender/animation.py)）**：在 `spline`/`shallow_arc`/`linear_dolly` 基础上新增 **6 种** 物理 3D 运镜轨迹（`turntable_orbit` 360° 展示台环绕、`crane_pedestal` 摇臂升降俯仰、`macro_slider_parallax` 微距电控滑轨、`spiral_reveal` 对数螺旋揭幕、`rack_focus_static` 固定机位前/后景拉焦、`dolly_zoom_push` 希区柯克变焦推拉兼顾自动 `lens` 关键帧与视角透视补偿），全部支持无 Blender 纯 Python 求值测试；
-   - **v3.3.1 工程硬化补丁**：`CORE_LEAK_RE` 剥离私人规则改为通用宿主路径 + `.gitignore` sidecar 扩展，`plan.py` 使用 `deque` 并补充缺失 `node` 的跳过告警，`verify_master_mp4.py` 向量化 `_phase_corr_shift`、提升 `max_corr_with_lag` 至逐样本精度并完善 `_decode_video_window_rgb` 与 Gate 11 短片说明。
+   - **v3.3.1–v3.3.2 工程与兼容性加固**：`install` 采用同盘临时目录复制 + 泄漏自检通过后再原子切换并禁止覆盖活跃源码树；`animation.py` 共享初始焦距解析并解耦 `rack_focus_static` 的 `Studio_AimTarget` 朝向与景深目标；`software_camera.mjs` 修复 `catmull_rom` 带 `via` 点的 `stagger_ratio` 时序；`verify_master_mp4.py` 向量化相位相关并严格校验解码流分辨率；`run_v31_falsepass_suite.py` 对齐 13 组完整回归并在缺 Case 03 时显式标记 `SKIPPED`；`requirements.lock` 补齐 `numpy`。
 
 ---
 
@@ -139,7 +139,7 @@ python scripts/film.py qa            --project examples/fan/film.json --out buil
 # 8 秒旧版风扇 12 组正反例回归（验证旧项目 100% 兼容）
 python scripts/run_qa_suite.py --build build/fan_run --project examples/fan/film.json --out build/qa_suite_fan
 
-# v3.1 新增 9 组防误放行与原生录屏回归（20Hz/30Hz 移动手机屏 / 60Hz+1Hz / 剪后+3dB / 5.96s C1 / native_capture / 4K 错标 1080p + 缺 BT.709 标签）
+# 13 组防误放行与原生录屏回归（缺 WaveTrim 母版时默认报错退出，快跑可加 --allow-partial）
 python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out build/qa_suite_v31
 ```
 
@@ -147,7 +147,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.3.1 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.3.2 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南

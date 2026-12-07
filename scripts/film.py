@@ -36,6 +36,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -795,47 +796,76 @@ def run_qa(project: Path, out_dir: Path, label: str = "delivery") -> dict:
 
 
 def run_install(dest: Path, force: bool) -> None:
-    target = dest.resolve() / "apple-product-film"
-    if target.exists():
-        if not force:
-            raise FileExistsError(f"Target already exists: {target} (pass --force to replace)")
-        shutil.rmtree(target)
+    src_root = SKILL_ROOT.resolve()
+    dest_dir = dest.resolve()
+    target = (dest_dir / "apple-product-film").resolve()
+    if target == src_root or src_root in target.parents or target in src_root.parents:
+        raise ValueError(
+            f"Refusing to install over active source tree: target={target}, source={src_root}. "
+            "Pass a --dest outside the current skill directory."
+        )
+    if target.exists() and not force:
+        raise FileExistsError(f"Target already exists: {target} (pass --force to replace)")
 
+    dest_dir.mkdir(parents=True, exist_ok=True)
     skip_dirs = {"__pycache__", ".git", "build", "out", "dist", "node_modules"}
     skip_files = {"leak_patterns.txt"}
 
     def ignore_fn(_src, names):
         out = []
         for n in names:
-            if n in skip_dirs or n in skip_files or n.endswith(".pyc") or n.startswith(".chrome_") or n.startswith(".cdp_60fps_"):
+            if (
+                n in skip_dirs
+                or n in skip_files
+                or n.endswith(".pyc")
+                or n.startswith(".chrome_")
+                or n.startswith(".cdp_60fps_")
+                or n.startswith(".apf_install_stage_")
+            ):
                 out.append(n)
         return out
 
-    shutil.copytree(SKILL_ROOT, target, ignore=ignore_fn)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=".apf_install_stage_", dir=str(dest_dir)))
+    stage_target = tmp_dir / "apple-product-film"
+    backup_target = tmp_dir / "_old_backup"
+    try:
+        shutil.copytree(src_root, stage_target, ignore=ignore_fn)
 
-    leak_regexes = _load_leak_regexes()
-    leaks = []
-    for p in target.rglob("*"):
-        if not p.is_file() or "examples" in p.parts:
-            continue
-        if p.name in ("film.py", "run_qa_suite.py"):
-            continue
-        if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".glb", ".wav", ".mp4", ".exr"):
-            continue
-        txt = p.read_text(encoding="utf-8", errors="ignore")
-        for pat in leak_regexes:
-            for m in pat.finditer(txt):
-                leaks.append(f"{p.relative_to(target)}: {m.group(0)}")
-    if leaks:
-        raise RuntimeError("Portability leak check FAILED:\n  " + "\n  ".join(leaks))
+        leak_regexes = _load_leak_regexes()
+        leaks = []
+        for p in stage_target.rglob("*"):
+            if not p.is_file() or "examples" in p.parts:
+                continue
+            if p.name in ("film.py", "run_qa_suite.py"):
+                continue
+            if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".glb", ".wav", ".mp4", ".exr"):
+                continue
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            for pat in leak_regexes:
+                for m in pat.finditer(txt):
+                    leaks.append(f"{p.relative_to(stage_target)}: {m.group(0)}")
+        if leaks:
+            raise RuntimeError("Portability leak check FAILED:\n  " + "\n  ".join(leaks))
+
+        had_existing = target.exists()
+        if had_existing:
+            target.rename(backup_target)
+        try:
+            stage_target.rename(target)
+        except Exception:
+            if had_existing and backup_target.exists() and not target.exists():
+                backup_target.rename(target)
+            raise
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.3.1 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v3.3.2 -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.3.1 Unified Public CLI")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.3.2 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[

@@ -152,7 +152,7 @@ Evaluated cleanly on sub-frames (`motion_pad_before` / `motion_pad_after`) via `
 | **`crane_pedestal`** | Vertical booming pedestal + sinusoidal `crane_arc_offset` pull-over | `start_location`, `end_location`, `crane_arc_offset: [dx, dy, dz]` | Low desk-level macro rising dramatically to top-down Bento elevation |
 | **`macro_slider_parallax`** | Tight short-stroke lateral rail (`apple_keynote_settle` + optional `slider_bow_y`) | `start_location`, `end_location`, `slider_bow_y` | Shallow-DOF (`f/2.8`) port/engraving/switch micro parallax |
 | **`spiral_reveal`** | Simultaneous azimuth sweep + exponential radial unwind + vertical climb | `arc_center`, `start_deg`, `end_deg`, `radius_start`, `radius_end`, `z_start`, `z_end` | Tight button/screen detail unwinding smoothly into full industrial silhouette |
-| **`rack_focus_static`** | Locked tripod (`start_location`), `FocusTarget` sweeps `start_target -> end_target` | `start_location`, `start_target`, `end_target`, `speed_profile` | Foreground bezel/glass reflection to sharp screen UI or companion device behind |
+| **`rack_focus_static`** | Locked tripod (`start_location`) & fixed aim (`aim_target`, defaults to `start_target`), while `FocusTarget` sweeps `start_target -> end_target` | `start_location`, `start_target`, `end_target`, *(optional `aim_target`)*, `speed_profile` | Foreground bezel/glass reflection to sharp screen UI or companion device behind |
 | **`dolly_zoom_push`** | Exponential focal zoom (`lens_start -> lens_end`) + inverse perspective dolly | `lens_start`, `lens_end`, `start_location`, *(optional `end_location`)* | Dramatic background compression (`35mm -> 85mm`) while keeping foreground scale locked |
 
 ### 2.2 Copy-Paste 3D Shot Specs (`film.json` / `shots[].camera`)

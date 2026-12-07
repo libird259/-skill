@@ -1,4 +1,4 @@
-# Minimal Python dependencies for apple-product-film v3.0 Module 1
-# Tested on Python 3.14 (Windows 11) + Blender 4.5.12 LTS
+# Minimal Python dependencies for apple-product-film (tested on Python 3.14 + Blender 4.5.12 LTS)
+numpy>=1.26.0
 Pillow>=10.0.0
 imageio-ffmpeg>=0.5.1
