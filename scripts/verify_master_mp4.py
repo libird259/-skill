@@ -54,23 +54,29 @@ def _get_toolchain() -> dict:
     return _TC_CACHE
 
 
-_DIM_CACHE: dict[str, tuple[int, int]] = {}
+_DIM_CACHE: dict[str, tuple[tuple[int, int, int], tuple[int, int]]] = {}
 
 
 def _probe_video_dimensions(mp4: Path) -> tuple[int, int]:
-    key = str(mp4.resolve())
-    if key not in _DIM_CACHE:
-        tc = _get_toolchain()
-        ffprobe = tc.get("ffprobe") or shutil.which("ffprobe")
-        if not ffprobe:
-            raise RuntimeError("ffprobe unavailable to verify decoded video dimensions")
-        raw = subprocess.check_output([
-            ffprobe, "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", str(mp4),
-        ], text=True, encoding="utf-8").strip().splitlines()[0]
-        w_s, h_s = raw.split("x", 1)
-        _DIM_CACHE[key] = (int(w_s), int(h_s))
-    return _DIM_CACHE[key]
+    resolved = mp4.resolve()
+    st = resolved.stat()
+    version_sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+    key = str(resolved)
+    cached = _DIM_CACHE.get(key)
+    if cached is not None and cached[0] == version_sig:
+        return cached[1]
+    tc = _get_toolchain()
+    ffprobe = tc.get("ffprobe") or shutil.which("ffprobe")
+    if not ffprobe:
+        raise RuntimeError("ffprobe unavailable to verify decoded video dimensions")
+    raw = subprocess.check_output([
+        ffprobe, "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", str(resolved),
+    ], text=True, encoding="utf-8").strip().splitlines()[0]
+    w_s, h_s = raw.split("x", 1)
+    dims = (int(w_s), int(h_s))
+    _DIM_CACHE[key] = (version_sig, dims)
+    return dims
 
 
 def _decode_video_window_rgb(ffmpeg: str, mp4: Path, start_sec: float, count: int, width: int = 1920, height: int = 1080) -> np.ndarray:
