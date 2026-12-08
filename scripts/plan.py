@@ -667,7 +667,14 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         else:
             raise KeyError(f"Overlay '{oid}' missing required 'html_path'")
 
-        ov_copy = copy_data.get("overlays", {}).get(oid, {})
+        copy_overlays = copy_data.get("overlays") if isinstance(copy_data.get("overlays"), dict) else {}
+        copy_key_missing = bool(ov_html_rel and copy_overlays and oid not in copy_overlays)
+        if copy_key_missing:
+            print(
+                f"[plan:warn] Overlay '{oid}' not found in copy.json['overlays'] "
+                f"(available: {sorted(copy_overlays.keys())})"
+            )
+        ov_copy = copy_overlays.get(oid, {})
         plate_sid = ov.get("plate_shot_id")
         if plate_sid and plate_sid not in shot_by_id:
             raise KeyError(f"Overlay '{oid}' references unknown plate_shot_id '{plate_sid}'")
@@ -731,6 +738,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             "overlay_cache_key": overlay_cache_key,
             "background_color": ov.get("background_color", "#07090E"),
             "copy": ov_copy,
+            "copy_key_missing": copy_key_missing,
             "product_specs": specs_data,
         })
 

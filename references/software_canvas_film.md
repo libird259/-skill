@@ -113,3 +113,22 @@ python scripts/film.py export-jianying  --project examples/wavetrim/film.json --
 Confirm two intuitive acceptance questions directly on the finished 1080p60 MP4 (and at `390px` mobile width):
 - **Muted**: Can a viewer immediately tell *what* moved, where it started, how it docked, and where it stopped?
 - **With sound**: Can a viewer hear genuine improvement across the seam at exact `0.0 dB` matched gain?
+
+---
+
+## 6. Zero-Cut Phone-to-Software Transitions & Production Engineering Lessons (`v3.5.0`)
+
+Validated during 60s hybrid flagship production (`landscape 1920×1080` 60fps BT.709):
+
+1. **Continuous Luminous Perimeter Trace + Seamless Bridge Hops (`sampleRoundedRectPerimeter`, `evaluateOrbBridgePoint`)**:
+   - Instead of popping sudden outlines around UI blocks inside a phone mockup, sample each card's exact clockwise arc-length perimeter (4 straight edges + 4 circular corner arcs) to draw a glowing comet head and energized rim trail sequentially across target cards, linked across vertical card gaps by smooth quadratic-Bezier bridge hops.
+2. **One-Way Staggered Peel-Out Decoupled from `cam.layerExplode` (`evaluateStaggeredPeelOut`)**:
+   - Never drive card peel-out interpolation (`onPhone -> floating`) directly from `cam.layerExplode`: if a downstream camera segment (`return_flat_hold`) resets `layer_explode` back to `0.0`, coupled cards will snap back inside the phone! Keep peel-out monotonic via `evaluateStaggeredPeelOut` while reserving `cam.layerExplode` strictly for Z-axis parallax and subtle tilt.
+   - Maintain `>= 35px` vertical clearance between floating Z-layers even at peak `layerExplode = 1.0`, and align scrolled vs. full-screen UI sources (`dy` scroll-offset top strip composited cleanly with live bottom crop).
+3. **Cross-Cut Ambient Specular Lock (`continuityAnchor`) + `cut_continuity_checks`**:
+   - Even when phone geometry and camera state match across a cut boundary, resetting local `sweepProgress` / `lightSweepNorm` between `shot A` (near `1.0`) and `shot B` (near `0.0`) creates an obvious background spotlight jump (`MAD ~ 12.5`).
+   - Pass `{ continuityAnchor: { target: 0.5, blend01 } }` to `evaluateCameraParallax` so both the stage radial glow and glass catchlight settle cleanly onto `0.5` across the cut (`MAD < 3.0`), and verify quantitatively with `qa_declarations.cut_continuity_checks` (`cut_continuity_audit`).
+4. **Pipeline Hygiene & Fail-Fast Guards**:
+   - Keep `portal_manifest.json` `source_frame_map` authoritative when computing which local frame corresponds to the final visible frame before an edit cut.
+   - Never share a single `--out` build directory concurrently between prep sub-projects and the main `film.json` (`film.py` auto-guards mismatched `edit-plan.json`).
+   - Fail fast on Headless Chrome `Runtime.evaluate` `exceptionDetails` during `web_capture` and check `copy.json` overlay keys at `plan` time (`copy_key_missing`).

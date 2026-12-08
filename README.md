@@ -1,4 +1,4 @@
-# `apple-product-film` v3.4.4 — 硬件 / 纯软件 / 软硬联动统一 60fps 产品宣传片技能包
+# `apple-product-film` v3.5.0 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -82,7 +82,11 @@
 10. **v3.4.0 旗舰级运镜全景与软硬联动炫技工具链（[`references/camera_trajectories.md`](./references/camera_trajectories.md)）**
    - **3D 硬件侧扩展至 14 种运镜（[`scripts/blender/animation.py`](./scripts/blender/animation.py)）**：新增 `horizon_roll_settle`（斜角推入水平归正，`Studio_CamRig` 独立滚转无偏航）、`overhead_knolling_drop`（90° 正俯拍压降防万向锁翻转）、`edge_skim_macro`（115mm `f/2.0` 浅景深倒角擦拭）、`pendulum_swing`（物理单摆弧线）与 `portal_dive`（指数迫近直至精确填满屏幕宽高比 `d_fill`），并支持导出 3D `sweep_light` 逐帧同步轨（`export_sweep_sync_track`）；
    - **软件 / 2.5D 扩展至 9 路径 + 9 模式（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**：新增 `magnetic_follow` 磁吸死区跟拍、`z_layer_explode` 2.5D UI 分层展开（`evaluateLayerStackTransforms`）、`evaluateTactileRecoil` 4–6 帧触觉微震回弹、`evaluateSplitWipe` 光学扫线对比，以及 `evaluateCameraParallax` 接收 3D `sweepSyncTrack` 同源扫光；
-   - **软硬炫技与交付工具（[`scripts/film.py`](./scripts/film.py)）**：新增 `portal-bridge`（3D↔软件穿屏一镜到底过渡合成）、`snap-audio`（48 kHz 连续窗口声学瞬态检测：微震回弹任意段可卡点，速度峰值 ±1 帧卡点适用于非匀速缓动/弹簧曲线如 `apple_keynote_settle` / `whip_snap` / `asym_cruise` / `smooth` 等，对 `linear` / `continuous_through` / `hold` 等匀速曲线无内部速度峰会跳过并提示）、`spatial_weave`（32-bit Cryptomatte 后+前空间穿插合成）与 `export-vertical`（一键逐帧精确焦点追踪输出 `1080×1920 60fps BT.709` 竖屏版及 `390px` 4 关键帧故事板预览条）。
+   - **软硬炫技与交付工具（[`scripts/film.py`](./scripts/film.py)）**：新增 `portal-bridge`（3D↔软件穿屏一镜到底过渡合成）、`snap-audio`（48 kHz 连续窗口声学瞬态检测：微震回弹任意段可卡点，速度峰值 ±1 帧卡点适用于非匀速缓动/弹簧曲线如 `apple_keynote_settle` / `whip_snap` / `asym_cruise` / `smooth` 等，对 `linear` / `continuous_through` / `hold` 等匀速曲线无内部速度峰会跳过并提示）与 `spatial_weave`（32-bit Cryptomatte 后+前空间穿插合成）。
+11. **v3.5.0 60 秒旗舰实战沉淀 & 专注 16:9 横屏成片（[`references/software_canvas_film.md`](./references/software_canvas_film.md)）**
+   - **专注 16:9 横屏旗舰成片**：移除 `export-vertical`（`scripts/reframe_vertical.py`）竖屏裁剪流程，全链路专攻 **1920×1080 60fps BT.709** 横屏成片与无字底片交付；
+   - **零跳变光点绕圈与剥离原语（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**：导出精确圆角矩形弧长采样 `sampleRoundedRectPerimeter`、连续跨卡跃迁 `evaluateOrbBridgePoint`、单向错峰剥离 `evaluateStaggeredPeelOut`（与 `cam.layerExplode` 解耦，防止回正段把卡片吸回手机），以及 `evaluateCameraParallax` 的 `lightSweepNorm` 别名与跨切点扫光锚点 `continuityAnchor`；
+   - **流程防呆与切点量化 QA**：[`scripts/portal_bridge.py`](./scripts/portal_bridge.py) 输出 `source_frame_map` 精确帧偏移索引；[`scripts/film.py`](./scripts/film.py) 增加共享 `--out` 目录错项目 `edit-plan.json` 守卫（`[plan-guard]`）；[`scripts/plan.py`](./scripts/plan.py) 编译期即时告警 `copy.json` 键名不匹配；[`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py) 新增可选门禁 `cut_continuity_audit`（`qa_declarations.cut_continuity_checks`）定量校验零跳变切点像素 MAD。
 
 ---
 
@@ -151,7 +155,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.4.0 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.0 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南

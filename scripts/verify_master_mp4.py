@@ -105,6 +105,30 @@ def _decode_video_window_rgb(ffmpeg: str, mp4: Path, start_sec: float, count: in
     return buf.reshape(actual_n, int(height), int(width), 3)
 
 
+def _decode_exact_frame_pair_rgb(
+    ffmpeg: str, mp4: Path, idx_a: int, idx_b: int, width: int = 1920, height: int = 1080
+) -> tuple[np.ndarray, np.ndarray]:
+    """Decode two exact 0-based frames cleanly via select filter in one FFmpeg pass."""
+    actual_w, actual_h = _probe_video_dimensions(mp4)
+    if (actual_w, actual_h) != (int(width), int(height)):
+        raise ValueError(f"Stream dimensions of {mp4.name} are {actual_w}x{actual_h}, expected {int(width)}x{int(height)}")
+    lo, hi = min(idx_a, idx_b), max(idx_a, idx_b)
+    sel = f"eq(n\\,{lo})" if lo == hi else f"eq(n\\,{lo})+eq(n\\,{hi})"
+    raw = subprocess.check_output([
+        ffmpeg, "-v", "error", "-i", str(mp4), "-vf", f"select={sel}",
+        "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ])
+    frame_bytes = int(width) * int(height) * 3
+    buf = np.frombuffer(raw, dtype=np.uint8)
+    expected_n = 1 if lo == hi else 2
+    if len(buf) != expected_n * frame_bytes:
+        raise ValueError(f"Expected {expected_n} frame(s) ({expected_n * frame_bytes} bytes), got {len(buf)} bytes from {mp4.name}")
+    frames = buf.reshape(expected_n, int(height), int(width), 3)
+    if lo == hi:
+        return frames[0], frames[0]
+    return (frames[0], frames[1]) if idx_a <= idx_b else (frames[1], frames[0])
+
+
 def _phase_corr_shift(ref_gray: np.ndarray, cur_gray: np.ndarray, max_shift: int = 28) -> tuple[int, int]:
     """Pure-NumPy 2D FFT phase correlation to estimate integer (dy, dx) rigid shift between consecutive ROIs."""
     r = ref_gray - float(np.mean(ref_gray))
@@ -1860,6 +1884,67 @@ def run_qa(
             },
             required=True,
         )
+
+    # Opt-in Gate 17 (Project-Declared): Zero-Cut Continuity MAD Audit
+    cut_checks = (qa_decl or {}).get("cut_continuity_checks") or []
+    if cut_checks:
+        if not master_mp4.exists() or not frame_map_path.exists():
+            add_gate(
+                "cut_continuity_audit",
+                "MISSING_EVIDENCE",
+                "Need master_mp4 and edit_frame_map.json for cut_continuity_checks",
+                {},
+            )
+        else:
+            fm_rows = json.loads(frame_map_path.read_text(encoding="utf-8")).get("frames") or []
+            cut_rows = []
+            cut_reviews = []
+            for chk in cut_checks:
+                lbl = str(chk.get("label") or f"{chk.get('from_clip_id', '?')}->{chk.get('to_clip_id', '?')}")
+                max_mad = float(chk.get("max_mad", 6.0))
+                idx_a = chk.get("frame_a")
+                idx_b = chk.get("frame_b")
+                if idx_a is None and chk.get("from_clip_id"):
+                    hits_a = [i for i, r in enumerate(fm_rows) if r.get("clip_id") == chk["from_clip_id"]]
+                    if hits_a:
+                        idx_a = hits_a[-1]
+                if idx_b is None and chk.get("to_clip_id"):
+                    hits_b = [i for i, r in enumerate(fm_rows) if r.get("clip_id") == chk["to_clip_id"]]
+                    if hits_b:
+                        idx_b = hits_b[0]
+                if idx_a is None or idx_b is None:
+                    cut_reviews.append(f"{lbl}: could not resolve frame indices ({idx_a}, {idx_b})")
+                    continue
+                fa, fb = _decode_exact_frame_pair_rgb(ffmpeg, master_mp4, int(idx_a), int(idx_b), exp_w, exp_h)
+                diff = np.abs(fa.astype(np.float32) - fb.astype(np.float32))
+                roi = chk.get("roi")
+                if isinstance(roi, list) and len(roi) == 4:
+                    rx, ry, rw, rh = [int(v) for v in roi]
+                    diff = diff[max(0, ry):min(exp_h, ry + rh), max(0, rx):min(exp_w, rx + rw)]
+                mad = round(float(diff.mean()), 4)
+                max_px = round(float(diff.max()), 1)
+                passed = mad <= max_mad
+                cut_rows.append({
+                    "label": lbl,
+                    "frame_a": int(idx_a),
+                    "frame_b": int(idx_b),
+                    "mad": mad,
+                    "max_mad": max_mad,
+                    "max_channel_diff": max_px,
+                    "passed": passed,
+                })
+                if not passed:
+                    cut_reviews.append(f"{lbl} (f{idx_a}->f{idx_b}) MAD={mad} > {max_mad}")
+            cc_status = "REVIEW" if cut_reviews else "PASS"
+            add_gate(
+                "cut_continuity_audit",
+                cc_status,
+                f"Verified {len(cut_rows)} declared zero-cut transition(s) within MAD threshold."
+                if cc_status == "PASS" else "; ".join(cut_reviews),
+                {"cuts": cut_rows, "review_reasons": cut_reviews},
+                required=True,
+                frame=cut_rows[0]["frame_b"] if cut_rows else None,
+            )
 
     return _finalize_report(rep_dir, case_label, tc, gates, plan)
 

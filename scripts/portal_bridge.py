@@ -111,7 +111,7 @@ def build_portal_bridge(
             _emit_img(_load_resized_rgb(p, width, height))
 
         manifest = {
-            "schema_version": "3.4",
+            "schema_version": "3.5",
             "direction": direction,
             "handoff_frames": hf,
             "lead_frames": len(lead_a),
@@ -119,6 +119,14 @@ def build_portal_bridge(
             "total_frames": out_idx,
             "resolution": [width, height],
             "pattern": "frame_%04d.png",
+            "source_frame_map": {
+                "dir_a_total_frames": len(frames_a),
+                "dir_b_total_frames": len(frames_b),
+                "dir_a_lead_range": [0, max(0, len(lead_a) - 1)],
+                "handoff_bridge_range": [len(lead_a), len(lead_a) + hf - 1],
+                "dir_b_offset_in_bridge": len(lead_a),
+                "dir_b_tail_start_local": hf,
+            },
         }
         (stage_dir / "portal_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 

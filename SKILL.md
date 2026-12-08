@@ -1,7 +1,7 @@
 ---
 name: apple-product-film
 description: >-
-  End-to-end production workflow (v3.4.4) for creating Apple-Keynote-grade 1080p 60fps product films
+  End-to-end production workflow (v3.5.0) for creating Apple-Keynote-grade 16:9 landscape (1080p 60fps) product films
   across Hardware, Pure Software (zero Blender), and Hardware+Software Linkage tracks through ONE
   unified CLI (`scripts/film.py`). Supports three first-class shot sources on one 60/1 fps / 48 kHz
   frame clock: `cycles_scene` (real Blender Cycles OptiX + AgX + 32-bit Cryptomatte, 14 3D camera
@@ -12,9 +12,9 @@ description: >-
   and Windows JianYing drafts.
 ---
 
-# `apple-product-film` v3.4.4 — Unified Hardware, Software & Hybrid 60fps Product Film Skill
+# `apple-product-film` v3.5.0 — Unified Hardware, Software & Hybrid 16:9 Landscape 60fps Product Film Skill
 
-Produce **1080p 60fps BT.709 keynote-caliber product films** through **one unified public CLI (`scripts/film.py`)**, one shared frame clock (`60/1 fps`, `48000 Hz`, exact `800 samples/frame`), one contract (`edit-plan.json` + `edit_frame_map.json`), and one tri-state QA engine (`PASS / REVIEW / FAIL`).
+Produce **16:9 landscape (`1920×1080` 60fps BT.709) keynote-caliber product films** through **one unified public CLI (`scripts/film.py`)**, one shared frame clock (`60/1 fps`, `48000 Hz`, exact `800 samples/frame`), one contract (`edit-plan.json` + `edit_frame_map.json`), and one tri-state QA engine (`PASS / REVIEW / FAIL`). *(Landscape-only focus: vertical/mobile `9:16` cropping was removed in v3.5.0.)*
 
 ---
 
@@ -93,7 +93,6 @@ python scripts/film.py qa --project <path/to/film.json> --out <build_dir> --labe
 # 8) Optional flagship utilities & post-delivery handoff
 python scripts/film.py snap-audio       --wav <audio.wav> --camera-plan <cam.json> --out <cam_snapped.json>
 python scripts/film.py portal-bridge    --dir-a <renders_dir> --dir-b <ui_dir> --out <bridge_dir> --direction 3d_to_software
-python scripts/film.py export-vertical  --project <path/to/film.json> --out <build_dir> --camera-plan <cam.json>
 python scripts/film.py export-workbench --project <path/to/film.json> --out <build_dir>
 python scripts/film.py export-jianying  --project <path/to/film.json> --out <build_dir> --draft-name <Name>
 ```

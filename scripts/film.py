@@ -73,7 +73,17 @@ def load_plan(project: Path, out_dir: Path, recompile: bool = True) -> dict:
     plan_file = out_dir / "edit-plan.json"
     if recompile or not plan_file.exists():
         return plan_mod.compile_plan(project, out_dir)
-    return json.loads(plan_file.read_text(encoding="utf-8"))
+    existing = json.loads(plan_file.read_text(encoding="utf-8"))
+    proj_resolved = project.resolve()
+    existing_film = (
+        (Path(existing["project_root"]) / existing["film_rel"]).resolve()
+        if existing.get("project_root") and existing.get("film_rel")
+        else None
+    )
+    if existing_film != proj_resolved:
+        print(f"[plan-guard] edit-plan.json belongs to '{existing_film}' (expected '{proj_resolved}'), recompiling...")
+        return plan_mod.compile_plan(project, out_dir)
+    return existing
 
 
 def select_shots(plan: dict, shot_id: str | None) -> list[dict]:
@@ -892,12 +902,12 @@ def run_install(dest: Path, force: bool) -> None:
             shutil.rmtree(stage_target, ignore_errors=True)
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.4.4 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v3.5.0 -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.4.4 Unified Public CLI")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.5.0 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[
@@ -905,7 +915,7 @@ def main() -> None:
             "plan", "capture", "render", "encode", "build", "verify",
             "matte", "overlay", "composite", "build-overlay",
             "mix", "assemble", "build-edit", "qa",
-            "snap-audio", "portal-bridge", "export-vertical",
+            "snap-audio", "portal-bridge",
             "export-workbench", "export-jianying",
         ],
     )
@@ -918,7 +928,7 @@ def main() -> None:
     ap.add_argument("--overlay", type=str, default=None)
     ap.add_argument("--bgm", type=Path, default=None)
     ap.add_argument("--wav", type=Path, default=None, help="Audio WAV path for `snap-audio`")
-    ap.add_argument("--camera-plan", type=Path, default=None, help="Camera plan JSON path for `snap-audio` / `export-vertical`")
+    ap.add_argument("--camera-plan", type=Path, default=None, help="Camera plan JSON path for `snap-audio`")
     ap.add_argument("--dir-a", type=Path, default=None, help="Sequence A directory for `portal-bridge`")
     ap.add_argument("--dir-b", type=Path, default=None, help="Sequence B directory for `portal-bridge`")
     ap.add_argument("--handoff-frames", type=int, default=12, help="Blend frames for `portal-bridge`")
@@ -1016,16 +1026,6 @@ def main() -> None:
         run_render(p, out_dir, args.shot, args.start, args.end, args.samples, args.preview, args.variant, args.batch_size, args.allow_cpu_preview)
         run_encode(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
         run_verify(p, out_dir, args.shot, args.variant, args.preview)
-    elif args.command == "export-vertical":
-        p = load_plan(args.project, out_dir, recompile=False)
-        v_out = (args.export_out or (out_dir / "vertical_9x16")).resolve()
-        cmd = [
-            sys.executable, str(SCRIPT_DIR / "reframe_vertical.py"),
-            "--plan", str(out_dir / "edit-plan.json"), "--build", str(out_dir), "--out", str(v_out),
-        ]
-        if args.camera_plan:
-            cmd.extend(["--camera-plan", str(args.camera_plan)])
-        subprocess.run(cmd, check=True)
     elif args.command == "export-workbench":
         p = load_plan(args.project, out_dir, recompile=False)
         node = shutil.which("node")

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * apple-product-film v3.4 — Reusable Software Camera Track & 4-Layer Motion Engine
+ * apple-product-film v3.5 — Reusable Software Camera Track & 4-Layer Motion Engine
  *
  * Separates spatial path (`linear`, `arc`, `catmull_rom`, `s_curve`, `orbit_2d`,
  * `l_dogleg`, `spiral_pull`, `whip_pan`, `magnetic_follow`) from speed curve (`hold`, `linear`,
@@ -780,7 +780,8 @@ export function evaluateCameraAt(plan, t) {
 
 /**
  * Derive subtle 2.5D Keynote glass parallax & specular light sweep telemetry from consecutive camera poses.
- * Supports optional `{ sweepSyncTrack, frameIndex }` so software UI specular sweeps match a 3D Blender Cycles `sweep_light`.
+ * Supports optional `{ sweepSyncTrack, frameIndex, continuityAnchor }` so software UI specular sweeps
+ * match a 3D Blender Cycles `sweep_light` and settle smoothly onto a shared cut anchor (`{ target, blend01 }`).
  */
 export function evaluateCameraParallax(camPrev, camCurr, dtSec, opts = null) {
   const dt = Math.max(1e-4, Number(dtSec || (1 / 60)));
@@ -802,13 +803,119 @@ export function evaluateCameraParallax(camPrev, camCurr, dtSec, opts = null) {
       sweepProgress = clamp01(Number(arr[fIdx] ?? sweepProgress));
     }
   }
+  const anchor = opts && opts.continuityAnchor;
+  if (anchor && Number.isFinite(Number(anchor.target)) && Number.isFinite(Number(anchor.blend01))) {
+    sweepProgress = clamp01(lerp(sweepProgress, clamp01(Number(anchor.target)), clamp01(Number(anchor.blend01))));
+  }
+  const sweepFixed = Number(sweepProgress.toFixed(4));
   return {
     panVelPxS: Number(panVelPxS.toFixed(2)),
     zoomVel: Number(zoomVel.toFixed(4)),
     parallaxX,
     parallaxY,
     motionEnergy: Number(motionEnergy.toFixed(4)),
-    sweepProgress: Number(sweepProgress.toFixed(4)),
+    sweepProgress: sweepFixed,
+    lightSweepNorm: sweepFixed,
+  };
+}
+
+/**
+ * Exact arc-length parameterized clockwise perimeter sampler for a rounded rectangle.
+ * Starts at the top-left tangent point `(x + rad, y)` and wraps `u` cleanly modulo 1.
+ * Returns `{ x, y, tx, ty }` with unit tangent vector `(tx, ty)`.
+ */
+export function sampleRoundedRectPerimeter(x, y, w, h, r, u) {
+  const rad = Math.max(0, Math.min(Number(r) || 0, w * 0.5, h * 0.5));
+  const topLen = Math.max(0, w - 2 * rad);
+  const rightLen = Math.max(0, h - 2 * rad);
+  const arcLen = 0.5 * Math.PI * rad;
+  const total = 2 * topLen + 2 * rightLen + 4 * arcLen;
+  if (total <= 1e-6) return { x, y, tx: 1, ty: 0 };
+  const uu = ((Number(u) % 1) + 1) % 1;
+  let d = uu * total;
+
+  if (d <= topLen && topLen > 0) return { x: x + rad + d, y, tx: 1, ty: 0 };
+  d -= topLen;
+  if (d <= arcLen && arcLen > 0) {
+    const a = -Math.PI * 0.5 + (d / arcLen) * (Math.PI * 0.5);
+    return { x: x + w - rad + Math.cos(a) * rad, y: y + rad + Math.sin(a) * rad, tx: -Math.sin(a), ty: Math.cos(a) };
+  }
+  d -= arcLen;
+  if (d <= rightLen && rightLen > 0) return { x: x + w, y: y + rad + d, tx: 0, ty: 1 };
+  d -= rightLen;
+  if (d <= arcLen && arcLen > 0) {
+    const a = (d / arcLen) * (Math.PI * 0.5);
+    return { x: x + w - rad + Math.cos(a) * rad, y: y + h - rad + Math.sin(a) * rad, tx: -Math.sin(a), ty: Math.cos(a) };
+  }
+  d -= arcLen;
+  if (d <= topLen && topLen > 0) return { x: x + w - rad - d, y: y + h, tx: -1, ty: 0 };
+  d -= topLen;
+  if (d <= arcLen && arcLen > 0) {
+    const a = Math.PI * 0.5 + (d / arcLen) * (Math.PI * 0.5);
+    return { x: x + rad + Math.cos(a) * rad, y: y + h - rad + Math.sin(a) * rad, tx: -Math.sin(a), ty: Math.cos(a) };
+  }
+  d -= arcLen;
+  if (d <= rightLen && rightLen > 0) return { x, y: y + h - rad - d, tx: 0, ty: -1 };
+  d -= rightLen;
+  const a = arcLen > 0 ? Math.PI + (Math.min(d, arcLen) / arcLen) * (Math.PI * 0.5) : 1.5 * Math.PI;
+  return { x: x + rad + Math.cos(a) * rad, y: y + rad + Math.sin(a) * rad, tx: -Math.sin(a), ty: Math.cos(a) };
+}
+
+/**
+ * Quadratic Bezier bridge interpolation for continuous light-dot transitions between stacked cards.
+ */
+export function evaluateOrbBridgePoint(p0, p1, ctrlX, t01) {
+  const u = clamp01(Number(t01) || 0);
+  const mx = Number(ctrlX);
+  const my = (Number(p0.y) + Number(p1.y)) * 0.5;
+  const k = 1 - u;
+  return {
+    x: k * k * Number(p0.x) + 2 * k * u * mx + u * u * Number(p1.x),
+    y: k * k * Number(p0.y) + 2 * k * u * my + u * u * Number(p1.y),
+  };
+}
+
+/**
+ * Strictly one-way staggered peel-out evaluator (`onPhone -> floating`) decoupled from `cam.layerExplode`
+ * so later camera segments returning `layer_explode -> 0` (such as `return_flat_hold`) never snap floating
+ * cards back onto the phone chassis.
+ */
+export function evaluateStaggeredPeelOut(frameIndex, cardSpecs = [], opts = {}) {
+  const easeOutQuint = (t) => 1 - Math.pow(1 - clamp01(t), 5);
+  const f = Math.max(0, Number(frameIndex) || 0);
+  const bdDur = Math.max(1, Number(opts.backdropDurationFrames ?? 64));
+  const bdMinAlpha = Number(opts.backdropMinAlpha ?? 0.14);
+  const bdMinScale = Number(opts.backdropMinScale ?? 0.92);
+  const rimStart = Number(opts.rimStart ?? 1.08);
+  const chromeRamp = Math.max(1, Number(opts.chromeRampFrames ?? 6));
+
+  const bgProgress = easeOutQuint(clamp01(f / bdDur));
+  const cards = (Array.isArray(cardSpecs) ? cardSpecs : []).map((spec) => {
+    const startF = Number(spec.startFrame ?? 0);
+    const durF = Math.max(1, Number(spec.durationFrames ?? 56));
+    const u = easeOutQuint(clamp01((f - startF) / durF));
+    const a = spec.onPhone || { x: 0, y: 0, w: 0, h: 0, r: 0 };
+    const b = spec.floating || a;
+    return {
+      id: spec.id,
+      progress: Number(u.toFixed(6)),
+      x: lerp(a.x, b.x, u),
+      y: lerp(a.y, b.y, u),
+      w: lerp(a.w, b.w, u),
+      h: lerp(a.h, b.h, u),
+      r: lerp(a.r ?? 0, b.r ?? a.r ?? 0, u),
+      rimIntensity: Number(((1 - u) * rimStart).toFixed(4)),
+      chromeAlpha: clamp01(f / chromeRamp),
+    };
+  });
+
+  return {
+    backdrop: {
+      progress: Number(bgProgress.toFixed(6)),
+      alpha: lerp(1.0, bdMinAlpha, bgProgress),
+      scale: lerp(1.0, bdMinScale, bgProgress),
+    },
+    cards,
   };
 }
 
