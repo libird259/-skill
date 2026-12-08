@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.0 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.5.1 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -83,7 +83,7 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 11. **v3.5.0 Flagship Production Lessons & 16:9 Landscape-Only Focus ([`references/software_canvas_film.md`](./references/software_canvas_film.md))**
    - **Laser-Focused 16:9 Landscape Pipeline**: Removes `export-vertical` (`scripts/reframe_vertical.py`) portrait cropping so the skill targets **1920×1080 60fps BT.709** landscape master & clean-plate deliverables exclusively;
    - **Zero-Cut Perimeter Orbit & Peel-Out Primitives (`scripts/software_camera.mjs`)**: Exports `sampleRoundedRectPerimeter` (exact arc-length rounded-rect edge sampler), `evaluateOrbBridgePoint` (continuous card-to-card Bezier hop), `evaluateStaggeredPeelOut` (monotonic one-way peel-out decoupled from `cam.layerExplode`), plus `lightSweepNorm` alias and `continuityAnchor` sweep lock in `evaluateCameraParallax`;
-   - **Pipeline Guards & Quantitative Cut QA**: [`scripts/portal_bridge.py`](./scripts/portal_bridge.py) writes exact `source_frame_map` offsets into `portal_manifest.json`; [`scripts/film.py`](./scripts/film.py) adds multi-project `--out` `edit-plan.json` collision detection (`[plan-guard]`); [`scripts/plan.py`](./scripts/plan.py) warns early on missing `copy.json` overlay keys; [`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py) adds opt-in `cut_continuity_audit` (`qa_declarations.cut_continuity_checks`) measuring decoded cut-frame MAD.
+   - **Pipeline Guards & Hardened Cut Continuity QA (`v3.5.1`)**: [`scripts/portal_bridge.py`](./scripts/portal_bridge.py) writes exact `source_frame_map` offsets into `portal_manifest.json`; [`scripts/film.py`](./scripts/film.py) adds multi-project `--out` `edit-plan.json` collision detection (`[plan-guard]`); [`scripts/plan.py`](./scripts/plan.py) warns early on missing `copy.json` overlay keys and rejects identical-frame `cut_continuity_checks` or out-of-bounds/empty `roi`; [`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py) validates identical frames and invalid `roi` at QA time as `REVIEW` without crashing the report, and accelerates confirmed-CFR adjacent cuts via short-window decode and multi-cut batches via single-pass `select` decode (bit-exact, ~2x faster).
 
 ---
 

@@ -105,28 +105,56 @@ def _decode_video_window_rgb(ffmpeg: str, mp4: Path, start_sec: float, count: in
     return buf.reshape(actual_n, int(height), int(width), 3)
 
 
-def _decode_exact_frame_pair_rgb(
-    ffmpeg: str, mp4: Path, idx_a: int, idx_b: int, width: int = 1920, height: int = 1080
-) -> tuple[np.ndarray, np.ndarray]:
-    """Decode two exact 0-based frames cleanly via select filter in one FFmpeg pass."""
+def _decode_exact_frames_rgb(
+    ffmpeg: str, mp4: Path, frame_indices: list[int], width: int = 1920, height: int = 1080
+) -> dict[int, np.ndarray]:
+    """Decode a batch of exact 0-based frames cleanly via one single FFmpeg `select` pass."""
+    sorted_idx = sorted({int(i) for i in frame_indices})
+    if not sorted_idx:
+        return {}
     actual_w, actual_h = _probe_video_dimensions(mp4)
     if (actual_w, actual_h) != (int(width), int(height)):
         raise ValueError(f"Stream dimensions of {mp4.name} are {actual_w}x{actual_h}, expected {int(width)}x{int(height)}")
-    lo, hi = min(idx_a, idx_b), max(idx_a, idx_b)
-    sel = f"eq(n\\,{lo})" if lo == hi else f"eq(n\\,{lo})+eq(n\\,{hi})"
+    sel = "+".join(f"eq(n\\,{i})" for i in sorted_idx)
     raw = subprocess.check_output([
         ffmpeg, "-v", "error", "-i", str(mp4), "-vf", f"select={sel}",
-        "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        "-fps_mode", "passthrough", "-vframes", str(len(sorted_idx)),
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
     ])
     frame_bytes = int(width) * int(height) * 3
     buf = np.frombuffer(raw, dtype=np.uint8)
-    expected_n = 1 if lo == hi else 2
+    expected_n = len(sorted_idx)
     if len(buf) != expected_n * frame_bytes:
         raise ValueError(f"Expected {expected_n} frame(s) ({expected_n * frame_bytes} bytes), got {len(buf)} bytes from {mp4.name}")
     frames = buf.reshape(expected_n, int(height), int(width), 3)
-    if lo == hi:
-        return frames[0], frames[0]
-    return (frames[0], frames[1]) if idx_a <= idx_b else (frames[1], frames[0])
+    return {idx: frames[k] for k, idx in enumerate(sorted_idx)}
+
+
+def _decode_exact_frame_pair_rgb(
+    ffmpeg: str, mp4: Path, idx_a: int, idx_b: int, width: int = 1920, height: int = 1080
+) -> tuple[np.ndarray, np.ndarray]:
+    """Decode two distinct exact 0-based frames via `select` filter in one FFmpeg pass."""
+    a, b = int(idx_a), int(idx_b)
+    if a == b:
+        raise ValueError(f"Refusing identical frame comparison (frame_a={a}, frame_b={b})")
+    dec = _decode_exact_frames_rgb(ffmpeg, mp4, [a, b], width=width, height=height)
+    return dec[a], dec[b]
+
+
+def _validate_cut_roi(roi, width: int, height: int) -> tuple[tuple[int, int, int, int] | None, str | None]:
+    """Validate ROI `[x, y, w, h]` against canvas dimensions, returning `(clipped_box, error_msg)`."""
+    if roi is None:
+        return None, None
+    if not isinstance(roi, (list, tuple)) or len(roi) != 4 or any(
+        isinstance(v, bool) or not isinstance(v, (int, float)) for v in roi
+    ):
+        return None, f"invalid roi={roi!r} for frame size {width}x{height} (expected [x, y, w, h] numbers)"
+    rx, ry, rw, rh = [int(v) for v in roi]
+    x0, y0 = max(0, rx), max(0, ry)
+    x1, y1 = min(int(width), rx + rw), min(int(height), ry + rh)
+    if rw <= 0 or rh <= 0 or x1 <= x0 or y1 <= y0:
+        return None, f"roi={roi!r} has empty intersection with frame size {width}x{height}"
+    return (x0, y0, x1, y1), None
 
 
 def _phase_corr_shift(ref_gray: np.ndarray, cur_gray: np.ndarray, max_shift: int = 28) -> tuple[int, int]:
@@ -1897,53 +1925,142 @@ def run_qa(
             )
         else:
             fm_rows = json.loads(frame_map_path.read_text(encoding="utf-8")).get("frames") or []
+            n_fm = len(fm_rows)
+            v_info = (master_probe or {}).get("video") or {}
+            avg_rate = v_info.get("avg_frame_rate") or ""
+            is_confirmed_cfr = (v_info.get("r_frame_rate") == f"{fps}/1" and avg_rate == f"{fps}/1")
+
             cut_rows = []
             cut_reviews = []
+            valid_checks = []
             for chk in cut_checks:
                 lbl = str(chk.get("label") or f"{chk.get('from_clip_id', '?')}->{chk.get('to_clip_id', '?')}")
                 max_mad = float(chk.get("max_mad", 6.0))
-                idx_a = chk.get("frame_a")
-                idx_b = chk.get("frame_b")
-                if idx_a is None and chk.get("from_clip_id"):
+                raw_a = chk.get("frame_a")
+                raw_b = chk.get("frame_b")
+
+                idx_a = None
+                idx_b = None
+                idx_err = None
+                if raw_a is not None:
+                    if isinstance(raw_a, bool) or not isinstance(raw_a, int):
+                        idx_err = f"{lbl}: invalid non-integer frame_a={raw_a!r}"
+                    else:
+                        idx_a = int(raw_a)
+                elif chk.get("from_clip_id"):
                     hits_a = [i for i, r in enumerate(fm_rows) if r.get("clip_id") == chk["from_clip_id"]]
                     if hits_a:
                         idx_a = hits_a[-1]
-                if idx_b is None and chk.get("to_clip_id"):
+
+                if raw_b is not None:
+                    if isinstance(raw_b, bool) or not isinstance(raw_b, int):
+                        idx_err = idx_err or f"{lbl}: invalid non-integer frame_b={raw_b!r}"
+                    else:
+                        idx_b = int(raw_b)
+                elif chk.get("to_clip_id"):
                     hits_b = [i for i, r in enumerate(fm_rows) if r.get("clip_id") == chk["to_clip_id"]]
                     if hits_b:
                         idx_b = hits_b[0]
-                if idx_a is None or idx_b is None:
-                    cut_reviews.append(f"{lbl}: could not resolve frame indices ({idx_a}, {idx_b})")
+
+                if idx_err:
+                    cut_rows.append({"label": lbl, "frame_a": raw_a, "frame_b": raw_b, "passed": False, "error": idx_err})
+                    cut_reviews.append(idx_err)
                     continue
-                fa, fb = _decode_exact_frame_pair_rgb(ffmpeg, master_mp4, int(idx_a), int(idx_b), exp_w, exp_h)
+                if idx_a is None or idx_b is None:
+                    msg = f"{lbl}: could not resolve frame indices ({idx_a}, {idx_b})"
+                    cut_rows.append({"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "passed": False, "error": msg})
+                    cut_reviews.append(msg)
+                    continue
+                if not (0 <= idx_a < n_fm) or not (0 <= idx_b < n_fm):
+                    msg = f"{lbl}: frame index out of range (frame_a={idx_a}, frame_b={idx_b}, total_frames={n_fm})"
+                    cut_rows.append({"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "passed": False, "error": msg})
+                    cut_reviews.append(msg)
+                    continue
+                if idx_a == idx_b:
+                    msg = f"{lbl}: identical frame indices rejected (frame_a={idx_a}, frame_b={idx_b}); two distinct frames are required"
+                    cut_rows.append({"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "passed": False, "error": msg})
+                    cut_reviews.append(msg)
+                    continue
+
+                roi_raw = chk.get("roi")
+                roi_box, roi_err = _validate_cut_roi(roi_raw, exp_w, exp_h)
+                if roi_err:
+                    msg = f"{lbl}: {roi_err}"
+                    cut_rows.append({
+                        "label": lbl, "frame_a": idx_a, "frame_b": idx_b,
+                        "roi": roi_raw, "frame_size": [exp_w, exp_h], "passed": False, "error": msg,
+                    })
+                    cut_reviews.append(msg)
+                    continue
+
+                valid_checks.append({
+                    "label": lbl, "idx_a": idx_a, "idx_b": idx_b,
+                    "max_mad": max_mad, "roi_raw": roi_raw, "roi_box": roi_box,
+                })
+
+            decode_mode = "none"
+            frame_cache: dict[int, np.ndarray] = {}
+            if valid_checks:
+                if (
+                    is_confirmed_cfr
+                    and len(valid_checks) == 1
+                    and abs(valid_checks[0]["idx_b"] - valid_checks[0]["idx_a"]) == 1
+                ):
+                    decode_mode = "cfr_short_window"
+                    lo = min(valid_checks[0]["idx_a"], valid_checks[0]["idx_b"])
+                    ss = max(0.0, (lo - 0.25) / fps)
+                    win = _decode_video_window_rgb(ffmpeg, master_mp4, ss, 2, exp_w, exp_h)
+                    if len(win) != 2:
+                        raise RuntimeError(f"Short-window CFR decode returned {len(win)} frame(s) at f{lo}")
+                    frame_cache = {lo: win[0], lo + 1: win[1]}
+                else:
+                    decode_mode = "batched_exact_select"
+                    all_needed = sorted({i for c in valid_checks for i in (c["idx_a"], c["idx_b"])})
+                    frame_cache = _decode_exact_frames_rgb(ffmpeg, master_mp4, all_needed, exp_w, exp_h)
+
+            for vc in valid_checks:
+                fa = frame_cache[vc["idx_a"]]
+                fb = frame_cache[vc["idx_b"]]
                 diff = np.abs(fa.astype(np.float32) - fb.astype(np.float32))
-                roi = chk.get("roi")
-                if isinstance(roi, list) and len(roi) == 4:
-                    rx, ry, rw, rh = [int(v) for v in roi]
-                    diff = diff[max(0, ry):min(exp_h, ry + rh), max(0, rx):min(exp_w, rx + rw)]
+                if vc["roi_box"] is not None:
+                    x0, y0, x1, y1 = vc["roi_box"]
+                    diff = diff[y0:y1, x0:x1]
                 mad = round(float(diff.mean()), 4)
                 max_px = round(float(diff.max()), 1)
-                passed = mad <= max_mad
-                cut_rows.append({
-                    "label": lbl,
-                    "frame_a": int(idx_a),
-                    "frame_b": int(idx_b),
+                passed = mad <= vc["max_mad"]
+                row = {
+                    "label": vc["label"],
+                    "frame_a": vc["idx_a"],
+                    "frame_b": vc["idx_b"],
                     "mad": mad,
-                    "max_mad": max_mad,
+                    "max_mad": vc["max_mad"],
                     "max_channel_diff": max_px,
                     "passed": passed,
-                })
+                }
+                if vc["roi_box"] is not None:
+                    x0, y0, x1, y1 = vc["roi_box"]
+                    row["roi"] = vc["roi_raw"]
+                    row["clipped_roi"] = [x0, y0, x1 - x0, y1 - y0]
+                cut_rows.append(row)
                 if not passed:
-                    cut_reviews.append(f"{lbl} (f{idx_a}->f{idx_b}) MAD={mad} > {max_mad}")
+                    cut_reviews.append(f"{vc['label']} (f{vc['idx_a']}->f{vc['idx_b']}) MAD={mad} > {vc['max_mad']}")
+
             cc_status = "REVIEW" if cut_reviews else "PASS"
+            first_f = next((r.get("frame_b") for r in cut_rows if isinstance(r.get("frame_b"), int)), None)
             add_gate(
                 "cut_continuity_audit",
                 cc_status,
-                f"Verified {len(cut_rows)} declared zero-cut transition(s) within MAD threshold."
+                f"Verified {len(cut_rows)} declared zero-cut transition(s) within MAD threshold ({decode_mode})."
                 if cc_status == "PASS" else "; ".join(cut_reviews),
-                {"cuts": cut_rows, "review_reasons": cut_reviews},
+                {
+                    "cuts": cut_rows,
+                    "decode_mode": decode_mode,
+                    "decoded_frame_count": len(frame_cache),
+                    "confirmed_cfr": is_confirmed_cfr,
+                    "review_reasons": cut_reviews,
+                },
                 required=True,
-                frame=cut_rows[0]["frame_b"] if cut_rows else None,
+                frame=first_f,
             )
 
     return _finalize_report(rep_dir, case_label, tc, gates, plan)

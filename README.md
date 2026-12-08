@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.0 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
+# `apple-product-film` v3.5.1 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -86,7 +86,7 @@
 11. **v3.5.0 60 秒旗舰实战沉淀 & 专注 16:9 横屏成片（[`references/software_canvas_film.md`](./references/software_canvas_film.md)）**
    - **专注 16:9 横屏旗舰成片**：移除 `export-vertical`（`scripts/reframe_vertical.py`）竖屏裁剪流程，全链路专攻 **1920×1080 60fps BT.709** 横屏成片与无字底片交付；
    - **零跳变光点绕圈与剥离原语（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**：导出精确圆角矩形弧长采样 `sampleRoundedRectPerimeter`、连续跨卡跃迁 `evaluateOrbBridgePoint`、单向错峰剥离 `evaluateStaggeredPeelOut`（与 `cam.layerExplode` 解耦，防止回正段把卡片吸回手机），以及 `evaluateCameraParallax` 的 `lightSweepNorm` 别名与跨切点扫光锚点 `continuityAnchor`；
-   - **流程防呆与切点量化 QA**：[`scripts/portal_bridge.py`](./scripts/portal_bridge.py) 输出 `source_frame_map` 精确帧偏移索引；[`scripts/film.py`](./scripts/film.py) 增加共享 `--out` 目录错项目 `edit-plan.json` 守卫（`[plan-guard]`）；[`scripts/plan.py`](./scripts/plan.py) 编译期即时告警 `copy.json` 键名不匹配；[`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py) 新增可选门禁 `cut_continuity_audit`（`qa_declarations.cut_continuity_checks`）定量校验零跳变切点像素 MAD。
+   - **流程防呆与切点量化 QA（`v3.5.1` 加固）**：[`scripts/portal_bridge.py`](./scripts/portal_bridge.py) 输出 `source_frame_map` 精确帧偏移索引；[`scripts/film.py`](./scripts/film.py) 增加共享 `--out` 目录错项目 `edit-plan.json` 守卫（`[plan-guard]`）；[`scripts/plan.py`](./scripts/plan.py) 在编译期提前告警 `copy.json` 键名不匹配并拒绝同帧切点校验与越界/零宽 `roi`；[`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py) 的可选门禁 `cut_continuity_audit` 在运行期同样拦截同帧对比与无效 `roi`（标为 `REVIEW` 且不中断报告生成），并在 CFR 单组相邻切点时自动走短窗口解码、多组分散切点合并为单次批量精确解码（提速约 2 倍且逐像素零差）。
 
 ---
 
@@ -155,7 +155,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.0 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.1 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南

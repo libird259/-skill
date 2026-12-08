@@ -905,6 +905,71 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             if sga.get(path_key):
                 sga[f"resolved_{path_key}"] = str((project_root / sga[path_key]).resolve())
 
+    res_w, res_h = int(film["resolution"][0]), int(film["resolution"][1])
+    cut_checks = qa_decl.get("cut_continuity_checks") or []
+    if cut_checks:
+        if not isinstance(cut_checks, list):
+            raise ValueError("qa_declarations.cut_continuity_checks must be a list")
+        total_ef = int(compiled_edit["total_frames"]) if compiled_edit is not None else None
+        for idx_c, chk in enumerate(cut_checks):
+            if not isinstance(chk, dict):
+                raise ValueError(f"qa_declarations.cut_continuity_checks[{idx_c}] must be a dict")
+            lbl = str(chk.get("label") or f"{chk.get('from_clip_id', '?')}->{chk.get('to_clip_id', '?')}")
+
+            def _parse_cut_idx(raw_val, field_name: str) -> int | None:
+                if raw_val is None:
+                    return None
+                if isinstance(raw_val, bool) or not isinstance(raw_val, int):
+                    raise ValueError(
+                        f"qa_declarations.cut_continuity_checks '{lbl}' {field_name}={raw_val!r} must be an integer frame index"
+                    )
+                if total_ef is not None and not (0 <= raw_val < total_ef):
+                    raise ValueError(
+                        f"qa_declarations.cut_continuity_checks '{lbl}' {field_name}={raw_val} out of range [0, {total_ef - 1}]"
+                    )
+                return int(raw_val)
+
+            idx_a = _parse_cut_idx(chk.get("frame_a"), "frame_a")
+            idx_b = _parse_cut_idx(chk.get("frame_b"), "frame_b")
+            if compiled_edit is not None:
+                if idx_a is None and chk.get("from_clip_id"):
+                    cid_a = chk["from_clip_id"]
+                    if cid_a not in clip_by_id:
+                        raise ValueError(
+                            f"qa_declarations.cut_continuity_checks '{lbl}' references unknown from_clip_id '{cid_a}'"
+                        )
+                    idx_a = int(clip_by_id[cid_a]["edit_range"][1]) - 1
+                if idx_b is None and chk.get("to_clip_id"):
+                    cid_b = chk["to_clip_id"]
+                    if cid_b not in clip_by_id:
+                        raise ValueError(
+                            f"qa_declarations.cut_continuity_checks '{lbl}' references unknown to_clip_id '{cid_b}'"
+                        )
+                    idx_b = int(clip_by_id[cid_b]["edit_range"][0])
+
+            if idx_a is not None and idx_b is not None and idx_a == idx_b:
+                raise ValueError(
+                    f"qa_declarations.cut_continuity_checks '{lbl}' compares identical frames "
+                    f"(frame_a={idx_a}, frame_b={idx_b}); two distinct frame indices are required."
+                )
+
+            roi = chk.get("roi")
+            if roi is not None:
+                if not isinstance(roi, (list, tuple)) or len(roi) != 4 or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) for v in roi
+                ):
+                    raise ValueError(
+                        f"qa_declarations.cut_continuity_checks '{lbl}' invalid roi={roi!r}; expected [x, y, w, h] numbers"
+                    )
+                rx, ry, rw, rh = [int(v) for v in roi]
+                x0, y0 = max(0, rx), max(0, ry)
+                x1, y1 = min(res_w, rx + rw), min(res_h, ry + rh)
+                if rw <= 0 or rh <= 0 or x1 <= x0 or y1 <= y0:
+                    raise ValueError(
+                        f"qa_declarations.cut_continuity_checks '{lbl}' roi={roi!r} is out of bounds or empty "
+                        f"for frame size {res_w}x{res_h}."
+                    )
+
     track = film.get("track")
     if not track:
         has_3d = requires_blender
