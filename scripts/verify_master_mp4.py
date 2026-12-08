@@ -43,6 +43,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import detect_toolchain  # noqa: E402
 import assemble_edit as edit_mod  # noqa: E402
 import mix_audio as mix_mod  # noqa: E402
+import plan as plan_mod  # noqa: E402
 
 _TC_CACHE: dict | None = None
 ALLOWED_MOTION_CADENCES = ("continuous_60hz", "periodic_1hz")
@@ -1935,7 +1936,7 @@ def run_qa(
             valid_checks = []
             for chk in cut_checks:
                 lbl = str(chk.get("label") or f"{chk.get('from_clip_id', '?')}->{chk.get('to_clip_id', '?')}")
-                max_mad = float(chk.get("max_mad", 6.0))
+                max_mad, mad_err = plan_mod.parse_cut_max_mad(chk)
                 raw_a = chk.get("frame_a")
                 raw_b = chk.get("frame_b")
 
@@ -1962,6 +1963,11 @@ def run_qa(
                     if hits_b:
                         idx_b = hits_b[0]
 
+                if mad_err:
+                    msg = f"{lbl}: {mad_err}"
+                    cut_rows.append({"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "max_mad": chk.get("max_mad"), "passed": False, "error": msg})
+                    cut_reviews.append(msg)
+                    continue
                 if idx_err:
                     cut_rows.append({"label": lbl, "frame_a": raw_a, "frame_b": raw_b, "passed": False, "error": idx_err})
                     cut_reviews.append(idx_err)
@@ -1998,52 +2004,56 @@ def run_qa(
                     "max_mad": max_mad, "roi_raw": roi_raw, "roi_box": roi_box,
                 })
 
-            decode_mode = "none"
-            frame_cache: dict[int, np.ndarray] = {}
-            if valid_checks:
-                if (
-                    is_confirmed_cfr
-                    and len(valid_checks) == 1
-                    and abs(valid_checks[0]["idx_b"] - valid_checks[0]["idx_a"]) == 1
-                ):
-                    decode_mode = "cfr_short_window"
-                    lo = min(valid_checks[0]["idx_a"], valid_checks[0]["idx_b"])
-                    ss = max(0.0, (lo - 0.25) / fps)
-                    win = _decode_video_window_rgb(ffmpeg, master_mp4, ss, 2, exp_w, exp_h)
-                    if len(win) != 2:
-                        raise RuntimeError(f"Short-window CFR decode returned {len(win)} frame(s) at f{lo}")
-                    frame_cache = {lo: win[0], lo + 1: win[1]}
-                else:
-                    decode_mode = "batched_exact_select"
-                    all_needed = sorted({i for c in valid_checks for i in (c["idx_a"], c["idx_b"])})
-                    frame_cache = _decode_exact_frames_rgb(ffmpeg, master_mp4, all_needed, exp_w, exp_h)
-
+            MAX_CUT_BATCH_FRAMES = 16
+            check_batches: list[list[dict]] = []
+            cur_batch: list[dict] = []
+            cur_frames: set[int] = set()
             for vc in valid_checks:
-                fa = frame_cache[vc["idx_a"]]
-                fb = frame_cache[vc["idx_b"]]
-                diff = np.abs(fa.astype(np.float32) - fb.astype(np.float32))
-                if vc["roi_box"] is not None:
-                    x0, y0, x1, y1 = vc["roi_box"]
-                    diff = diff[y0:y1, x0:x1]
-                mad = round(float(diff.mean()), 4)
-                max_px = round(float(diff.max()), 1)
-                passed = mad <= vc["max_mad"]
-                row = {
-                    "label": vc["label"],
-                    "frame_a": vc["idx_a"],
-                    "frame_b": vc["idx_b"],
-                    "mad": mad,
-                    "max_mad": vc["max_mad"],
-                    "max_channel_diff": max_px,
-                    "passed": passed,
-                }
-                if vc["roi_box"] is not None:
-                    x0, y0, x1, y1 = vc["roi_box"]
-                    row["roi"] = vc["roi_raw"]
-                    row["clipped_roi"] = [x0, y0, x1 - x0, y1 - y0]
-                cut_rows.append(row)
-                if not passed:
-                    cut_reviews.append(f"{vc['label']} (f{vc['idx_a']}->f{vc['idx_b']}) MAD={mad} > {vc['max_mad']}")
+                needed = {vc["idx_a"], vc["idx_b"]}
+                if cur_batch and len(cur_frames | needed) > MAX_CUT_BATCH_FRAMES:
+                    check_batches.append(cur_batch)
+                    cur_batch = [vc]
+                    cur_frames = set(needed)
+                else:
+                    cur_batch.append(vc)
+                    cur_frames |= needed
+            if cur_batch:
+                check_batches.append(cur_batch)
+
+            decode_mode = "batched_exact_select" if valid_checks else "none"
+            total_decoded = 0
+            for batch in check_batches:
+                batch_indices = sorted({i for c in batch for i in (c["idx_a"], c["idx_b"])})
+                frame_cache = _decode_exact_frames_rgb(ffmpeg, master_mp4, batch_indices, exp_w, exp_h)
+                total_decoded += len(frame_cache)
+                for vc in batch:
+                    fa = frame_cache[vc["idx_a"]]
+                    fb = frame_cache[vc["idx_b"]]
+                    if vc["roi_box"] is not None:
+                        x0, y0, x1, y1 = vc["roi_box"]
+                        fa = fa[y0:y1, x0:x1]
+                        fb = fb[y0:y1, x0:x1]
+                    diff = np.abs(fa.astype(np.float32) - fb.astype(np.float32))
+                    mad = round(float(diff.mean()), 4)
+                    max_px = round(float(diff.max()), 1)
+                    passed = mad <= vc["max_mad"]
+                    row = {
+                        "label": vc["label"],
+                        "frame_a": vc["idx_a"],
+                        "frame_b": vc["idx_b"],
+                        "mad": mad,
+                        "max_mad": vc["max_mad"],
+                        "max_channel_diff": max_px,
+                        "passed": passed,
+                    }
+                    if vc["roi_box"] is not None:
+                        x0, y0, x1, y1 = vc["roi_box"]
+                        row["roi"] = vc["roi_raw"]
+                        row["clipped_roi"] = [x0, y0, x1 - x0, y1 - y0]
+                    cut_rows.append(row)
+                    if not passed:
+                        cut_reviews.append(f"{vc['label']} (f{vc['idx_a']}->f{vc['idx_b']}) MAD={mad} > {vc['max_mad']}")
+                del frame_cache
 
             cc_status = "REVIEW" if cut_reviews else "PASS"
             first_f = next((r.get("frame_b") for r in cut_rows if isinstance(r.get("frame_b"), int)), None)
@@ -2055,7 +2065,8 @@ def run_qa(
                 {
                     "cuts": cut_rows,
                     "decode_mode": decode_mode,
-                    "decoded_frame_count": len(frame_cache),
+                    "decoded_frame_count": total_decoded,
+                    "decode_batches": len(check_batches),
                     "confirmed_cfr": is_confirmed_cfr,
                     "review_reasons": cut_reviews,
                 },

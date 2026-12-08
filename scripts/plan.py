@@ -31,6 +31,19 @@ EXCLUDED_DIR_NAMES = {
 EXCLUDED_PREFIXES = (".chrome_", ".cdp_60fps_")
 EXCLUDED_FILE_NAMES = {"edit-plan.json", "render_metrics.json"}
 ALLOWED_MOTION_CADENCES = ("continuous_60hz", "periodic_1hz")
+
+
+def parse_cut_max_mad(chk: dict, default: float = 6.0) -> tuple[float | None, str | None]:
+    """Validate `cut_continuity_checks[].max_mad` strictly as a finite non-negative JSON number."""
+    if "max_mad" not in chk:
+        return float(default), None
+    raw = chk["max_mad"]
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None, f"invalid max_mad={raw!r}; must be a finite non-negative number"
+    val = float(raw)
+    if not math.isfinite(val) or val < 0.0:
+        return None, f"invalid max_mad={raw!r}; must be a finite non-negative number"
+    return val, None
 ASSET_EXT_RE = r"(?:css|js|mjs|cjs|json|svg|png|jpe?g|webp|gif|avif|woff2?|ttf|otf|eot|wav|mp3|ogg|flac|m4a|mp4|webm)"
 HTML_ATTR_RE = re.compile(r"""(?:href|xlink:href|src|poster|data)\s*=\s*["']([^"'\n]+)["']""", re.IGNORECASE)
 CSS_URL_RE = re.compile(r"""url\(\s*["']?([^"')\s\n]+)["']?\s*\)""", re.IGNORECASE)
@@ -915,6 +928,9 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             if not isinstance(chk, dict):
                 raise ValueError(f"qa_declarations.cut_continuity_checks[{idx_c}] must be a dict")
             lbl = str(chk.get("label") or f"{chk.get('from_clip_id', '?')}->{chk.get('to_clip_id', '?')}")
+            _, mad_err = parse_cut_max_mad(chk)
+            if mad_err:
+                raise ValueError(f"qa_declarations.cut_continuity_checks '{lbl}': {mad_err}")
 
             def _parse_cut_idx(raw_val, field_name: str) -> int | None:
                 if raw_val is None:

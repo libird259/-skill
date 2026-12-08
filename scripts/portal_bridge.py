@@ -71,6 +71,11 @@ def build_portal_bridge(
     frames_a = _list_indexed_frames(Path(dir_a), pat_a)
     frames_b = _list_indexed_frames(Path(dir_b), pat_b)
     seq1, seq2 = frames_a, frames_b
+    if len(seq1) < 2 or len(seq2) < 2:
+        raise ValueError(
+            f"portal_bridge requires at least 2 frames in both dir_a and dir_b "
+            f"(got dir_a={len(seq1)}, dir_b={len(seq2)})"
+        )
 
     hf = max(2, min(int(handoff_frames), len(seq1), len(seq2)))
     lead_a = seq1[:-hf]
@@ -122,7 +127,7 @@ def build_portal_bridge(
             "source_frame_map": {
                 "dir_a_total_frames": len(frames_a),
                 "dir_b_total_frames": len(frames_b),
-                "dir_a_lead_range": [0, max(0, len(lead_a) - 1)],
+                "dir_a_lead_range": [0, len(lead_a) - 1] if lead_a else None,
                 "handoff_bridge_range": [len(lead_a), len(lead_a) + hf - 1],
                 "dir_b_offset_in_bridge": len(lead_a),
                 "dir_b_tail_start_local": hf,
