@@ -528,19 +528,25 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
 
     all_filter_parts = filter_parts + xfade_parts
 
+    # Optional tail freeze: clone the last frame to restore frames consumed by transitions.
+    # Set edit.tail_hold_frames to the number of frames to append (typically sum of all
+    # transition overlap frames so the master stays at exactly total_frames duration).
+    hold = int(ed.get("tail_hold_frames", 0))
+    tail_filter = f"tpad=stop_mode=clone:stop={hold},setpts=PTS-STARTPTS," if hold else ""
+
     if len(working_labels) == 1:
         # Single segment after all xfades — no concat needed
         final_label = working_labels[0].strip("[]")
         fc = (
             ";".join(all_filter_parts)
-            + f";[{final_label}]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+            + f";[{final_label}]{tail_filter}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
             + "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]"
         )
     else:
         fc = (
             ";".join(all_filter_parts)
             + f";{''.join(working_labels)}concat=n={len(working_labels)}:v=1:a=0,"
-            + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+            + f"{tail_filter}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
             + "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]"
         )
 
