@@ -766,7 +766,9 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             raise ValueError(f"edit.tail_hold_frames must be an integer >= 0 (got {raw_hold!r})")
         tail_hold_frames = int(raw_hold)
         edit_cursor = 0
-        running_seg_dur = 0
+        prev_cid: str | None = None
+        prev_clip_dur = 0
+        prev_in_overlap = 0
         compiled_clips = []
         clip_by_id = {}
         for ci, c in enumerate(ed.get("clips", [])):
@@ -807,22 +809,28 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 raw_tf = raw_trans.get("frames", 6)
                 if isinstance(raw_tf, bool) or not isinstance(raw_tf, int) or raw_tf < 1:
                     raise ValueError(f"Edit clip '{cid}' transition_in.frames must be an integer >= 1 (got {raw_tf!r})")
-                if raw_tf > running_seg_dur or raw_tf > cdur:
+                if prev_in_overlap + raw_tf > prev_clip_dur:
                     raise ValueError(
-                        f"Edit clip '{cid}' transition_in.frames ({raw_tf}) exceeds adjacent segment durations "
-                        f"(prev={running_seg_dur}, curr={cdur})"
+                        f"Edit clip '{prev_cid}' cannot absorb overlapping transitions "
+                        f"(in={prev_in_overlap} + out={raw_tf} = {prev_in_overlap + raw_tf} > duration={prev_clip_dur}); "
+                        f"only pairwise transitions are supported"
+                    )
+                if raw_tf > cdur:
+                    raise ValueError(
+                        f"Edit clip '{cid}' transition_in.frames ({raw_tf}) exceeds clip duration ({cdur})"
                     )
                 overlap = raw_tf
                 compiled_trans = {"kind": t_kind, "frames": overlap}
-                running_seg_dur = running_seg_dur + cdur - overlap
             else:
                 overlap = 0
                 compiled_trans = None
-                running_seg_dur = cdur
 
             e_in = edit_cursor - overlap
             e_out = e_in + cdur
             edit_cursor = e_out
+            prev_cid = cid
+            prev_clip_dur = cdur
+            prev_in_overlap = overlap
 
             clip_obj = {
                 "clip_id": cid,

@@ -12,17 +12,17 @@ Publishes:
   - `mp4/<master_id>_master.mp4` (Full Mix or Passthrough)
   - `mp4/<master_id>_foley_only.mp4` (Foley-only stem, bit-identical video via `-c:v copy`)
 
-Transition support (v3.5.7):
+Transition support (v3.5.8):
   Clips may declare `"transition_in": {"kind": <str>, "frames": <int>}` to replace the hard cut at
   their leading edge with a soft transition rendered by ffmpeg xfade.  Supported kinds:
     - "dissolve"   — standard cross-dissolve (xfade=transition=dissolve)
     - "fade"       — direct crossfade (xfade=transition=fade)
     - "fade_black" — outgoing fades to black, incoming fades from black (xfade=transition=fadeblack)
     - "fade_white" — same via white (xfade=transition=fadewhite)
-  `frames` is the overlap in source frames consumed from BOTH the outgoing and incoming clips, so
-  each adjacent segment must be long enough to absorb the overlap without running out of frames.
-  The frame map always records exact output edit frames 0 .. total_frames - 1, including overlap
-  annotations and any `tail_hold_frames` cloned tail frames.
+  Transitions are strictly pairwise: each clip's `in_overlap + out_overlap <= clip_duration`, so
+  overlapping transitions spanning 3+ clips simultaneously are rejected cleanly rather than losing
+  per-frame source attribution.  The frame map always records exact output edit frames
+  0 .. total_frames - 1, including overlap annotations and any `tail_hold_frames` cloned tail frames.
 """
 from __future__ import annotations
 from pathlib import Path
@@ -140,6 +140,9 @@ def write_frame_map(plan: dict, out_dir: Path) -> Path:
     fps = int(plan["fps"])
     spf = int(plan["audio_samples_per_frame"])
     ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
+
+    clip_durs = [int(cl["src_range"][1]) - int(cl["src_range"][0]) for cl in ed["clips"]]
+    validate_pairwise_transitions(ed["clips"], clip_durs)
 
     # Emit one row per output edit frame (0 .. total_frames - 1), accounting for xfade overlaps and tail_hold_frames.
     edit_cursor = 0
@@ -339,6 +342,61 @@ XFADE_KIND_MAP = {
 }
 
 
+def validate_pairwise_transitions(
+    clips: list[dict],
+    clip_durs: list[int],
+) -> list[tuple[str | None, int]]:
+    """Enforce strictly pairwise transitions (in_overlap + out_overlap <= clip_duration)."""
+    if not clips:
+        return []
+    if len(clips) != len(clip_durs):
+        raise ValueError("clips and clip_durs must have identical length")
+    first_cid = str(clips[0].get("clip_id", 0))
+    if clips[0].get("transition_in") is not None:
+        raise ValueError(f"Edit clip '{first_cid}' is the first clip and cannot declare transition_in")
+
+    specs: list[tuple[str | None, int]] = [(None, 0)]
+    prev_cid = first_cid
+    prev_clip_dur = int(clip_durs[0])
+    prev_in_overlap = 0
+
+    for orig_ci in range(1, len(clips)):
+        cl = clips[orig_ci]
+        cid = str(cl.get("clip_id", orig_ci))
+        curr_dur = int(clip_durs[orig_ci])
+        trans = cl.get("transition_in")
+        if not trans:
+            specs.append((None, 0))
+            prev_cid = cid
+            prev_clip_dur = curr_dur
+            prev_in_overlap = 0
+            continue
+        if not isinstance(trans, dict):
+            raise ValueError(f"Edit clip '{cid}' transition_in must be an object")
+        kind = str(trans.get("kind", "dissolve")).strip()
+        if kind not in XFADE_KIND_MAP:
+            raise ValueError(f"Edit clip '{cid}' has unsupported transition_in.kind {kind!r}")
+        xf = XFADE_KIND_MAP[kind]
+        raw_overlap = trans.get("frames", 6)
+        if isinstance(raw_overlap, bool) or not isinstance(raw_overlap, int) or raw_overlap < 1:
+            raise ValueError(f"Edit clip '{cid}' transition_in.frames must be an integer >= 1 (got {raw_overlap!r})")
+        overlap_fr = int(raw_overlap)
+        if prev_in_overlap + overlap_fr > prev_clip_dur:
+            raise ValueError(
+                f"Edit clip '{prev_cid}' cannot absorb overlapping transitions "
+                f"(in={prev_in_overlap} + out={overlap_fr} = {prev_in_overlap + overlap_fr} > duration={prev_clip_dur}); "
+                f"only pairwise transitions are supported"
+            )
+        if overlap_fr > curr_dur:
+            raise ValueError(f"Edit clip '{cid}' transition_in.frames ({overlap_fr}) exceeds clip duration ({curr_dur})")
+        specs.append((xf, overlap_fr))
+        prev_cid = cid
+        prev_clip_dur = curr_dur
+        prev_in_overlap = overlap_fr
+
+    return specs
+
+
 def build_transition_chain(
     clips: list[dict],
     concat_labels: list[str],
@@ -350,43 +408,22 @@ def build_transition_chain(
         return [], [], []
     if len(clips) != len(concat_labels) or len(clips) != len(clip_durs):
         raise ValueError("clips, concat_labels, and clip_durs must have identical length")
-    if clips[0].get("transition_in") is not None:
-        raise ValueError(f"Edit clip '{clips[0].get('clip_id', 0)}' is first and cannot declare transition_in")
+    specs = validate_pairwise_transitions(clips, clip_durs)
 
     working_labels: list[str] = [concat_labels[0]]
     working_durs: list[int] = [int(clip_durs[0])]
     xfade_parts: list[str] = []
 
     for orig_ci in range(1, len(clips)):
-        cl = clips[orig_ci]
+        xf, overlap_fr = specs[orig_ci]
         curr_lbl = concat_labels[orig_ci]
         curr_dur = int(clip_durs[orig_ci])
-        trans = cl.get("transition_in")
-        if not trans:
+        if xf is None:
             working_labels.append(curr_lbl)
             working_durs.append(curr_dur)
             continue
-        if not isinstance(trans, dict):
-            raise ValueError(f"Edit clip '{cl.get('clip_id', orig_ci)}' transition_in must be an object")
-        kind = str(trans.get("kind", "dissolve")).strip()
-        if kind not in XFADE_KIND_MAP:
-            raise ValueError(
-                f"Edit clip '{cl.get('clip_id', orig_ci)}' has unsupported transition_in.kind {kind!r}"
-            )
-        xf = XFADE_KIND_MAP[kind]
-        raw_overlap = trans.get("frames", 6)
-        if isinstance(raw_overlap, bool) or not isinstance(raw_overlap, int) or raw_overlap < 1:
-            raise ValueError(
-                f"Edit clip '{cl.get('clip_id', orig_ci)}' transition_in.frames must be an integer >= 1 (got {raw_overlap!r})"
-            )
-        overlap_fr = int(raw_overlap)
-        prev_dur = working_durs[-1]
-        if overlap_fr > prev_dur or overlap_fr > curr_dur:
-            raise ValueError(
-                f"Edit clip '{cl.get('clip_id', orig_ci)}' transition_in.frames ({overlap_fr}) exceeds "
-                f"adjacent segment durations (prev={prev_dur}, curr={curr_dur})"
-            )
 
+        prev_dur = working_durs[-1]
         prev_lbl = working_labels[-1].strip("[]")
         curr_name = curr_lbl.strip("[]")
         merged = f"xf{orig_ci}"

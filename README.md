@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.7 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
+# `apple-product-film` v3.5.8 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -101,6 +101,8 @@
 16. **v3.5.7 软转场全链路编译与独立片段索引修复（[`scripts/plan.py`](./scripts/plan.py), [`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`tests/test_transitions.py`](./tests/test_transitions.py)）**
    - **编译保留与校验**：`compile_plan` 正式保留并校验每个 clip 的 `transition_in`（支持 `dissolve`、`fade`、`fade_black`、`fade_white`）与 `edit.tail_hold_frames`，按重叠扣减并计入 `tail_hold_frames` 计算精确的 `edit_range`、`total_frames`、`total_audio_samples` 与 `edit_cache_key`，[`examples/fan/film.json`](./examples/fan/film.json) 已补全 `"tail_hold_frames": 6` 以维持精确 480 帧；
    - **滤镜链与帧映射修正**：抽取非原地变下标的 `build_transition_chain` 遍历原始 clip 索引构建 `xfade`（修正合并后重用下标导致下一段硬切被误套转场的问题），将 `fade_black` 正确映射到 FFmpeg `fadeblack`，统一 `settb=1/60` 时基，`write_frame_map` 严格产出与 `total_frames` 一致的逐帧映射并标注重叠与尾帧冻结，`video_clips_cache_key` 纳入 `tail_hold_frames`；新增 [`tests/test_transitions.py`](./tests/test_transitions.py) 验证红/绿/蓝 36 帧公开 CLI 端到端解码与像素断言。
+17. **v3.5.8 严格两两镜头转场不变量校验（[`scripts/plan.py`](./scripts/plan.py), [`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`tests/test_transitions.py`](./tests/test_transitions.py)）**
+   - **禁止跨三镜同时重叠混叠**：在 `compile_plan`、`validate_pairwise_transitions`、`build_transition_chain` 与 `write_frame_map` 中统一强制 `in_overlap + out_overlap <= clip_duration`，直接拒绝如“12 帧中间片段入场 8 帧 + 出场 8 帧”这类无法在 `edit_frame_map.json` 无损归因的三镜叠化，同时保留严丝合缝的背靠背两两转场（如 `6 + 6 == 12`）。
 
 ---
 
@@ -169,7 +171,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.7 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.8 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南

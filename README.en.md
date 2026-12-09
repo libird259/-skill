@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.7 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.5.8 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -98,6 +98,8 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 16. **v3.5.7 End-to-End Soft Transition Compilation & Non-Mutating Filter Chain ([`scripts/plan.py`](./scripts/plan.py), [`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`tests/test_transitions.py`](./tests/test_transitions.py))**
    - **Compiler preservation & validation**: `compile_plan` now preserves and validates per-clip `transition_in` (`dissolve`, `fade`, `fade_black`, `fade_white`) and `edit.tail_hold_frames`, computing overlap-adjusted `edit_range`, `total_frames`, `total_audio_samples`, and `edit_cache_key`, with `"tail_hold_frames": 6` added to [`examples/fan/film.json`](./examples/fan/film.json) so it compiles to exact 480 frames;
    - **Assembler filtergraph & frame-map fixes**: Extracts `build_transition_chain` iterating original clip indices so merged streams never leak transitions onto subsequent hard cuts, maps `fade_black` to FFmpeg `fadeblack`, normalizes `settb=1/60` per segment, makes `write_frame_map` emit one row per output frame (`0 .. total_frames - 1`), and includes `tail_hold_frames` in `video_clips_cache_key`; verified end-to-end via [`tests/test_transitions.py`](./tests/test_transitions.py) decoding a 36-frame Red→Green dissolve + Green→Blue hard-cut MP4 from the public CLI.
+17. **v3.5.8 Strict Pairwise Transition Invariant ([`scripts/plan.py`](./scripts/plan.py), [`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`tests/test_transitions.py`](./tests/test_transitions.py))**
+   - **Reject overlapping 3-clip mixes**: Enforces `in_overlap + out_overlap <= clip_duration` in `compile_plan`, `validate_pairwise_transitions`, `build_transition_chain`, and `write_frame_map` so transitions overlapping simultaneously across three clips are cleanly rejected while exact back-to-back pairwise transitions (e.g., `6 + 6 == 12`) remain supported with lossless `edit_frame_map.json` attribution.
 
 ---
 

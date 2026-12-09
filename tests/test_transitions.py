@@ -313,6 +313,133 @@ class TransitionTests(unittest.TestCase):
             self.assertEqual(ed["clips"][1]["transition_in"], {"kind": "dissolve", "frames": 6})
             self.assertNotIn("transition_in", ed["clips"][2])
 
+    def test_overlapping_transitions_rejected_in_plan_and_assembler(self):
+        overlapping_clips = [
+            {"clip_id": "c_red", "source_kind": "shot", "source_id": "s_red", "src_start_frame": 0, "src_end_frame": 12},
+            {
+                "clip_id": "c_green",
+                "source_kind": "shot",
+                "source_id": "s_green",
+                "src_start_frame": 0,
+                "src_end_frame": 12,
+                "transition_in": {"kind": "dissolve", "frames": 8},
+            },
+            {
+                "clip_id": "c_blue",
+                "source_kind": "shot",
+                "source_id": "s_blue",
+                "src_start_frame": 0,
+                "src_end_frame": 12,
+                "transition_in": {"kind": "dissolve", "frames": 8},
+            },
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj_dir = root / "proj"
+            out_dir = root / "out"
+            proj_dir.mkdir()
+            out_dir.mkdir()
+            fp = _write_rgb_test_project(proj_dir, clips=overlapping_clips, tail_hold_frames=0)
+
+            with self.assertRaises(ValueError) as ctx_plan:
+                plan_mod.compile_plan(fp, out_dir)
+            self.assertIn("overlapping transitions", str(ctx_plan.exception))
+            self.assertIn("c_green", str(ctx_plan.exception))
+
+            with self.assertRaises(ValueError) as ctx_chain:
+                assemble_edit.build_transition_chain(
+                    overlapping_clips, ["[vclip0]", "[vclip1]", "[vclip2]"], [12, 12, 12], 60
+                )
+            self.assertIn("overlapping transitions", str(ctx_chain.exception))
+            self.assertIn("c_green", str(ctx_chain.exception))
+
+            bypass_plan = {
+                "schema_version": "3.1",
+                "fps": 60,
+                "audio_sample_rate": 48000,
+                "audio_samples_per_frame": 800,
+                "overlays": [],
+                "edit": {
+                    "master_id": "bypass_overlap",
+                    "clips": [
+                        {
+                            "clip_id": cl["clip_id"],
+                            "source_kind": cl["source_kind"],
+                            "source_id": cl["source_id"],
+                            "src_range": [cl["src_start_frame"], cl["src_end_frame"]],
+                            **({"transition_in": cl["transition_in"]} if "transition_in" in cl else {}),
+                        }
+                        for cl in overlapping_clips
+                    ],
+                    "audio": {"foley_cues": [], "bgm": {"duck_windows": []}},
+                },
+            }
+            with self.assertRaises(ValueError) as ctx_map:
+                assemble_edit.write_frame_map(bypass_plan, out_dir)
+            self.assertIn("overlapping transitions", str(ctx_map.exception))
+            self.assertIn("c_green", str(ctx_map.exception))
+
+    def test_back_to_back_pairwise_transitions_exact_boundary(self):
+        boundary_clips = [
+            {"clip_id": "c_red", "source_kind": "shot", "source_id": "s_red", "src_start_frame": 0, "src_end_frame": 12},
+            {
+                "clip_id": "c_green",
+                "source_kind": "shot",
+                "source_id": "s_green",
+                "src_start_frame": 0,
+                "src_end_frame": 12,
+                "transition_in": {"kind": "dissolve", "frames": 6},
+            },
+            {
+                "clip_id": "c_blue",
+                "source_kind": "shot",
+                "source_id": "s_blue",
+                "src_start_frame": 0,
+                "src_end_frame": 12,
+                "transition_in": {"kind": "fade_black", "frames": 6},
+            },
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj_dir = root / "proj"
+            out_dir = root / "out"
+            proj_dir.mkdir()
+            out_dir.mkdir()
+            fp = _write_rgb_test_project(proj_dir, clips=boundary_clips, tail_hold_frames=0)
+
+            compiled = plan_mod.compile_plan(fp, out_dir)
+            ed = compiled["edit"]
+            self.assertEqual(ed["total_frames"], 24)
+            self.assertEqual([c["edit_range"] for c in ed["clips"]], [[0, 12], [6, 18], [12, 24]])
+
+            xf_parts, working_labels, working_durs = assemble_edit.build_transition_chain(
+                ed["clips"], ["[vclip0]", "[vclip1]", "[vclip2]"], [12, 12, 12], 60
+            )
+            self.assertEqual(len(xf_parts), 2)
+            self.assertIn("xfade=transition=dissolve", xf_parts[0])
+            self.assertIn("xfade=transition=fadeblack", xf_parts[1])
+            self.assertEqual(working_labels, ["[xf2]"])
+            self.assertEqual(working_durs, [24])
+
+            assemble_edit.write_frame_map(compiled, out_dir)
+            fm = json.loads((out_dir / "edit" / "edit_frame_map.json").read_text(encoding="utf-8"))
+            self.assertEqual(fm["total_frames"], 24)
+            self.assertEqual(len(fm["frames"]), 24)
+            self.assertEqual([row["edit_frame"] for row in fm["frames"]], list(range(24)))
+
+            for ef in range(0, 6):
+                self.assertEqual(fm["frames"][ef]["clip_id"], "c_red")
+                self.assertNotIn("transition_in", fm["frames"][ef])
+            for ef in range(6, 12):
+                self.assertEqual(fm["frames"][ef]["clip_id"], "c_green")
+                self.assertEqual(fm["frames"][ef]["outgoing_clip_id"], "c_red")
+            for ef in range(12, 18):
+                self.assertEqual(fm["frames"][ef]["clip_id"], "c_blue")
+                self.assertEqual(fm["frames"][ef]["outgoing_clip_id"], "c_green")
+            for ef in range(18, 24):
+                self.assertEqual(fm["frames"][ef]["clip_id"], "c_blue")
+                self.assertNotIn("transition_in", fm["frames"][ef])
+
 
 if __name__ == "__main__":
     unittest.main()
