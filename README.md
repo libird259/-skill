@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.2 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
+# `apple-product-film` v3.5.3 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -87,6 +87,9 @@
    - **专注 16:9 横屏旗舰成片**：移除 `export-vertical`（`scripts/reframe_vertical.py`）竖屏裁剪流程，全链路专攻 **1920×1080 60fps BT.709** 横屏成片与无字底片交付；
    - **零跳变光点绕圈与剥离原语（[`scripts/software_camera.mjs`](./scripts/software_camera.mjs)）**：导出精确圆角矩形弧长采样 `sampleRoundedRectPerimeter`、连续跨卡跃迁 `evaluateOrbBridgePoint`、单向错峰剥离 `evaluateStaggeredPeelOut`（与 `cam.layerExplode` 解耦，防止回正段把卡片吸回手机），以及 `evaluateCameraParallax` 的 `lightSweepNorm` 别名与跨切点扫光锚点 `continuityAnchor`；
    - **流程防呆与切点量化 QA（`v3.5.2` 精确帧号与极值守卫）**：[`scripts/portal_bridge.py`](./scripts/portal_bridge.py) 强制双端至少 2 帧并在 `source_frame_map` 无前导帧时返回 `dir_a_lead_range: null`；[`scripts/film.py`](./scripts/film.py) 增加共享 `--out` 目录错项目 `edit-plan.json` 守卫（`[plan-guard]`）；[`scripts/plan.py`](./scripts/plan.py) 在编译期提前告警 `copy.json` 键名不匹配，严格校验 `cut_continuity_checks` 的非负有限 `max_mad`、拒绝同帧对比与越界/零宽 `roi`；[`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py) 的可选门禁 `cut_continuity_audit` 在运行期共用同一 `max_mad` 校验（将 `"Infinity"`/`null`、同帧或无效 `roi` 均标为 `REVIEW` 且完整写出报告），统一按精确帧号批量分批解码（消除偏移 PTS 视频按时间戳误取帧风险），并在转换精度前先裁切 ROI 显著降低内存峰值。
+12. **v3.5.3 交付帧时钟实测 & QA 批处理释放优化（[`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py)）**
+   - **真实逐帧 PTS 恒定帧率校验**：新增 `check_frame_clock` 并通过 `ffprobe_streams(..., check_fps=fps)` 在组装自检与 QA Gate 2 中核验 `master` 与 `foley_only` 每一帧的展示时间戳是否落在严格目标帧率网格内（即使 `r_frame_rate == avg_frame_rate == 60/1` 的异常提前帧也会准确指向具体帧号报错）；
+   - **切点分批内存释放 & 首错定位**：抽取 `_evaluate_cut_batch` 确保前一批像素缓冲在下一批解码前释放，保留原始检查顺序并将门禁 `frame` 指向第一项失败检查；单次 QA 复用无损母带音频解码与剪辑帧映射，并新增 [`tests/test_delivery_qa.py`](./tests/test_delivery_qa.py)。
 
 ---
 
@@ -155,7 +158,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.2 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.3 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南

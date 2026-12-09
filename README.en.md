@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.2 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.5.3 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -84,6 +84,9 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
    - **Laser-Focused 16:9 Landscape Pipeline**: Removes `export-vertical` (`scripts/reframe_vertical.py`) portrait cropping so the skill targets **1920×1080 60fps BT.709** landscape master & clean-plate deliverables exclusively;
    - **Zero-Cut Perimeter Orbit & Peel-Out Primitives (`scripts/software_camera.mjs`)**: Exports `sampleRoundedRectPerimeter` (exact arc-length rounded-rect edge sampler), `evaluateOrbBridgePoint` (continuous card-to-card Bezier hop), `evaluateStaggeredPeelOut` (monotonic one-way peel-out decoupled from `cam.layerExplode`), plus `lightSweepNorm` alias and `continuityAnchor` sweep lock in `evaluateCameraParallax`;
    - **Pipeline Guards & Hardened Cut Continuity QA (`v3.5.2`)**: [`scripts/portal_bridge.py`](./scripts/portal_bridge.py) enforces `>= 2` frames on both inputs and sets `dir_a_lead_range: null` when no lead frames exist; [`scripts/film.py`](./scripts/film.py) adds multi-project `--out` `edit-plan.json` collision detection (`[plan-guard]`); [`scripts/plan.py`](./scripts/plan.py) warns early on missing `copy.json` overlay keys and validates finite non-negative `max_mad`, distinct frames, and non-empty `roi`; [`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py) shares `parse_cut_max_mad`, rejects `"Infinity"`/`null`/bad `roi`/identical frames as `REVIEW` without crashing the report, decodes exclusively by exact frame index in memory-bounded batches (`<= 16` frames/pass, safe against shifted PTS), and slices ROI prior to float32 casting.
+12. **v3.5.3 Delivery Frame-Clock Verification & QA Buffer Ownership ([`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py))**
+   - **Per-Frame PTS Clock Verification**: Adds `check_frame_clock` and `ffprobe_streams(..., check_fps=fps)` across both assembly verification and QA Gate 2 (`master` and `foley_only`), catching displaced timestamps on exact frame indices even when container rates still report `60/1`.
+   - **Cut Buffer Release, First-Failure Localization & Single-Run Cache Reuse**: Extracts `_evaluate_cut_batch` so decoded pixel buffers are released before the next batch runs, preserves declaration order while pointing gate `frame` at the first failing cut, reuses lossless master mix decoding and `edit_frame_map.json` within one QA pass, and adds unit/memory regressions in [`tests/test_delivery_qa.py`](./tests/test_delivery_qa.py).
 
 ---
 
