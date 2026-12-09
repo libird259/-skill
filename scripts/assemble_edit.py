@@ -29,18 +29,53 @@ import detect_toolchain  # noqa: E402
 import mix_audio  # noqa: E402
 
 
-def ffprobe_streams(ffprobe: str, mp4_path: Path) -> dict:
+def check_frame_clock(timestamps: list[int | None], time_base: str, fps: int) -> dict:
+    """Check presentation order on the target grid, allowing time-base rounding."""
+    evidence = {
+        "frame_count": len(timestamps),
+        "time_base": time_base,
+        "confirmed": False,
+        "error": None,
+        "frame": None,
+    }
+    num, den = map(int, time_base.split("/"))
+    tick = num * fps
+    if not timestamps or tick <= 0 or den <= 0:
+        evidence["error"] = "Missing presentation timestamps or invalid time base"
+        return evidence
+    low = high = 0
+    previous = None
+    for i, pts in enumerate(timestamps):
+        if not isinstance(pts, int) or (previous is not None and pts <= previous):
+            evidence.update(error="Missing or non-increasing presentation timestamp", frame=i)
+            return evidence
+        # Quantizing a uniform timeline to integer ticks can spread the rounding
+        # residuals by less than one tick. Checking their span also catches drift.
+        residual = (pts - timestamps[0]) * tick - i * den
+        low, high = min(low, residual), max(high, residual)
+        if high - low >= tick:
+            evidence.update(error=f"Presentation timestamp off the {fps} fps grid", frame=i)
+            return evidence
+        previous = pts
+    evidence["confirmed"] = len(timestamps) > 1
+    return evidence
+
+
+def ffprobe_streams(ffprobe: str, mp4_path: Path, *, check_fps: int | None = None) -> dict:
+    entries = "stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,time_base,nb_read_frames,pix_fmt,color_space,color_primaries,color_transfer,color_range,sample_rate,channels,duration:format=duration,size"
+    if check_fps is not None:
+        entries += ":frame=stream_index,pts"
     cmd = [
         ffprobe, "-v", "error", "-count_frames",
         "-show_entries",
-        "stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,nb_read_frames,pix_fmt,color_space,color_primaries,color_transfer,color_range,sample_rate,channels,duration:format=duration,size",
+        entries,
         "-of", "json", str(mp4_path),
     ]
     data = json.loads(subprocess.check_output(cmd, text=True, encoding="utf-8"))
     v = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), {})
     a = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), {})
     fmt = data.get("format", {})
-    return {
+    result = {
         "file": str(mp4_path),
         "size_mb": round(int(fmt.get("size", 0)) / (1024 * 1024), 3),
         "format_duration_sec": round(float(fmt.get("duration", 0.0)), 4),
@@ -65,6 +100,13 @@ def ffprobe_streams(ffprobe: str, mp4_path: Path) -> dict:
             "duration_sec": round(float(a.get("duration", 0.0)), 4),
         } if a else None,
     }
+    if check_fps is not None:
+        pts = [f.get("pts") for f in data.get("frames", []) if f.get("stream_index") == v.get("index")]
+        clock = check_frame_clock(pts, v.get("time_base", "0/1"), check_fps)
+        if len(pts) != result["video"]["nb_read_frames"]:
+            clock.update(confirmed=False, error="Presentation timestamp count differs from decoded frame count")
+        result["video"]["frame_clock"] = clock
+    return result
 
 
 def resolve_shot_plate(plan: dict, out_dir: Path, shot_id: str) -> tuple[Path, str]:
@@ -475,8 +517,8 @@ def verify_assembled_edit(plan: dict, out_dir: Path, master_mp4: Path, foley_mp4
     expected_frames = int(ed["total_frames"])
     expected_sec = expected_frames / fps
 
-    master_probe = ffprobe_streams(ffprobe, master_mp4)
-    foley_probe = ffprobe_streams(ffprobe, foley_mp4)
+    master_probe = ffprobe_streams(ffprobe, master_mp4, check_fps=fps)
+    foley_probe = ffprobe_streams(ffprobe, foley_mp4, check_fps=fps)
 
     audio_dir = out_dir / "audio"
     stem_checks = {}
@@ -563,6 +605,7 @@ def verify_assembled_edit(plan: dict, out_dir: Path, master_mp4: Path, foley_mp4
         return (
             v["nb_read_frames"] == expected_frames
             and v["r_frame_rate"] == f"{fps}/1"
+            and v["frame_clock"]["error"] is None
             and v["color_space"] == "bt709"
             and v["color_primaries"] == "bt709"
             and v["color_transfer"] == "bt709"

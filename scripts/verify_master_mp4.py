@@ -373,6 +373,43 @@ def validate_human_signoff(signoff_path: Path, edit_cache_key: str, master_wav: 
     return "VALID", so, f"Human listening sign-off verified for exact audio hashes ({so.get('reviewed_at')})."
 
 
+def _evaluate_cut_batch(
+    ffmpeg: str, master_mp4: Path, batch: list[dict], exp_w: int, exp_h: int,
+    cut_rows: list, cut_reviews: list[str],
+) -> int:
+    """Keep decoded frames and array views local to this batch."""
+    batch_indices = sorted({i for c in batch for i in (c["idx_a"], c["idx_b"])})
+    frame_cache = _decode_exact_frames_rgb(ffmpeg, master_mp4, batch_indices, exp_w, exp_h)
+    for vc in batch:
+        fa = frame_cache[vc["idx_a"]]
+        fb = frame_cache[vc["idx_b"]]
+        if vc["roi_box"] is not None:
+            x0, y0, x1, y1 = vc["roi_box"]
+            fa = fa[y0:y1, x0:x1]
+            fb = fb[y0:y1, x0:x1]
+        diff = np.abs(fa.astype(np.float32) - fb.astype(np.float32))
+        mad = round(float(diff.mean()), 4)
+        max_px = round(float(diff.max()), 1)
+        passed = mad <= vc["max_mad"]
+        row = {
+            "label": vc["label"],
+            "frame_a": vc["idx_a"],
+            "frame_b": vc["idx_b"],
+            "mad": mad,
+            "max_mad": vc["max_mad"],
+            "max_channel_diff": max_px,
+            "passed": passed,
+        }
+        if vc["roi_box"] is not None:
+            x0, y0, x1, y1 = vc["roi_box"]
+            row["roi"] = vc["roi_raw"]
+            row["clipped_roi"] = [x0, y0, x1 - x0, y1 - y0]
+        cut_rows[vc["position"]] = row
+        if not passed:
+            cut_reviews.append(f"{vc['label']} (f{vc['idx_a']}->f{vc['idx_b']}) MAD={mad} > {vc['max_mad']}")
+    return len(frame_cache)
+
+
 def run_qa(
     out_dir: Path,
     project_path: Path | None = None,
@@ -487,7 +524,7 @@ def run_qa(
     if not master_mp4.exists():
         add_gate("video_container_cfr_bt709", "MISSING_EVIDENCE", "master_mp4 missing", {"path": str(master_mp4)})
     else:
-        master_probe = edit_mod.ffprobe_streams(ffprobe, master_mp4)
+        master_probe = edit_mod.ffprobe_streams(ffprobe, master_mp4, check_fps=fps)
         probe = master_probe
         fs_ok, atoms = check_faststart(master_mp4)
         dec = subprocess.run([ffmpeg, "-v", "error", "-xerror", "-i", str(master_mp4), "-f", "null", "-"], capture_output=True, text=True)
@@ -503,6 +540,8 @@ def run_qa(
             errs.append(f"resolution {v['width']}x{v['height']} != {exp_w}x{exp_h}")
         if v["r_frame_rate"] != f"{fps}/1" or avg_out != f"{fps}/1":
             errs.append(f"frame rate r={v['r_frame_rate']} avg={avg_out} != {fps}/1 CFR")
+        if v["frame_clock"]["error"]:
+            errs.append(f"master frame {v['frame_clock']['frame']}: {v['frame_clock']['error']}")
         if v["nb_read_frames"] != exp_frames:
             errs.append(f"frame count {v['nb_read_frames']} != expected {exp_frames}")
         if v["codec"] != "h264" or v["pix_fmt"] != "yuv420p":
@@ -521,11 +560,13 @@ def run_qa(
         # Also strictly verify Foley-only MP4 video tags & faststart when present
         foley_fs_ok = None
         if foley_mp4.exists():
-            foley_probe = edit_mod.ffprobe_streams(ffprobe, foley_mp4)
+            foley_probe = edit_mod.ffprobe_streams(ffprobe, foley_mp4, check_fps=fps)
             fv = foley_probe["video"]
             foley_fs_ok, _ = check_faststart(foley_mp4)
             if not foley_fs_ok:
                 errs.append("foley_only_mp4 moov not before mdat")
+            if fv["frame_clock"]["error"]:
+                errs.append(f"foley_only frame {fv['frame_clock']['frame']}: {fv['frame_clock']['error']}")
             if fv["nb_read_frames"] != exp_frames or fv["r_frame_rate"] != f"{fps}/1":
                 errs.append(f"foley_only_mp4 frames/fps {fv['nb_read_frames']}@{fv['r_frame_rate']} != {exp_frames}@{fps}/1")
             for tag_key, exp_val in (
@@ -603,13 +644,22 @@ def run_qa(
             {"audio_stream": a, "decoded_audio_sec": dec_aud_sec, "loudness": loud, "stems": stem_info},
         )
 
+    # Multiple gates inspect the same lossless mix during a single QA run.
+    mix_samples = None
+
+    def read_master_mix() -> np.ndarray:
+        nonlocal mix_samples
+        if mix_samples is None:
+            mix_samples = decode_audio_stereo(ffmpeg, master_wav, sr=sr)
+        return mix_samples
+
     # Gate 4: BGM / Master track identity & alignment (adaptive window + passthrough support)
     audio_mode = ed.get("audio", {}).get("mode", "bgm_foley")
     if audio_mode == "passthrough":
         if master_st is None or not master_wav.exists():
             add_gate("bgm_track_identity_and_alignment", "MISSING_EVIDENCE", "Need both master_mp4 and master_mix.wav in passthrough mode", {})
         else:
-            mw_ref = decode_audio_stereo(ffmpeg, master_wav, sr=sr)
+            mw_ref = read_master_mix()
             ds = 4
             m_12k = master_st.mean(axis=1)[::ds]
             r_12k = mw_ref.mean(axis=1)[::ds]
@@ -787,7 +837,7 @@ def run_qa(
     if master_st is None or not master_wav.exists():
         add_gate("tail_truncation_and_last_sfx", "MISSING_EVIDENCE", "Need master_mp4 and master_mix.wav", {})
     else:
-        mw_st = decode_audio_stereo(ffmpeg, master_wav, sr=sr)
+        mw_st = read_master_mix()
         def tail_stats(x: np.ndarray) -> dict:
             m = x.mean(axis=1)
             n = len(m)
@@ -823,6 +873,7 @@ def run_qa(
         )
 
     # Gate 8: Cache freshness & manifest integrity
+    fm_doc = None
     if not mix_manifest_path.exists() or not frame_map_path.exists():
         add_gate("cache_freshness_and_manifest_integrity", "MISSING_EVIDENCE", "Missing mix_manifest.json or edit_frame_map.json", {})
     else:
@@ -1735,7 +1786,7 @@ def run_qa(
         if not master_wav.exists() or master_st is None:
             add_gate("same_gain_before_after_audit", "MISSING_EVIDENCE", "Need master_mix.wav and master_mp4 for same-gain audit", {})
         else:
-            mw_st_full = decode_audio_stereo(ffmpeg, master_wav, sr=sr)
+            mw_st_full = read_master_mix()
             wav_mono = mw_st_full.mean(axis=1)
             aac_mono = master_st.mean(axis=1)
 
@@ -1925,16 +1976,27 @@ def run_qa(
                 {},
             )
         else:
-            fm_rows = json.loads(frame_map_path.read_text(encoding="utf-8")).get("frames") or []
+            if fm_doc is None:
+                fm_doc = json.loads(frame_map_path.read_text(encoding="utf-8"))
+            fm_rows = fm_doc.get("frames") or []
             n_fm = len(fm_rows)
             v_info = (master_probe or {}).get("video") or {}
-            avg_rate = v_info.get("avg_frame_rate") or ""
-            is_confirmed_cfr = (v_info.get("r_frame_rate") == f"{fps}/1" and avg_rate == f"{fps}/1")
-
-            cut_rows = []
+            bounds = {}
+            for index, frame in enumerate(fm_rows):
+                clip_id = frame.get("clip_id")
+                if clip_id not in bounds:
+                    bounds[clip_id] = [index, index]
+                else:
+                    bounds[clip_id][1] = index
+            cut_rows = [None] * len(cut_checks)
             cut_reviews = []
             valid_checks = []
-            for chk in cut_checks:
+            for position, chk in enumerate(cut_checks):
+                if not isinstance(chk, dict):
+                    msg = f"cut_continuity_checks[{position}]: expected an object"
+                    cut_rows[position] = {"label": f"check {position}", "passed": False, "error": msg}
+                    cut_reviews.append(msg)
+                    continue
                 lbl = str(chk.get("label") or f"{chk.get('from_clip_id', '?')}->{chk.get('to_clip_id', '?')}")
                 max_mad, mad_err = plan_mod.parse_cut_max_mad(chk)
                 raw_a = chk.get("frame_a")
@@ -1948,43 +2010,39 @@ def run_qa(
                         idx_err = f"{lbl}: invalid non-integer frame_a={raw_a!r}"
                     else:
                         idx_a = int(raw_a)
-                elif chk.get("from_clip_id"):
-                    hits_a = [i for i, r in enumerate(fm_rows) if r.get("clip_id") == chk["from_clip_id"]]
-                    if hits_a:
-                        idx_a = hits_a[-1]
+                elif isinstance(chk.get("from_clip_id"), str) and chk["from_clip_id"] in bounds:
+                    idx_a = bounds[chk["from_clip_id"]][1]
 
                 if raw_b is not None:
                     if isinstance(raw_b, bool) or not isinstance(raw_b, int):
                         idx_err = idx_err or f"{lbl}: invalid non-integer frame_b={raw_b!r}"
                     else:
                         idx_b = int(raw_b)
-                elif chk.get("to_clip_id"):
-                    hits_b = [i for i, r in enumerate(fm_rows) if r.get("clip_id") == chk["to_clip_id"]]
-                    if hits_b:
-                        idx_b = hits_b[0]
+                elif isinstance(chk.get("to_clip_id"), str) and chk["to_clip_id"] in bounds:
+                    idx_b = bounds[chk["to_clip_id"]][0]
 
                 if mad_err:
                     msg = f"{lbl}: {mad_err}"
-                    cut_rows.append({"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "max_mad": chk.get("max_mad"), "passed": False, "error": msg})
+                    cut_rows[position] = {"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "max_mad": chk.get("max_mad"), "passed": False, "error": msg}
                     cut_reviews.append(msg)
                     continue
                 if idx_err:
-                    cut_rows.append({"label": lbl, "frame_a": raw_a, "frame_b": raw_b, "passed": False, "error": idx_err})
+                    cut_rows[position] = {"label": lbl, "frame_a": raw_a, "frame_b": raw_b, "passed": False, "error": idx_err}
                     cut_reviews.append(idx_err)
                     continue
                 if idx_a is None or idx_b is None:
                     msg = f"{lbl}: could not resolve frame indices ({idx_a}, {idx_b})"
-                    cut_rows.append({"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "passed": False, "error": msg})
+                    cut_rows[position] = {"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "passed": False, "error": msg}
                     cut_reviews.append(msg)
                     continue
                 if not (0 <= idx_a < n_fm) or not (0 <= idx_b < n_fm):
                     msg = f"{lbl}: frame index out of range (frame_a={idx_a}, frame_b={idx_b}, total_frames={n_fm})"
-                    cut_rows.append({"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "passed": False, "error": msg})
+                    cut_rows[position] = {"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "passed": False, "error": msg}
                     cut_reviews.append(msg)
                     continue
                 if idx_a == idx_b:
                     msg = f"{lbl}: identical frame indices rejected (frame_a={idx_a}, frame_b={idx_b}); two distinct frames are required"
-                    cut_rows.append({"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "passed": False, "error": msg})
+                    cut_rows[position] = {"label": lbl, "frame_a": idx_a, "frame_b": idx_b, "passed": False, "error": msg}
                     cut_reviews.append(msg)
                     continue
 
@@ -1992,14 +2050,15 @@ def run_qa(
                 roi_box, roi_err = _validate_cut_roi(roi_raw, exp_w, exp_h)
                 if roi_err:
                     msg = f"{lbl}: {roi_err}"
-                    cut_rows.append({
+                    cut_rows[position] = {
                         "label": lbl, "frame_a": idx_a, "frame_b": idx_b,
                         "roi": roi_raw, "frame_size": [exp_w, exp_h], "passed": False, "error": msg,
-                    })
+                    }
                     cut_reviews.append(msg)
                     continue
 
                 valid_checks.append({
+                    "position": position,
                     "label": lbl, "idx_a": idx_a, "idx_b": idx_b,
                     "max_mad": max_mad, "roi_raw": roi_raw, "roi_box": roi_box,
                 })
@@ -2023,40 +2082,13 @@ def run_qa(
             decode_mode = "batched_exact_select" if valid_checks else "none"
             total_decoded = 0
             for batch in check_batches:
-                batch_indices = sorted({i for c in batch for i in (c["idx_a"], c["idx_b"])})
-                frame_cache = _decode_exact_frames_rgb(ffmpeg, master_mp4, batch_indices, exp_w, exp_h)
-                total_decoded += len(frame_cache)
-                for vc in batch:
-                    fa = frame_cache[vc["idx_a"]]
-                    fb = frame_cache[vc["idx_b"]]
-                    if vc["roi_box"] is not None:
-                        x0, y0, x1, y1 = vc["roi_box"]
-                        fa = fa[y0:y1, x0:x1]
-                        fb = fb[y0:y1, x0:x1]
-                    diff = np.abs(fa.astype(np.float32) - fb.astype(np.float32))
-                    mad = round(float(diff.mean()), 4)
-                    max_px = round(float(diff.max()), 1)
-                    passed = mad <= vc["max_mad"]
-                    row = {
-                        "label": vc["label"],
-                        "frame_a": vc["idx_a"],
-                        "frame_b": vc["idx_b"],
-                        "mad": mad,
-                        "max_mad": vc["max_mad"],
-                        "max_channel_diff": max_px,
-                        "passed": passed,
-                    }
-                    if vc["roi_box"] is not None:
-                        x0, y0, x1, y1 = vc["roi_box"]
-                        row["roi"] = vc["roi_raw"]
-                        row["clipped_roi"] = [x0, y0, x1 - x0, y1 - y0]
-                    cut_rows.append(row)
-                    if not passed:
-                        cut_reviews.append(f"{vc['label']} (f{vc['idx_a']}->f{vc['idx_b']}) MAD={mad} > {vc['max_mad']}")
-                del frame_cache
+                total_decoded += _evaluate_cut_batch(ffmpeg, master_mp4, batch, exp_w, exp_h, cut_rows, cut_reviews)
 
             cc_status = "REVIEW" if cut_reviews else "PASS"
-            first_f = next((r.get("frame_b") for r in cut_rows if isinstance(r.get("frame_b"), int)), None)
+            located = next((r for r in cut_rows if not r["passed"]), cut_rows[0])
+            first_f = located.get("frame_b")
+            if type(first_f) is not int or not 0 <= first_f < n_fm:
+                first_f = None
             add_gate(
                 "cut_continuity_audit",
                 cc_status,
@@ -2067,7 +2099,7 @@ def run_qa(
                     "decode_mode": decode_mode,
                     "decoded_frame_count": total_decoded,
                     "decode_batches": len(check_batches),
-                    "confirmed_cfr": is_confirmed_cfr,
+                    "confirmed_cfr": v_info.get("frame_clock", {}).get("confirmed", False),
                     "review_reasons": cut_reviews,
                 },
                 required=True,
