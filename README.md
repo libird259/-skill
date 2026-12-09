@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.6 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
+# `apple-product-film` v3.5.7 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -98,6 +98,9 @@
    - **帧精确保障**：`trim=start_frame=0:end_frame=total_frames` 强制裁齐最终流，消除 xfade 浮点 duration 在尾部产生的 1-2 帧漂移，所有验证指标（帧数、CFR、BT.709、音视频同步）全绿。
 15. **v3.5.6 渲染参数前置校验防误清缓存（[`scripts/film.py`](./scripts/film.py), [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py)）**
    - **`--samples` 前置校验**：`run_render` 在探测 Blender、写入 `cache_key.txt` 或清理 `beauty/`、`crypto/`、`display/`、`frames/` 旧缓存之前，先通过 `resolve_cycles_render_settings(..., preserve_samples=True)` 校验显式传入的 `--samples`（合法正整数原值保留，非正整数如 `--samples 0` 立即报错退出，已有缓存与旧帧零损保留）；新增 CLI 入口回归测试 [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py)。
+16. **v3.5.7 软转场全链路编译与独立片段索引修复（[`scripts/plan.py`](./scripts/plan.py), [`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`tests/test_transitions.py`](./tests/test_transitions.py)）**
+   - **编译保留与校验**：`compile_plan` 正式保留并校验每个 clip 的 `transition_in`（支持 `dissolve`、`fade`、`fade_black`、`fade_white`）与 `edit.tail_hold_frames`，按重叠扣减并计入 `tail_hold_frames` 计算精确的 `edit_range`、`total_frames`、`total_audio_samples` 与 `edit_cache_key`，[`examples/fan/film.json`](./examples/fan/film.json) 已补全 `"tail_hold_frames": 6` 以维持精确 480 帧；
+   - **滤镜链与帧映射修正**：抽取非原地变下标的 `build_transition_chain` 遍历原始 clip 索引构建 `xfade`（修正合并后重用下标导致下一段硬切被误套转场的问题），将 `fade_black` 正确映射到 FFmpeg `fadeblack`，统一 `settb=1/60` 时基，`write_frame_map` 严格产出与 `total_frames` 一致的逐帧映射并标注重叠与尾帧冻结，`video_clips_cache_key` 纳入 `tail_hold_frames`；新增 [`tests/test_transitions.py`](./tests/test_transitions.py) 验证红/绿/蓝 36 帧公开 CLI 端到端解码与像素断言。
 
 ---
 
@@ -166,7 +169,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.6 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.7 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南

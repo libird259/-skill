@@ -31,6 +31,7 @@ EXCLUDED_DIR_NAMES = {
 EXCLUDED_PREFIXES = (".chrome_", ".cdp_60fps_")
 EXCLUDED_FILE_NAMES = {"edit-plan.json", "render_metrics.json"}
 ALLOWED_MOTION_CADENCES = ("continuous_60hz", "periodic_1hz")
+SUPPORTED_TRANSITION_KINDS = ("dissolve", "fade", "fade_black", "fade_white")
 
 
 def parse_cut_max_mad(chk: dict, default: float = 6.0) -> tuple[float | None, str | None]:
@@ -760,10 +761,15 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
     compiled_edit = None
     if film.get("edit"):
         ed = film["edit"]
+        raw_hold = ed.get("tail_hold_frames", 0)
+        if isinstance(raw_hold, bool) or not isinstance(raw_hold, int) or raw_hold < 0:
+            raise ValueError(f"edit.tail_hold_frames must be an integer >= 0 (got {raw_hold!r})")
+        tail_hold_frames = int(raw_hold)
         edit_cursor = 0
+        running_seg_dur = 0
         compiled_clips = []
         clip_by_id = {}
-        for c in ed.get("clips", []):
+        for ci, c in enumerate(ed.get("clips", [])):
             cid = c["clip_id"]
             skind = c["source_kind"]
             sid = c["source_id"]
@@ -785,8 +791,37 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             if not (0 <= s0 < s1 <= src_dur):
                 raise ValueError(f"Edit clip '{cid}' invalid src range [{s0}, {s1}) for source duration {src_dur}")
             cdur = s1 - s0
-            e_in = edit_cursor
-            e_out = edit_cursor + cdur
+
+            raw_trans = c.get("transition_in")
+            if raw_trans is not None:
+                if ci == 0:
+                    raise ValueError(f"Edit clip '{cid}' is the first clip and cannot declare transition_in")
+                if not isinstance(raw_trans, dict):
+                    raise ValueError(f"Edit clip '{cid}' transition_in must be an object (got {raw_trans!r})")
+                t_kind = str(raw_trans.get("kind", "dissolve")).strip()
+                if t_kind not in SUPPORTED_TRANSITION_KINDS:
+                    raise ValueError(
+                        f"Edit clip '{cid}' has unsupported transition_in.kind {t_kind!r}; "
+                        f"expected one of {SUPPORTED_TRANSITION_KINDS}"
+                    )
+                raw_tf = raw_trans.get("frames", 6)
+                if isinstance(raw_tf, bool) or not isinstance(raw_tf, int) or raw_tf < 1:
+                    raise ValueError(f"Edit clip '{cid}' transition_in.frames must be an integer >= 1 (got {raw_tf!r})")
+                if raw_tf > running_seg_dur or raw_tf > cdur:
+                    raise ValueError(
+                        f"Edit clip '{cid}' transition_in.frames ({raw_tf}) exceeds adjacent segment durations "
+                        f"(prev={running_seg_dur}, curr={cdur})"
+                    )
+                overlap = raw_tf
+                compiled_trans = {"kind": t_kind, "frames": overlap}
+                running_seg_dur = running_seg_dur + cdur - overlap
+            else:
+                overlap = 0
+                compiled_trans = None
+                running_seg_dur = cdur
+
+            e_in = edit_cursor - overlap
+            e_out = e_in + cdur
             edit_cursor = e_out
 
             clip_obj = {
@@ -803,8 +838,14 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "max_duration_sec": c.get("max_duration_sec"),
                 "note": c.get("note", ""),
             }
+            if compiled_trans is not None:
+                clip_obj["transition_in"] = compiled_trans
             compiled_clips.append(clip_obj)
             clip_by_id[cid] = clip_obj
+
+        if tail_hold_frames > 0 and not compiled_clips:
+            raise ValueError("edit.tail_hold_frames > 0 requires at least one clip")
+        total_frames = edit_cursor + tail_hold_frames
 
         def map_source_to_edit(cid: str, src_local_f: int, allow_end: bool = False) -> tuple[int, float, int]:
             if cid not in clip_by_id:
@@ -867,6 +908,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         edit_cache_key = sha256_obj({
             "master_id": ed.get("master_id", "master"),
             "clips": compiled_clips,
+            "tail_hold_frames": tail_hold_frames,
             "audio_mode": audio_mode,
             "source_sha": passthrough_sha,
             "bgm": {k: v for k, v in bgm_cfg.items() if k != "duck_windows"},
@@ -881,9 +923,10 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         compiled_edit = {
             "master_id": ed.get("master_id", "master"),
             "description": ed.get("description", ""),
-            "total_frames": edit_cursor,
-            "total_duration_sec": round(edit_cursor / fps, 4),
-            "total_audio_samples": edit_cursor * samples_per_frame,
+            "total_frames": total_frames,
+            "total_duration_sec": round(total_frames / fps, 4),
+            "total_audio_samples": total_frames * samples_per_frame,
+            "tail_hold_frames": tail_hold_frames,
             "edit_cache_key": edit_cache_key,
             "clips": compiled_clips,
             "audio": {

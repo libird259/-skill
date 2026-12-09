@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.6 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.5.7 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -95,6 +95,9 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
    - **Frame-exact guarantee**: `trim=start_frame=0:end_frame=total_frames` hard-clamps the final stream, eliminating the 1-2 frame drift that xfade floating-point duration/offset can introduce. All verification checks (frame count, CFR, BT.709, A/V sync) pass green.
 15. **v3.5.6 Upfront `--samples` Validation Before Render Cache Invalidation ([`scripts/film.py`](./scripts/film.py), [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py))**
    - **Pre-cache `--samples` guard**: `run_render` validates any explicit `--samples` override upfront via `resolve_cycles_render_settings(..., preserve_samples=True)` before probing Blender, writing `cache_key.txt`, or removing `beauty/`, `crypto/`, `display/`, and `frames/`. Invalid values such as `--samples 0` fail immediately while leaving existing cached frames and keys completely intact, covered by a new CLI entrypoint regression test in [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py).
+16. **v3.5.7 End-to-End Soft Transition Compilation & Non-Mutating Filter Chain ([`scripts/plan.py`](./scripts/plan.py), [`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`tests/test_transitions.py`](./tests/test_transitions.py))**
+   - **Compiler preservation & validation**: `compile_plan` now preserves and validates per-clip `transition_in` (`dissolve`, `fade`, `fade_black`, `fade_white`) and `edit.tail_hold_frames`, computing overlap-adjusted `edit_range`, `total_frames`, `total_audio_samples`, and `edit_cache_key`, with `"tail_hold_frames": 6` added to [`examples/fan/film.json`](./examples/fan/film.json) so it compiles to exact 480 frames;
+   - **Assembler filtergraph & frame-map fixes**: Extracts `build_transition_chain` iterating original clip indices so merged streams never leak transitions onto subsequent hard cuts, maps `fade_black` to FFmpeg `fadeblack`, normalizes `settb=1/60` per segment, makes `write_frame_map` emit one row per output frame (`0 .. total_frames - 1`), and includes `tail_hold_frames` in `video_clips_cache_key`; verified end-to-end via [`tests/test_transitions.py`](./tests/test_transitions.py) decoding a 36-frame Red→Green dissolve + Green→Blue hard-cut MP4 from the public CLI.
 
 ---
 

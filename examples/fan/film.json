@@ -280,6 +280,7 @@
   "edit": {
     "master_id": "snowtuft_film",
     "description": "8.00s (480f @ 60fps) Module 3 narrative assembly: Action 1 (physical sakura keycap press 15%->40%) -> 3-gear PWM Bento overview entering seamlessly from Gear 2 (40%) with all 3 gears (15%/40%/80%) always visible and rolling 40%->80% (native 1:1 speed) -> Action 2 (remote phone tap 15%->80% with behind-subject headline and Cycles blade surge).",
+    "tail_hold_frames": 6,
     "clips": [
       {
         "clip_id": "act1_macro_press",

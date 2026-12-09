@@ -12,16 +12,17 @@ Publishes:
   - `mp4/<master_id>_master.mp4` (Full Mix or Passthrough)
   - `mp4/<master_id>_foley_only.mp4` (Foley-only stem, bit-identical video via `-c:v copy`)
 
-Transition support (v3.5.5):
+Transition support (v3.5.7):
   Clips may declare `"transition_in": {"kind": <str>, "frames": <int>}` to replace the hard cut at
   their leading edge with a soft transition rendered by ffmpeg xfade.  Supported kinds:
     - "dissolve"   — standard cross-dissolve (xfade=transition=dissolve)
-    - "fade_black" — outgoing fades to black, incoming fades from black (two xfade=fade passes)
-    - "fade_white" — same via white (xfade=fadewhite)
+    - "fade"       — direct crossfade (xfade=transition=fade)
+    - "fade_black" — outgoing fades to black, incoming fades from black (xfade=transition=fadeblack)
+    - "fade_white" — same via white (xfade=transition=fadewhite)
   `frames` is the overlap in source frames consumed from BOTH the outgoing and incoming clips, so
-  each clip's `src_range` must be long enough to absorb the overlap without running out of frames.
-  The frame map always records the final edit positions after overlap removal; total_frames shrinks
-  by (n_transitions × overlap_frames).
+  each adjacent segment must be long enough to absorb the overlap without running out of frames.
+  The frame map always records exact output edit frames 0 .. total_frames - 1, including overlap
+  annotations and any `tail_hold_frames` cloned tail frames.
 """
 from __future__ import annotations
 from pathlib import Path
@@ -140,17 +141,14 @@ def write_frame_map(plan: dict, out_dir: Path) -> Path:
     spf = int(plan["audio_samples_per_frame"])
     ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
 
-    # Calculate running edit offset respecting transition overlaps
+    # Emit one row per output edit frame (0 .. total_frames - 1), accounting for xfade overlaps and tail_hold_frames.
     edit_cursor = 0
-    rows = []
+    rows_by_ef: dict[int, dict] = {}
     for cl in ed["clips"]:
         s0, s1 = cl["src_range"]
         dur = s1 - s0
         trans = cl.get("transition_in")
         overlap = int(trans["frames"]) if trans else 0
-        # Outgoing clip already emitted its last `overlap` frames; incoming
-        # clip's first `overlap` source frames are blended, so we still map them
-        # but shift edit_cursor back by the overlap to reflect the merge.
         edit_cursor = max(0, edit_cursor - overlap)
         e0 = edit_cursor
         plate_shot = None
@@ -159,7 +157,7 @@ def write_frame_map(plan: dict, out_dir: Path) -> Path:
         for offset in range(dur):
             ef = e0 + offset
             slf = s0 + offset
-            rows.append({
+            row = {
                 "edit_frame": ef,
                 "time_sec": round(ef / fps, 6),
                 "audio_sample": ef * spf,
@@ -169,9 +167,29 @@ def write_frame_map(plan: dict, out_dir: Path) -> Path:
                 "plate_shot_id": plate_shot,
                 "source_local_frame": slf,
                 "blender_frame": slf + 1,
-                **({"transition_in": trans} if trans else {}),
-            })
+            }
+            if trans and offset < overlap:
+                row["transition_in"] = trans
+                prev_row = rows_by_ef.get(ef)
+                if prev_row is not None:
+                    row["outgoing_clip_id"] = prev_row["clip_id"]
+                    row["outgoing_source_local_frame"] = prev_row["source_local_frame"]
+            rows_by_ef[ef] = row
         edit_cursor = e0 + dur
+
+    tail_hold = int(ed.get("tail_hold_frames", 0))
+    if tail_hold > 0 and edit_cursor > 0 and (edit_cursor - 1) in rows_by_ef:
+        last_row = rows_by_ef[edit_cursor - 1]
+        for h_i in range(tail_hold):
+            ef = edit_cursor + h_i
+            held = {k: v for k, v in last_row.items() if k not in ("transition_in", "outgoing_clip_id", "outgoing_source_local_frame")}
+            held["edit_frame"] = ef
+            held["time_sec"] = round(ef / fps, 6)
+            held["audio_sample"] = ef * spf
+            held["tail_hold"] = True
+            rows_by_ef[ef] = held
+
+    rows = [rows_by_ef[ef] for ef in sorted(rows_by_ef)]
 
     payload = {
         "schema_version": plan.get("schema_version", "3.1"),
@@ -303,12 +321,88 @@ def video_clips_cache_key(plan: dict, clean_plate: bool = False, out_dir: Path |
         clip_sigs.append(sig)
     payload = {
         "clips": clip_sigs,
+        "tail_hold_frames": int(ed.get("tail_hold_frames", 0)),
+        "total_frames": int(ed["total_frames"]),
         "fps": int(plan["fps"]),
         "resolution": plan["resolution"],
         "color_chain": "rgb_to_bt709_tv_vui4_v2",
         "clean_plate": clean_plate,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+XFADE_KIND_MAP = {
+    "dissolve":   "dissolve",
+    "fade":       "fade",
+    "fade_black": "fadeblack",
+    "fade_white": "fadewhite",
+}
+
+
+def build_transition_chain(
+    clips: list[dict],
+    concat_labels: list[str],
+    clip_durs: list[int],
+    fps: int,
+) -> tuple[list[str], list[str], list[int]]:
+    """Build FFmpeg xfade fragments aligned by original clip index without mutating clips."""
+    if not clips:
+        return [], [], []
+    if len(clips) != len(concat_labels) or len(clips) != len(clip_durs):
+        raise ValueError("clips, concat_labels, and clip_durs must have identical length")
+    if clips[0].get("transition_in") is not None:
+        raise ValueError(f"Edit clip '{clips[0].get('clip_id', 0)}' is first and cannot declare transition_in")
+
+    working_labels: list[str] = [concat_labels[0]]
+    working_durs: list[int] = [int(clip_durs[0])]
+    xfade_parts: list[str] = []
+
+    for orig_ci in range(1, len(clips)):
+        cl = clips[orig_ci]
+        curr_lbl = concat_labels[orig_ci]
+        curr_dur = int(clip_durs[orig_ci])
+        trans = cl.get("transition_in")
+        if not trans:
+            working_labels.append(curr_lbl)
+            working_durs.append(curr_dur)
+            continue
+        if not isinstance(trans, dict):
+            raise ValueError(f"Edit clip '{cl.get('clip_id', orig_ci)}' transition_in must be an object")
+        kind = str(trans.get("kind", "dissolve")).strip()
+        if kind not in XFADE_KIND_MAP:
+            raise ValueError(
+                f"Edit clip '{cl.get('clip_id', orig_ci)}' has unsupported transition_in.kind {kind!r}"
+            )
+        xf = XFADE_KIND_MAP[kind]
+        raw_overlap = trans.get("frames", 6)
+        if isinstance(raw_overlap, bool) or not isinstance(raw_overlap, int) or raw_overlap < 1:
+            raise ValueError(
+                f"Edit clip '{cl.get('clip_id', orig_ci)}' transition_in.frames must be an integer >= 1 (got {raw_overlap!r})"
+            )
+        overlap_fr = int(raw_overlap)
+        prev_dur = working_durs[-1]
+        if overlap_fr > prev_dur or overlap_fr > curr_dur:
+            raise ValueError(
+                f"Edit clip '{cl.get('clip_id', orig_ci)}' transition_in.frames ({overlap_fr}) exceeds "
+                f"adjacent segment durations (prev={prev_dur}, curr={curr_dur})"
+            )
+
+        prev_lbl = working_labels[-1].strip("[]")
+        curr_name = curr_lbl.strip("[]")
+        merged = f"xf{orig_ci}"
+        merged_dur = prev_dur + curr_dur - overlap_fr
+        offset_fr = prev_dur - overlap_fr
+        offset_sec = offset_fr / fps
+
+        xfade_parts.append(
+            f"[{prev_lbl}][{curr_name}]xfade=transition={xf}"
+            f":duration={overlap_fr / fps:.6f}:offset={offset_sec:.6f},"
+            f"settb=1/{fps},trim=start_frame=0:end_frame={merged_dur},setpts=PTS-STARTPTS[{merged}]"
+        )
+        working_labels[-1] = f"[{merged}]"
+        working_durs[-1] = merged_dur
+
+    return xfade_parts, working_labels, working_durs
 
 
 def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: bool = False) -> Path:
@@ -354,7 +448,7 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
                 "-i", str(seq_dir / pat),
             ])
             filter_parts.append(
-                f"[{in_idx}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgb24,scale={w}:{h}:flags=lanczos[{out_lbl}]"
+                f"[{in_idx}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgb24,scale={w}:{h}:flags=lanczos,settb=1/{fps}[{out_lbl}]"
             )
             in_idx += 1
 
@@ -368,7 +462,7 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
                 _assert_seq_exists(plate_dir, plate_pat, start_num, dur)
                 cmd.extend(["-framerate", str(fps), "-start_number", str(start_num), "-i", str(plate_dir / plate_pat)])
                 filter_parts.append(
-                    f"[{in_idx}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgb24,scale={w}:{h}:flags=lanczos[{out_lbl}]"
+                    f"[{in_idx}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgb24,scale={w}:{h}:flags=lanczos,settb=1/{fps}[{out_lbl}]"
                 )
                 in_idx += 1
             elif ov["kind"] == "standalone_bento":
@@ -392,7 +486,7 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
                     f"b='clip(b(X,Y)+20*exp(-((X-W*0.30)*(X-W*0.30)+(Y-H*0.25)*(Y-H*0.25))/(2*520*520)),0,255)':"
                     f"a='255',trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS[bg{ci}];"
                     f"[{idx_ov}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=rgba[ov{ci}];"
-                    f"[bg{ci}][ov{ci}]overlay=0:0:shortest=1:format=auto,format=rgb24[{out_lbl}]"
+                    f"[bg{ci}][ov{ci}]overlay=0:0:shortest=1:format=auto,format=rgb24,settb=1/{fps}[{out_lbl}]"
                 )
             elif ov["kind"] == "behind_subject_title":
                 _assert_seq_exists(ov_dir, "frame_%04d.png", start_num, dur)
@@ -417,7 +511,7 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
                     f"[{idx_mt}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,format=gray[mt{ci}];"
                     f"[plA{ci}][ov{ci}]overlay=0:0:format=auto[bgT{ci}];"
                     f"[plB{ci}][mt{ci}]alphamerge[fgS{ci}];"
-                    f"[bgT{ci}][fgS{ci}]overlay=0:0:format=auto,format=rgb24[{out_lbl}]"
+                    f"[bgT{ci}][fgS{ci}]overlay=0:0:format=auto,format=rgb24,settb=1/{fps}[{out_lbl}]"
                 )
             elif ov["kind"] == "spatial_weave":
                 # 32-bit Cryptomatte back+front weave: back overlay behind foreground matte, front overlay above foreground subject!
@@ -450,7 +544,7 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
                     f"[plA{ci}][ovB{ci}]overlay=0:0:format=auto[bgT{ci}];"
                     f"[plB{ci}][mt{ci}]alphamerge[fgS{ci}];"
                     f"[bgT{ci}][fgS{ci}]overlay=0:0:format=auto[midT{ci}];"
-                    f"[midT{ci}][ovF{ci}]overlay=0:0:format=auto,format=rgb24[{out_lbl}]"
+                    f"[midT{ci}][ovF{ci}]overlay=0:0:format=auto,format=rgb24,settb=1/{fps}[{out_lbl}]"
                 )
             elif ov["kind"] == "foreground_overlay":
                 _assert_seq_exists(ov_dir, "frame_%04d.png", start_num, dur)
@@ -467,7 +561,7 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
                 filter_parts.append(
                     f"[{idx_pl}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,format=rgba[pl{ci}];"
                     f"[{idx_ov}:v]trim=start_frame=0:end_frame={dur},setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,format=rgba[ov{ci}];"
-                    f"[pl{ci}][ov{ci}]overlay=0:0:shortest=1:format=auto,format=rgb24[{out_lbl}]"
+                    f"[pl{ci}][ov{ci}]overlay=0:0:shortest=1:format=auto,format=rgb24,settb=1/{fps}[{out_lbl}]"
                 )
             else:
                 raise ValueError(f"Unsupported overlay kind '{ov['kind']}'")
@@ -477,54 +571,9 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
         clip_durs.append(dur)
         concat_labels.append(f"[{out_lbl}]")
 
-    # ── Transition chain ──────────────────────────────────────────────────────
-    # Walk clips pairwise; wherever clip[i] declares transition_in, replace
-    # the hard cut with an xfade filter and shorten the concatenated stream
-    # by the overlap frame count.  Clips without transition_in pass through
-    # as-is and are joined by a final concat call.
-    _XFADE_KIND = {
-        "dissolve":   "dissolve",
-        "fade_black": "fade",
-        "fade_white": "fadewhite",
-    }
-
-    xfade_parts: list[str] = []  # extra filter_complex fragments for transitions
-    working_labels: list[str] = list(concat_labels)  # mutated as pairs are merged
-
-    ci = 1
-    while ci < len(working_labels):
-        cl = ed["clips"][ci]
-        trans = cl.get("transition_in")
-        if not trans:
-            ci += 1
-            continue
-        kind = trans.get("kind", "dissolve")
-        xf = _XFADE_KIND.get(kind, "dissolve")
-        overlap_fr = int(trans.get("frames", 6))
-
-        prev_lbl = working_labels[ci - 1].strip("[]")
-        curr_lbl = working_labels[ci].strip("[]")
-        merged = f"xf{ci}"
-
-        # offset = total frames of the outgoing stream up to its last frame
-        # minus the overlap so both clips share those frames
-        out_dur = clip_durs[ci - 1]
-        offset_fr = max(0, out_dur - overlap_fr)
-        offset_sec = offset_fr / fps
-
-        xfade_parts.append(
-            f"[{prev_lbl}][{curr_lbl}]xfade=transition={xf}"
-            f":duration={overlap_fr / fps:.6f}:offset={offset_sec:.6f}[{merged}]"
-        )
-
-        # Replace the two labels in the working list with the merged one
-        working_labels[ci - 1] = f"[{merged}]"
-        working_labels.pop(ci)
-        # Merged duration = sum of both minus the overlap
-        clip_durs[ci - 1] = out_dur + clip_durs[ci] - overlap_fr
-        clip_durs.pop(ci)
-        # Don't advance ci: the newly merged label may itself be the outgoing
-        # for the next clip's transition_in
+    xfade_parts, working_labels, _working_durs = build_transition_chain(
+        ed["clips"], concat_labels, clip_durs, fps
+    )
 
     all_filter_parts = filter_parts + xfade_parts
 
