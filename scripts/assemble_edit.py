@@ -11,6 +11,17 @@ Publishes:
   - `edit/<master_id>_clean_plate.mp4` (title-free clean plate whenever foreground/behind overlays are used, ready for Workbench & JianYing!)
   - `mp4/<master_id>_master.mp4` (Full Mix or Passthrough)
   - `mp4/<master_id>_foley_only.mp4` (Foley-only stem, bit-identical video via `-c:v copy`)
+
+Transition support (v3.5.5):
+  Clips may declare `"transition_in": {"kind": <str>, "frames": <int>}` to replace the hard cut at
+  their leading edge with a soft transition rendered by ffmpeg xfade.  Supported kinds:
+    - "dissolve"   — standard cross-dissolve (xfade=transition=dissolve)
+    - "fade_black" — outgoing fades to black, incoming fades from black (two xfade=fade passes)
+    - "fade_white" — same via white (xfade=fadewhite)
+  `frames` is the overlap in source frames consumed from BOTH the outgoing and incoming clips, so
+  each clip's `src_range` must be long enough to absorb the overlap without running out of frames.
+  The frame map always records the final edit positions after overlap removal; total_frames shrinks
+  by (n_transitions × overlap_frames).
 """
 from __future__ import annotations
 from pathlib import Path
@@ -129,14 +140,23 @@ def write_frame_map(plan: dict, out_dir: Path) -> Path:
     spf = int(plan["audio_samples_per_frame"])
     ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
 
+    # Calculate running edit offset respecting transition overlaps
+    edit_cursor = 0
     rows = []
     for cl in ed["clips"]:
         s0, s1 = cl["src_range"]
-        e0, _e1 = cl["edit_range"]
+        dur = s1 - s0
+        trans = cl.get("transition_in")
+        overlap = int(trans["frames"]) if trans else 0
+        # Outgoing clip already emitted its last `overlap` frames; incoming
+        # clip's first `overlap` source frames are blended, so we still map them
+        # but shift edit_cursor back by the overlap to reflect the merge.
+        edit_cursor = max(0, edit_cursor - overlap)
+        e0 = edit_cursor
         plate_shot = None
         if cl["source_kind"] == "overlay":
             plate_shot = ov_by_id[cl["source_id"]].get("plate_shot_id")
-        for offset in range(s1 - s0):
+        for offset in range(dur):
             ef = e0 + offset
             slf = s0 + offset
             rows.append({
@@ -149,7 +169,9 @@ def write_frame_map(plan: dict, out_dir: Path) -> Path:
                 "plate_shot_id": plate_shot,
                 "source_local_frame": slf,
                 "blender_frame": slf + 1,
+                **({"transition_in": trans} if trans else {}),
             })
+        edit_cursor = e0 + dur
 
     payload = {
         "schema_version": plan.get("schema_version", "3.1"),
@@ -313,6 +335,7 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
     cmd = [ffmpeg, "-y", "-v", "error"]
     filter_parts = []
     concat_labels = []
+    clip_durs: list[int] = []   # frame count per built vclip, used for xfade offset calculation
     in_idx = 0
 
     for ci, cl in enumerate(ed["clips"]):
@@ -451,14 +474,75 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
         else:
             raise ValueError(f"Unsupported clip source_kind '{skind}'")
 
+        clip_durs.append(dur)
         concat_labels.append(f"[{out_lbl}]")
 
-    fc = (
-        ";".join(filter_parts)
-        + f";{''.join(concat_labels)}concat=n={len(concat_labels)}:v=1:a=0,"
-        + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
-        + "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]"
-    )
+    # ── Transition chain ──────────────────────────────────────────────────────
+    # Walk clips pairwise; wherever clip[i] declares transition_in, replace
+    # the hard cut with an xfade filter and shorten the concatenated stream
+    # by the overlap frame count.  Clips without transition_in pass through
+    # as-is and are joined by a final concat call.
+    _XFADE_KIND = {
+        "dissolve":   "dissolve",
+        "fade_black": "fade",
+        "fade_white": "fadewhite",
+    }
+
+    xfade_parts: list[str] = []  # extra filter_complex fragments for transitions
+    working_labels: list[str] = list(concat_labels)  # mutated as pairs are merged
+
+    ci = 1
+    while ci < len(working_labels):
+        cl = ed["clips"][ci]
+        trans = cl.get("transition_in")
+        if not trans:
+            ci += 1
+            continue
+        kind = trans.get("kind", "dissolve")
+        xf = _XFADE_KIND.get(kind, "dissolve")
+        overlap_fr = int(trans.get("frames", 6))
+
+        prev_lbl = working_labels[ci - 1].strip("[]")
+        curr_lbl = working_labels[ci].strip("[]")
+        merged = f"xf{ci}"
+
+        # offset = total frames of the outgoing stream up to its last frame
+        # minus the overlap so both clips share those frames
+        out_dur = clip_durs[ci - 1]
+        offset_fr = max(0, out_dur - overlap_fr)
+        offset_sec = offset_fr / fps
+
+        xfade_parts.append(
+            f"[{prev_lbl}][{curr_lbl}]xfade=transition={xf}"
+            f":duration={overlap_fr / fps:.6f}:offset={offset_sec:.6f}[{merged}]"
+        )
+
+        # Replace the two labels in the working list with the merged one
+        working_labels[ci - 1] = f"[{merged}]"
+        working_labels.pop(ci)
+        # Merged duration = sum of both minus the overlap
+        clip_durs[ci - 1] = out_dur + clip_durs[ci] - overlap_fr
+        clip_durs.pop(ci)
+        # Don't advance ci: the newly merged label may itself be the outgoing
+        # for the next clip's transition_in
+
+    all_filter_parts = filter_parts + xfade_parts
+
+    if len(working_labels) == 1:
+        # Single segment after all xfades — no concat needed
+        final_label = working_labels[0].strip("[]")
+        fc = (
+            ";".join(all_filter_parts)
+            + f";[{final_label}]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+            + "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]"
+        )
+    else:
+        fc = (
+            ";".join(all_filter_parts)
+            + f";{''.join(working_labels)}concat=n={len(working_labels)}:v=1:a=0,"
+            + "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+            + "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vout]"
+        )
 
     tmp_vid = vid_only.with_suffix(".tmp.mp4")
 
