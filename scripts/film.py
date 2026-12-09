@@ -50,6 +50,7 @@ import composite_overlay as comp_mod  # noqa: E402
 import mix_audio as mix_mod  # noqa: E402
 import assemble_edit as edit_mod  # noqa: E402
 import verify_master_mp4 as qa_mod  # noqa: E402
+from blender.studio import resolve_cycles_render_settings  # noqa: E402
 
 CORE_LEAK_RE = re.compile(
     r"([A-Za-z]:\\+Users\\+[^\\\s\"'`<>]+|/Users/[^/\s\"'`<>]+|/home/[^/\s\"'`<>]+)"
@@ -374,7 +375,9 @@ def shot_variant_dir(out_dir: Path, shot_id: str, variant: str, preview: bool) -
     return out_dir / "renders" / f"{shot_id}__{suffix}"
 
 
-def effective_render_cache_key(plan: dict, out_dir: Path, shot: dict, variant: str, samples: int, res_scale: float) -> str:
+def effective_render_cache_key(
+    plan: dict, out_dir: Path, shot: dict, variant: str, samples: int, res_scale: float, *, preview: bool = False
+) -> str:
     ui_digests = {}
     for ub in shot.get("ui_bindings", []):
         mpath = out_dir / ub["sequence_rel_dir"] / "capture_manifest.json"
@@ -384,6 +387,7 @@ def effective_render_cache_key(plan: dict, out_dir: Path, shot: dict, variant: s
         "shot_cache_key": shot["cache_key"],
         "ui_digests": ui_digests,
         "variant": variant,
+        "preview": bool(preview),
         "samples": samples,
         "res_scale": res_scale,
     }
@@ -448,11 +452,15 @@ def run_render(
         if e_local <= s_local:
             raise ValueError(f"Empty render frame range [{s_local}, {e_local}) for shot '{shot['id']}'")
 
-        samples = samples_override if samples_override is not None else (24 if preview else int(shot["samples"]))
+        samples = (
+            samples_override
+            if samples_override is not None
+            else resolve_cycles_render_settings(int(shot["samples"]), preview=preview)["samples"]
+        )
         res_scale = 0.5 if preview else 1.0
         shot_dir = shot_variant_dir(out_dir, shot["id"], variant, preview)
         shot_dir.mkdir(parents=True, exist_ok=True)
-        cache_key = effective_render_cache_key(plan, out_dir, shot, variant, samples, res_scale)
+        cache_key = effective_render_cache_key(plan, out_dir, shot, variant, samples, res_scale, preview=preview)
 
         key_file = shot_dir / "cache_key.txt"
         if key_file.exists() and key_file.read_text(encoding="utf-8").strip() != cache_key:
@@ -525,7 +533,8 @@ def run_render(
                 cmd.append("--preview")
             if allow_cpu_preview:
                 cmd.append("--allow-cpu-preview")
-            print(f"[render] {shot['id']} ({variant}) batch {bi}/{len(batches)}: Blender frames [{bf_start}..{bf_end}] @ {samples} spp...")
+            mode_tag = " [preview]" if preview else ""
+            print(f"[render] {shot['id']} ({variant}){mode_tag} batch {bi}/{len(batches)}: Blender frames [{bf_start}..{bf_end}] @ {samples} spp...")
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
             peak_vram = vram_before or 0
             log_lines = []
@@ -902,12 +911,12 @@ def run_install(dest: Path, force: bool) -> None:
             shutil.rmtree(stage_target, ignore_errors=True)
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.5.3 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v3.5.4 -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.5.3 Unified Public CLI")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.5.4 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[

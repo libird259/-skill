@@ -33,11 +33,11 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--cache-key", type=str, required=True)
     ap.add_argument("--variant", type=str, default="default", choices=["default", "fixed_light", "screen_off"])
-    ap.add_argument("--samples", type=int, required=True)
+    ap.add_argument("--samples", type=int, default=None, help="Cycles sample count (default: shot samples or 40; with --preview and no explicit --samples, scales to max(8, samples // 4))")
     ap.add_argument("--res-scale", type=float, default=1.0)
     ap.add_argument("--frame-start", type=int, required=True)
     ap.add_argument("--frame-end", type=int, required=True)
-    ap.add_argument("--preview", action="store_true")
+    ap.add_argument("--preview", action="store_true", help="Fast low-sample, low-bounce preview render (max(8, samples // 4), bounces=3, adaptive_threshold=0.05)")
     ap.add_argument("--allow-cpu-preview", action="store_true")
     args = ap.parse_args(argv)
 
@@ -60,18 +60,27 @@ def main() -> None:
     width = max(64, int(round(plan["resolution"][0] * args.res_scale)))
     height = max(64, int(round(plan["resolution"][1] * args.res_scale)))
     cp = plan.get("color_pipeline", {})
+    base_samples = args.samples if args.samples is not None else int(shot.get("samples", 40))
+    preserve_samples = args.samples is not None
     device_info = studio_mod.configure_cycles_optix(
         scene=scene,
         width=width,
         height=height,
-        samples=args.samples,
+        samples=base_samples,
         shutter_frames=float(shot["shutter_frames"]),
         view_transform=cp.get("view_transform", "AgX"),
         look=cp.get("look", "AgX - Medium High Contrast"),
         exposure=float(shot["studio"].get("exposure", -0.35)),
         allow_cpu_preview=args.allow_cpu_preview,
+        preview=args.preview,
+        preserve_samples=preserve_samples,
     )
-    print(f"[studio] Shot={shot['id']} variant={args.variant} backend={device_info['backend']} devices={device_info['devices']} {width}x{height}@{args.samples}spp")
+    cs = device_info["cycles_settings"]
+    print(
+        f"[studio] Shot={shot['id']} variant={args.variant} preview={args.preview} "
+        f"backend={device_info['backend']} devices={device_info['devices']} "
+        f"{width}x{height}@{cs['samples']}spp bounces={cs['max_bounces']} adaptive={cs['adaptive_threshold']}"
+    )
 
     studio_objs = studio_mod.build_obsidian_studio(scene, shot["studio"])
 

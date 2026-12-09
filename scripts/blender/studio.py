@@ -2,21 +2,66 @@
 from __future__ import annotations
 from pathlib import Path
 import math
-import bpy
-from mathutils import Matrix, Vector
+
+try:
+    import bpy
+    from mathutils import Matrix, Vector
+except ImportError:  # Pure-Python helper inspection outside Blender
+    bpy = None
+    Matrix = None
+    Vector = None
+
+
+def resolve_cycles_render_settings(
+    samples: int = 40,
+    preview: bool = False,
+    *,
+    preserve_samples: bool = False,
+) -> dict:
+    """Resolve Cycles sampling, bounce caps, and adaptive threshold for final vs fast preview renders."""
+    if isinstance(samples, bool) or not isinstance(samples, int) or samples < 1:
+        raise ValueError(f"samples must be an integer >= 1 (got {samples!r})")
+    is_prev = bool(preview)
+    if is_prev:
+        eff_samples = int(samples) if preserve_samples else max(8, int(samples) // 4)
+        return {
+            "preview": True,
+            "samples": eff_samples,
+            "adaptive_threshold": 0.05,
+            "max_bounces": 3,
+            "diffuse_bounces": 1,
+            "glossy_bounces": 2,
+            "transmission_bounces": 3,
+            "transparent_max_bounces": 3,
+        }
+    return {
+        "preview": False,
+        "samples": int(samples),
+        "adaptive_threshold": 0.015,
+        "max_bounces": 8,
+        "diffuse_bounces": 4,
+        "glossy_bounces": 4,
+        "transmission_bounces": 8,
+        "transparent_max_bounces": 8,
+    }
 
 
 def configure_cycles_optix(
     scene,
     width: int,
     height: int,
-    samples: int,
-    shutter_frames: float,
+    samples: int = 40,
+    shutter_frames: float = 0.5,
     view_transform: str = "AgX",
     look: str = "AgX - Medium High Contrast",
     exposure: float = -0.35,
     allow_cpu_preview: bool = False,
+    preview: bool = False,
+    preserve_samples: bool = False,
 ) -> dict:
+    if bpy is None:
+        raise RuntimeError("configure_cycles_optix requires Blender (`bpy`)")
+    cfg = resolve_cycles_render_settings(samples, preview=preview, preserve_samples=preserve_samples)
     prefs = bpy.context.preferences.addons["cycles"].preferences
     prefs.compute_device_type = "OPTIX"
     prefs.refresh_devices()
@@ -36,20 +81,20 @@ def configure_cycles_optix(
         raise RuntimeError("No OPTIX GPU device available; aborting final render.")
 
     scene.render.engine = "CYCLES"
-    scene.cycles.samples = samples
+    scene.cycles.samples = cfg["samples"]
     scene.cycles.use_adaptive_sampling = True
-    scene.cycles.adaptive_threshold = 0.015
+    scene.cycles.adaptive_threshold = cfg["adaptive_threshold"]
     scene.cycles.use_denoising = True
     try:
         scene.cycles.denoiser = "OPTIX" if active_backend == "OPTIX" else "OPENIMAGEDENOISE"
     except Exception:
         scene.cycles.denoiser = "OPENIMAGEDENOISE"
 
-    scene.cycles.max_bounces = 8
-    scene.cycles.diffuse_bounces = 4
-    scene.cycles.glossy_bounces = 4
-    scene.cycles.transmission_bounces = 8
-    scene.cycles.transparent_max_bounces = 8
+    scene.cycles.max_bounces = cfg["max_bounces"]
+    scene.cycles.diffuse_bounces = cfg["diffuse_bounces"]
+    scene.cycles.glossy_bounces = cfg["glossy_bounces"]
+    scene.cycles.transmission_bounces = cfg["transmission_bounces"]
+    scene.cycles.transparent_max_bounces = cfg["transparent_max_bounces"]
     scene.cycles.sample_clamp_indirect = 8.0
     scene.render.use_persistent_data = True
 
@@ -79,7 +124,14 @@ def configure_cycles_optix(
         bg.inputs[0].default_value = (0.008, 0.010, 0.014, 1.0)
         bg.inputs[1].default_value = 0.10
 
-    return {"backend": active_backend, "devices": active_names, "samples": samples}
+    return {
+        "backend": active_backend,
+        "devices": active_names,
+        "samples": cfg["samples"],
+        "effective_samples": cfg["samples"],
+        "preview": cfg["preview"],
+        "cycles_settings": cfg,
+    }
 
 
 def build_pbr_material(name: str, spec: dict):

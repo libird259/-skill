@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.3 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.5.4 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -87,6 +87,8 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 12. **v3.5.3 Delivery Frame-Clock Verification & QA Buffer Ownership ([`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py))**
    - **Per-Frame PTS Clock Verification**: Adds `check_frame_clock` and `ffprobe_streams(..., check_fps=fps)` across both assembly verification and QA Gate 2 (`master` and `foley_only`), catching displaced timestamps on exact frame indices even when container rates still report `60/1`.
    - **Cut Buffer Release, First-Failure Localization & Single-Run Cache Reuse**: Extracts `_evaluate_cut_batch` so decoded pixel buffers are released before the next batch runs, preserves declaration order while pointing gate `frame` at the first failing cut, reuses lossless master mix decoding and `edit_frame_map.json` within one QA pass, and adds unit/memory regressions in [`tests/test_delivery_qa.py`](./tests/test_delivery_qa.py).
+13. **v3.5.4 True Cycles Fast Preview Mode ([`scripts/blender/studio.py`](./scripts/blender/studio.py), [`scripts/cycles_studio_template.py`](./scripts/cycles_studio_template.py), [`scripts/film.py`](./scripts/film.py))**
+   - **End-to-End `--preview` Wiring**: Wires `--preview` cleanly from CLI through `cycles_studio_template.py` into `configure_cycles_optix`, switches `film.py render --preview` from hardcoded `24` spp to `max(8, shot_samples // 4)`, caps preview light bounces (`max=3`, `diffuse=1`, `glossy=2`, `transmission/transparent=3`), relaxes `adaptive_threshold` to `0.05`, isolates preview vs. final render cache keys, and adds [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py).
 
 ---
 
