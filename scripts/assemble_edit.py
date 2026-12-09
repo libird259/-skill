@@ -528,11 +528,21 @@ def assemble_video_master(plan: dict, out_dir: Path, ffmpeg: str, clean_plate: b
 
     all_filter_parts = filter_parts + xfade_parts
 
-    # Optional tail freeze: clone the last frame to restore frames consumed by transitions.
-    # Set edit.tail_hold_frames to the number of frames to append (typically sum of all
-    # transition overlap frames so the master stays at exactly total_frames duration).
+    # Optional tail freeze: clone the last frame to restore frames consumed by transitions,
+    # then hard-trim to total_frames so floating-point xfade duration rounding never drifts
+    # the output by even one frame.  Set edit.tail_hold_frames to the sum of all overlap
+    # frame counts; the trim guarantees exactly total_frames regardless of rounding.
     hold = int(ed.get("tail_hold_frames", 0))
-    tail_filter = f"tpad=stop_mode=clone:stop={hold},setpts=PTS-STARTPTS," if hold else ""
+    total_frames = int(ed["total_frames"])
+    if hold:
+        # +headroom on the clone so the hard trim has frames to cut into;
+        # trim guarantees exactly total_frames regardless of xfade rounding.
+        tail_filter = (
+            f"tpad=stop_mode=clone:stop={hold + 4},"
+            f"trim=start_frame=0:end_frame={total_frames},setpts=PTS-STARTPTS,"
+        )
+    else:
+        tail_filter = f"trim=start_frame=0:end_frame={total_frames},setpts=PTS-STARTPTS,"
 
     if len(working_labels) == 1:
         # Single segment after all xfades — no concat needed
