@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.5 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.5.6 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
@@ -93,6 +93,8 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
    - **`transition_in` field**: Any clip in `edit.clips` may declare `"transition_in": {"kind": "dissolve"|"fade_black"|"fade_white", "frames": <int>}` to replace the hard cut at its leading edge with an FFmpeg `xfade` soft transition;
    - **`tail_hold_frames` padding**: The sum of all `transition_in.frames` values equals the frames consumed by xfade overlaps. Declaring `"tail_hold_frames": <n>` in the `edit` block causes the assembler to append `tpad=stop_mode=clone` frozen frames at the tail, keeping total duration frame-exact;
    - **Frame-exact guarantee**: `trim=start_frame=0:end_frame=total_frames` hard-clamps the final stream, eliminating the 1-2 frame drift that xfade floating-point duration/offset can introduce. All verification checks (frame count, CFR, BT.709, A/V sync) pass green.
+15. **v3.5.6 Upfront `--samples` Validation Before Render Cache Invalidation ([`scripts/film.py`](./scripts/film.py), [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py))**
+   - **Pre-cache `--samples` guard**: `run_render` validates any explicit `--samples` override upfront via `resolve_cycles_render_settings(..., preserve_samples=True)` before probing Blender, writing `cache_key.txt`, or removing `beauty/`, `crypto/`, `display/`, and `frames/`. Invalid values such as `--samples 0` fail immediately while leaving existing cached frames and keys completely intact, covered by a new CLI entrypoint regression test in [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py).
 
 ---
 

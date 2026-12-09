@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.5 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
+# `apple-product-film` v3.5.6 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -96,6 +96,8 @@
    - **`transition_in` 字段**：`edit.clips` 中的任意 clip 可声明 `"transition_in": {"kind": "dissolve"|"fade_black"|"fade_white", "frames": <int>}` 以在前一个 clip 末尾插入 FFmpeg `xfade` 软转场，取代原来的硬切；
    - **`tail_hold_frames` 补齐**：所有 `transition_in.frames` 之和即 xfade 重叠消耗的帧数，在 `edit` 块声明 `"tail_hold_frames": <n>` 后 assembler 在末尾追加 `tpad=stop_mode=clone` 冻帧补回，保持总时长精确到帧；
    - **帧精确保障**：`trim=start_frame=0:end_frame=total_frames` 强制裁齐最终流，消除 xfade 浮点 duration 在尾部产生的 1-2 帧漂移，所有验证指标（帧数、CFR、BT.709、音视频同步）全绿。
+15. **v3.5.6 渲染参数前置校验防误清缓存（[`scripts/film.py`](./scripts/film.py), [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py)）**
+   - **`--samples` 前置校验**：`run_render` 在探测 Blender、写入 `cache_key.txt` 或清理 `beauty/`、`crypto/`、`display/`、`frames/` 旧缓存之前，先通过 `resolve_cycles_render_settings(..., preserve_samples=True)` 校验显式传入的 `--samples`（合法正整数原值保留，非正整数如 `--samples 0` 立即报错退出，已有缓存与旧帧零损保留）；新增 CLI 入口回归测试 [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py)。
 
 ---
 
@@ -164,7 +166,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.5 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.6 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南

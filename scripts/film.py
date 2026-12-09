@@ -435,6 +435,9 @@ def run_render(
         print("[render] Skipped Blender: selected shot(s) contain no 3D Cycles scenes (software/native track).")
         return
 
+    if samples_override is not None:
+        resolve_cycles_render_settings(samples_override, preview=preview, preserve_samples=True)
+
     tc = detect_toolchain.collect_report(include_blender=True, track=plan.get("track", "hybrid"))
     blender = tc["blender"]["executable"]
     if not blender:
@@ -452,11 +455,11 @@ def run_render(
         if e_local <= s_local:
             raise ValueError(f"Empty render frame range [{s_local}, {e_local}) for shot '{shot['id']}'")
 
-        samples = (
-            samples_override
-            if samples_override is not None
-            else resolve_cycles_render_settings(int(shot["samples"]), preview=preview)["samples"]
-        )
+        samples = resolve_cycles_render_settings(
+            samples_override if samples_override is not None else int(shot["samples"]),
+            preview=preview,
+            preserve_samples=(samples_override is not None),
+        )["samples"]
         res_scale = 0.5 if preview else 1.0
         shot_dir = shot_variant_dir(out_dir, shot["id"], variant, preview)
         shot_dir.mkdir(parents=True, exist_ok=True)
@@ -911,12 +914,12 @@ def run_install(dest: Path, force: bool) -> None:
             shutil.rmtree(stage_target, ignore_errors=True)
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.5.5 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v3.5.6 -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.5.5 Unified Public CLI")
+    ap = argparse.ArgumentParser(description="apple-product-film v3.5.6 Unified Public CLI")
     ap.add_argument(
         "command",
         choices=[
