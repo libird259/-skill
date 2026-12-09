@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.4 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
+# `apple-product-film` v3.5.5 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
@@ -92,6 +92,10 @@
    - **切点分批内存释放 & 首错定位**：抽取 `_evaluate_cut_batch` 确保前一批像素缓冲在下一批解码前释放，保留原始检查顺序并将门禁 `frame` 指向第一项失败检查；单次 QA 复用无损母带音频解码与剪辑帧映射，并新增 [`tests/test_delivery_qa.py`](./tests/test_delivery_qa.py)。
 13. **v3.5.4 Cycles 极速低反弹预览模式（[`scripts/blender/studio.py`](./scripts/blender/studio.py), [`scripts/cycles_studio_template.py`](./scripts/cycles_studio_template.py), [`scripts/film.py`](./scripts/film.py)）**
    - **`--preview` 全链路贯通**：修复 `cycles_studio_template.py` 解析 `--preview` 却未透传至 Cycles 配置的问题，并将 `film.py render --preview` 默认采样从硬编码 `24` 改为 `max(8, samples // 4)`；预览自动收紧光路反弹（`max_bounces=3`、`diffuse_bounces=1`、`glossy_bounces=2`、`transmission/transparent=3`）与自适应采样阈值（`adaptive_threshold=0.05`），缓存键隔离防污染正式稿，并新增 [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py)。
+14. **v3.5.5 逐 clip 软转场支持（[`scripts/assemble_edit.py`](./scripts/assemble_edit.py)）**
+   - **`transition_in` 字段**：`edit.clips` 中的任意 clip 可声明 `"transition_in": {"kind": "dissolve"|"fade_black"|"fade_white", "frames": <int>}` 以在前一个 clip 末尾插入 FFmpeg `xfade` 软转场，取代原来的硬切；
+   - **`tail_hold_frames` 补齐**：所有 `transition_in.frames` 之和即 xfade 重叠消耗的帧数，在 `edit` 块声明 `"tail_hold_frames": <n>` 后 assembler 在末尾追加 `tpad=stop_mode=clone` 冻帧补回，保持总时长精确到帧；
+   - **帧精确保障**：`trim=start_frame=0:end_frame=total_frames` 强制裁齐最终流，消除 xfade 浮点 duration 在尾部产生的 1-2 帧漂移，所有验证指标（帧数、CFR、BT.709、音视频同步）全绿。
 
 ---
 
@@ -160,7 +164,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.4 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.5 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南
