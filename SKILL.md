@@ -1,18 +1,13 @@
 ---
 name: apple-product-film
 description: >-
-  End-to-end production workflow (v3.5.8) for creating Apple-Keynote-grade 16:9 landscape (1080p 60fps) product films
-  across Hardware, Pure Software (zero Blender), and Hardware+Software Linkage tracks through ONE
-  unified CLI (`scripts/film.py`). Supports three first-class shot sources on one 60/1 fps / 48 kHz
-  frame clock: `cycles_scene` (real Blender Cycles OptiX + AgX + 32-bit Cryptomatte, 14 3D camera
-  trajectories + spatial_weave), `web_capture` (monotonic 60.000fps virtual-clock capture),
-  and `native_capture` (screen recording or frame sequence import with PTS/CFR/A-V sync audit).
-  Includes 15-gate tri-state QA (PASS/REVIEW/FAIL) catching 20Hz-in-60fps screen stutter and
-  hidden post-cut loudness boosts, plus post-delivery handoff to `video-shotcraft` Motion Workbench
-  and Windows JianYing drafts.
+  Use for Apple Keynote-style 16:9 product films, software demos and hardware or hybrid launches.
+  Plan the creative direction from real product evidence, render Blender Cycles shots, capture web UI
+  or native recordings, mix sound, verify the 1080p60 BT.709 master and export editable Workbench
+  or Windows JianYing drafts with scripts/film.py. Software-only projects can run without Blender.
 ---
 
-# `apple-product-film` v3.5.8 — Unified Hardware, Software & Hybrid 16:9 Landscape 60fps Product Film Skill
+# `apple-product-film` v3.5.9 — Unified Hardware, Software & Hybrid 16:9 Landscape 60fps Product Film Skill
 
 Produce **16:9 landscape (`1920×1080` 60fps BT.709) keynote-caliber product films** through **one unified public CLI (`scripts/film.py`)**, one shared frame clock (`60/1 fps`, `48000 Hz`, exact `800 samples/frame`), one contract (`edit-plan.json` + `edit_frame_map.json`), and one tri-state QA engine (`PASS / REVIEW / FAIL`). *(Landscape-only focus: vertical/mobile `9:16` cropping was removed in v3.5.0.)*
 
@@ -20,13 +15,13 @@ Produce **16:9 landscape (`1920×1080` 60fps BT.709) keynote-caliber product fil
 
 ## 1. Before You Render — Evidence, Creative Selection & Storyboard Gate
 
-1. **Product Evidence Check** *(ask BEFORE choosing approaches, cameras, or copy)*:
+1. **Product Evidence Check** *(start with the supplied materials and ask only about gaps that affect the film)*
    - **"Who is this film for? What problem did they previously run into? Which exact moment lets them see or hear the difference for themselves?"** *(这条片给谁看？他原来遇到了什么麻烦？哪一刻能让他亲自看见或听见产品带来的差别？)*
    - Inspect the product's real geometry, running UI, copy, design tokens, and sound firsthand; explicitly tag available inputs as `real_capture`, `web_capture`, `native_capture`, `simulated_input`, `synthesized_audio`, or `demo_asset`. Never fabricate specs, sample rates, or "hardware" behaviors that run in software.
-2. **One Selling Point, Three Approaches (`同一卖点，三种拍法`) & Director Choice** *(required BEFORE keyframes or camera plans)*:
+2. **One Selling Point, Three Approaches (`同一卖点，三种拍法`) & Director Choice** *(skip the comparison when the user has chosen a direction)*
    - Propose **3 distinct creative options** anchored to the same core selling point, product facts, and asset pool—all 3 MUST be **directly executable under current `available_assets`** (`同一素材条件下，三案均可执行`, recording unshot-asset ideas only as separate optional future variants)—and differing meaningfully in **opening perspective (`开场视角`)**, **reveal order (`揭示顺序`)**, or **proof mechanism (`证明方式`)** (changing only backdrop, wording, lens, or easing counts as one approach). Write each option in **3 sentences** (*first sight/sound*, *value action*, *lasting impression*) plus *key asset dependency*.
    - Borrow or adapt from 4 reusable approaches (or propose a better 5th): **`result_first`** *(先见结果，再揭原因)*, **`action_relay`** *(动作接力 — capture control end and response end cleanly at their own best scales along a matched eyeline/vector, preserving real latency instead of forcing cramped dual-screen side-by-sides)*, **`sound_first`** *(声音先行)*, and **`same_scene_return`** *(首尾回到同一场景)*. See [`references/creative_approaches.md`](./references/creative_approaches.md).
-   - **Mode Routing & Record**: Recommend 1 approach with concrete fit reasons AND what the other 2 sacrifice, then record `creative_brief.json` (optional `creative_brief_path` in `film.json`). **Co-Creation Mode**: hand the 3 options + recommendation to the user to pick before locking K1–K4. **Autonomous Mode**: lock the strongest option and build a low-cost `1.0×` dynamic proof + full production. **User-Directed Mode**: execute the user's explicit concept directly.
+   - **Mode selection**. Follow the user's explicit concept directly. Otherwise, explain which approach you recommend and the trade-offs of the other two. In co-creation mode, wait for the user to choose before locking K1–K4. In autonomous mode, choose the strongest option and test it with a low-cost `1.0×` preview. Save the comparison in `creative_brief.json` and link it with the optional `creative_brief_path` in `film.json`.
 3. **Signature Visual Object & 4-Keyframe Phone-Width Storyboard Gate** *(required BEFORE full production)*:
    - **Pick One Signature Visual Object**: Before choosing cameras or layouts, identify one visual object unique to this product (e.g., an audio editor's waveform-and-silence space, a hardware device's chamfered silhouette, a design tool's live canvas layer).
    - **Design 4 Distinct Keyframes**: Sketch or render low-cost frames for *(1) First Sight (`第一次看见它`)* → *(2) Understand It (`理解它`)* → *(3) See It Change (`看见它发生变化`)* → *(4) Remember the Brand (`记住产品名`)*. Reserve the fixed full-workspace view for the single beat where proving real software authenticity matters most; finish with a clean brand lockup where the product name clearly outranks secondary metrics.
@@ -76,18 +71,17 @@ python scripts/film.py plan --project <path/to/film.json> --out <build_dir>
 # 3) Capture UI / web_capture / import native_capture
 python scripts/film.py capture --project <path/to/film.json> --out <build_dir>
 
-# 4) Low-cost preview first (3D: --preview -> max(8, samples//4), bounces=3, adaptive=0.05, 0.5x res; web/native: --preview --start F0 --end F1)
-python scripts/film.py render --project <path/to/film.json> --out <build_dir> --preview
-python scripts/film.py encode --project <path/to/film.json> --out <build_dir> --preview
+# 4) Preview a single shot. For a partial preview, add --start F0 --end F1.
+python scripts/film.py build --project <path/to/film.json> --out <build_dir> --shot <shot_id> --preview
 
-# 5) Full 3D render (automatically skipped on software/native projects) + transparent RGBA overlays
+# 5) Build full-resolution shots, then render transparent RGBA overlays
 python scripts/film.py build --project <path/to/film.json> --out <build_dir> --batch-size 40
 python scripts/film.py build-overlay --project <path/to/film.json> --out <build_dir>
 
 # 6) Mix 48 kHz audio (`bgm_foley` or `passthrough` 0.0 dB) + single-generation BT.709 assembly
 python scripts/film.py build-edit --project <path/to/film.json> --out <build_dir>
 
-# 7) Run 15-gate tri-state QA (`PASS` / `REVIEW` / `FAIL`)
+# 7) Run tri-state QA (`PASS` / `REVIEW` / `FAIL`)
 python scripts/film.py qa --project <path/to/film.json> --out <build_dir> --label delivery
 
 # 8) Optional flagship utilities & post-delivery handoff
@@ -97,9 +91,15 @@ python scripts/film.py export-workbench --project <path/to/film.json> --out <bui
 python scripts/film.py export-jianying  --project <path/to/film.json> --out <build_dir> --draft-name <Name>
 ```
 
+- **Native image sequences**. The first file is numbered 1. For numbered patterns, `source_start_sec` selects the nearest frame at `expected_source_fps`. The cache key covers the requested source window. Supply every frame in that window.
+- **Partial previews**. Frame ranges are zero-based and end-exclusive. For example, `--shot macro_press --preview --start 77 --end 80` builds three frames and tags the video and verification report with `__f77-80`. Run a full build before assembly.
+- **Editing and handoff**. Only clips after the first may declare `transition_in`. The sum of incoming and outgoing overlaps must fit inside each clip. On a flattened plate the incoming clip owns the overlap and the final clip owns `tail_hold_frames`. Supply the clean plate for editable titles and the finished mix for both exporters.
+
 ---
 
-## 5. Automated 15-Gate Tri-State QA & Anti-False-Pass Guarantees
+## 5. Automated Tri-State QA & Anti-False-Pass Guarantees
+
+The set of checks depends on the project's declared evidence. Inspect each result and the frame map, then watch and listen to the exported MP4 at `1.0×` to judge pacing, transitions and sound. Report any playback review that remains outstanding.
 
 See [`references/render_contract.md`](./references/render_contract.md), [`references/camera_trajectories.md`](./references/camera_trajectories.md), [`references/marcom_art_direction.md`](./references/marcom_art_direction.md), and [`references/software_canvas_film.md`](./references/software_canvas_film.md).
 

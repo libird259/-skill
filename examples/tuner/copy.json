@@ -3,7 +3,11 @@
     "tuner_brand_badge": {
       "headline": "PitchLock",
       "sub": "已对准 D3",
-      "footer": "D3 · 146.83 Hz",
+      "x": 1508,
+      "y": 892,
+      "width": 300,
+      "align": "right",
+      "card_bg": "rgba(15, 23, 42, 0.90)",
       "start_frame": 312,
       "title_px": 48,
       "sub_px": 22,

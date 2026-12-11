@@ -1,8 +1,8 @@
-# `apple-product-film` v3.5.8 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
+# `apple-product-film` v3.5.9 — 硬件 / 纯软件 / 软硬联动统一 16:9 横屏 60fps 产品宣传片技能包
 
 简体中文 | [English](./README.en.md)
 
-一套兼容 **Antigravity**、**OpenAI Codex** 与 **Claude Code** 的独立可安装 Agent Skill。通过**唯一公开入口 [`scripts/film.py`](./scripts/film.py)**、**统一 60/1 fps & 48 kHz 帧时钟**与**15 门禁三态自动化质检（`PASS / REVIEW / FAIL`）**，制作苹果发布会级 **1080p 60fps BT.709** 产品宣传片。
+一套兼容 **Antigravity**、**OpenAI Codex** 与 **Claude Code** 的独立可安装 Agent Skill。通过**唯一公开入口 [`scripts/film.py`](./scripts/film.py)**、**统一 60/1 fps & 48 kHz 帧时钟**与**三态自动化质检（`PASS / REVIEW / FAIL`）**，制作苹果发布会级 **1080p 60fps BT.709** 产品宣传片。
 
 无论目标产品是**物理 3D 硬件**、**纯软件/桌面应用（零 Blender）**还是**软硬联动设备**，所有镜头共用同一张 `edit-plan.json` 与 `edit_frame_map.json`，并支持交付后在浏览器动效工作台（[`video-shotcraft`](https://github.com/Vincentwei1021/video-shotcraft)）与 Windows 剪映中继续修改标题与图层。
 
@@ -37,7 +37,7 @@
          └─────────────────────────┬─────────────────────────────┘
                                    ▼
          ┌───────────────────────────────────────────────────────┐
-         │      15 门禁三态 QA (PASS / REVIEW / FAIL)             │
+         │      按项目执行三态 QA (PASS / REVIEW / FAIL)             │
          │  · 严格帧数/CFR/4项BT.709/+faststart/-xerror           │
          │  · 意图驱动镜头时长 + 无意冻结定位 + 390px 移动端抽检    │
          │  · ROI对齐 20Hz假流畅拦截 + 无损WAV/AAC剪后+3dB偷响拦截 │
@@ -93,7 +93,7 @@
 13. **v3.5.4 Cycles 极速低反弹预览模式（[`scripts/blender/studio.py`](./scripts/blender/studio.py), [`scripts/cycles_studio_template.py`](./scripts/cycles_studio_template.py), [`scripts/film.py`](./scripts/film.py)）**
    - **`--preview` 全链路贯通**：修复 `cycles_studio_template.py` 解析 `--preview` 却未透传至 Cycles 配置的问题，并将 `film.py render --preview` 默认采样从硬编码 `24` 改为 `max(8, samples // 4)`；预览自动收紧光路反弹（`max_bounces=3`、`diffuse_bounces=1`、`glossy_bounces=2`、`transmission/transparent=3`）与自适应采样阈值（`adaptive_threshold=0.05`），缓存键隔离防污染正式稿，并新增 [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py)。
 14. **v3.5.5 逐 clip 软转场支持（[`scripts/assemble_edit.py`](./scripts/assemble_edit.py)）**
-   - **`transition_in` 字段**：`edit.clips` 中的任意 clip 可声明 `"transition_in": {"kind": "dissolve"|"fade_black"|"fade_white", "frames": <int>}` 以在前一个 clip 末尾插入 FFmpeg `xfade` 软转场，取代原来的硬切；
+   - **`transition_in` 字段**：`edit.clips` 中除首段外的各片段 可声明 `"transition_in": {"kind": "dissolve"|"fade_black"|"fade_white", "frames": <int>}` 以在前一个 clip 末尾插入 FFmpeg `xfade` 软转场，取代原来的硬切；
    - **`tail_hold_frames` 补齐**：所有 `transition_in.frames` 之和即 xfade 重叠消耗的帧数，在 `edit` 块声明 `"tail_hold_frames": <n>` 后 assembler 在末尾追加 `tpad=stop_mode=clone` 冻帧补回，保持总时长精确到帧；
    - **帧精确保障**：`trim=start_frame=0:end_frame=total_frames` 强制裁齐最终流，消除 xfade 浮点 duration 在尾部产生的 1-2 帧漂移，所有验证指标（帧数、CFR、BT.709、音视频同步）全绿。
 15. **v3.5.6 渲染参数前置校验防误清缓存（[`scripts/film.py`](./scripts/film.py), [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py)）**
@@ -103,6 +103,11 @@
    - **滤镜链与帧映射修正**：抽取非原地变下标的 `build_transition_chain` 遍历原始 clip 索引构建 `xfade`（修正合并后重用下标导致下一段硬切被误套转场的问题），将 `fade_black` 正确映射到 FFmpeg `fadeblack`，统一 `settb=1/60` 时基，`write_frame_map` 严格产出与 `total_frames` 一致的逐帧映射并标注重叠与尾帧冻结，`video_clips_cache_key` 纳入 `tail_hold_frames`；新增 [`tests/test_transitions.py`](./tests/test_transitions.py) 验证红/绿/蓝 36 帧公开 CLI 端到端解码与像素断言。
 17. **v3.5.8 严格两两镜头转场不变量校验（[`scripts/plan.py`](./scripts/plan.py), [`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`tests/test_transitions.py`](./tests/test_transitions.py)）**
    - **禁止跨三镜同时重叠混叠**：在 `compile_plan`、`validate_pairwise_transitions`、`build_transition_chain` 与 `write_frame_map` 中统一强制 `in_overlap + out_overlap <= clip_duration`，直接拒绝如“12 帧中间片段入场 8 帧 + 出场 8 帧”这类无法在 `edit_frame_map.json` 无损归因的三镜叠化，同时保留严丝合缝的背靠背两两转场（如 `6 + 6 == 12`）。
+
+18. **v3.5.9 局部预览、逐帧核验与剪辑交接**
+   - `build --shot macro_press --preview --start 77 --end 80` 只生成第 77、78、79 帧。视频和核验报告带 `__f77-80` 后缀。正式装配前请完整构建。原生编号帧序列从 1 开始，按源帧率将 `source_start_sec` 换算为最近帧，缓存校验涵盖实际使用的序列区间。
+   - QA 逐行核对 `edit_frame_map.json` 中的来源、转场和尾帧停留。检查项数量随项目变化，技术验收后仍需原速连看带声音的 MP4。
+   - Workbench 和剪映导出的时间线按已合成画面分段，转场归入后一镜，片尾停留归入最后一镜。缺少所需的无字底片或混音时会提示重新装配。
 
 ---
 
@@ -132,7 +137,7 @@ python scripts/film.py check --track software
 # 2. 生成可再分发 48 kHz 同增益 24 秒原声（剪前 4.75s + 剪后 3.04s，0.0 dB 差值）
 python examples/wavetrim/sources/generate_studio_take.py
 
-# 3. 规划 -> 60Hz 无字底片采集（含真实 PCM 波峰收束）-> 透明品牌层 -> 1080p60 BT.709 装配 -> 15 门禁 QA
+# 3. 规划 -> 60Hz 无字底片采集（含真实 PCM 波峰收束）-> 透明品牌层 -> 1080p60 BT.709 装配 -> 技术 QA
 python scripts/film.py build         --project examples/wavetrim/film.json --out build/wavetrim
 python scripts/film.py build-overlay --project examples/wavetrim/film.json --out build/wavetrim
 python scripts/film.py build-edit    --project examples/wavetrim/film.json --out build/wavetrim
@@ -146,6 +151,7 @@ python scripts/film.py export-jianying  --project examples/wavetrim/film.json --
 ### 轨道 B：纯硬件外观与软硬联动（`examples/fan`，8 秒，Cycles OptiX + Cryptomatte）
 ```powershell
 # 1. 检查硬件/联动工具链（纯硬件可用 --track hardware；软硬联动用 --track hybrid）
+$env:APF_DISABLE_BLENDER=$null
 python scripts/film.py check --track hybrid
 
 # 2. 规划 -> UI 采集 -> 分批 Cycles 渲染 -> 32 位遮罩与透明排版 -> 混音装配 -> QA
@@ -160,7 +166,7 @@ python scripts/film.py qa            --project examples/fan/film.json --out buil
 
 ### 运行完整回归测试套件
 ```powershell
-# 8 秒旧版风扇 12 组正反例回归（验证旧项目 100% 兼容）
+# 8 秒旧版风扇 12 组正反例回归（检查示例工程兼容性）
 python scripts/run_qa_suite.py --build build/fan_run --project examples/fan/film.json --out build/qa_suite_fan
 
 # 13 组防误放行与原生录屏回归（缺 WaveTrim 母版时默认报错退出，快跑可加 --allow-partial）
@@ -171,7 +177,7 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 
 ## 目录导航
 
-- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.8 制片规范、三源路由、命令手册与独立盲审准则
+- [`SKILL.md`](./SKILL.md)：面向智能体的完整 v3.5.9 制片规范、三源路由、命令手册与独立盲审准则
 - [`schemas/film.schema.json`](./schemas/film.schema.json)：支持 `cycles_scene` / `web_capture` / `native_capture` 与 `qa_declarations` 的统一契约 Schema
 - [`scripts/film.py`](./scripts/film.py)：唯一公开 CLI 入口
 - [`references/camera_trajectories.md`](./references/camera_trajectories.md) · [`references/render_contract.md`](./references/render_contract.md) · [`references/marcom_art_direction.md`](./references/marcom_art_direction.md) · [`references/creative_approaches.md`](./references/creative_approaches.md) · [`references/software_canvas_film.md`](./references/software_canvas_film.md) · [`references/hybrid_webgl_shaders.md`](./references/hybrid_webgl_shaders.md)：运镜轨迹图谱、渲染契约、创意推演、镜头美术规范与纯软件画布指南

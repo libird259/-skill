@@ -41,6 +41,7 @@ import time
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_ROOT = SCRIPT_DIR.parent
+VERSION = json.loads((SKILL_ROOT / "package.json").read_text(encoding="utf-8"))["version"]
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import detect_toolchain  # noqa: E402
@@ -167,13 +168,16 @@ def import_native_capture(plan: dict, out_dir: Path, shot: dict) -> dict:
         pts_raw = subprocess.check_output(
             [
                 ffprobe, "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "frame=pts_time", "-of", "csv=p=0",
+                "-show_entries", "frame=pts_time", "-of", "json",
                 "-read_intervals", f"{shot.get('source_start_sec', 0.0)}%+{dur / fps + 0.5:.3f}",
                 str(src_vid),
             ],
             text=True, encoding="utf-8",
         )
-        pts_vals = [float(x) for x in pts_raw.splitlines() if x.strip() and x.strip() != "N/A"]
+        pts_vals = [float(frame["pts_time"]) for frame in json.loads(pts_raw)["frames"]
+                    if frame.get("pts_time") not in (None, "N/A")]
+        if not pts_vals:
+            raise ValueError(f"native_capture '{shot['id']}' missing video PTS timestamps")
         pts_diffs = [round((pts_vals[i] - pts_vals[i - 1]) * 1000.0, 3) for i in range(1, len(pts_vals))]
         monotonic_pts = all(d > 0.0 for d in pts_diffs)
         max_pts_jitter_ms = round(max((abs(d - (1000.0 / max(avg_fps, 1.0))) for d in pts_diffs), default=0.0), 3)
@@ -236,13 +240,16 @@ def import_native_capture(plan: dict, out_dir: Path, shot: dict) -> dict:
         cmd = [
             ffmpeg, "-y", "-v", "error",
             "-framerate", str(shot.get("expected_source_fps", fps)),
-            "-start_number", "1", "-i", str(src_dir / pat),
+            "-start_number", str(shot.get("source_first_frame", 1)), "-start_number_range", "1",
+            "-i", str(src_dir / pat),
             "-vf", f"fps={fps},scale={w}:{h}:flags=lanczos,format=rgb24",
             "-frames:v", str(dur),
             str(seq_dir / "frame_%04d.png"),
         ]
         subprocess.run(cmd, check=True)
-        probe_summary.update({"source_sequence_dir": str(src_dir), "source_pattern": pat, "actual_fps": fps, "is_cfr": True, "monotonic_pts": True})
+        probe_summary.update({"source_sequence_dir": str(src_dir), "source_pattern": pat,
+                              "source_first_frame": shot.get("source_first_frame", 1),
+                              "actual_fps": shot.get("expected_source_fps", fps), "is_cfr": True, "monotonic_pts": True})
 
     actual_count = sum(1 for i in range(1, dur + 1) if (seq_dir / f"frame_{i:04d}.png").exists())
     if actual_count != dur:
@@ -417,6 +424,26 @@ def poll_peak_vram_mib() -> int | None:
     return None
 
 
+def shot_window(shot: dict, start: int | None, end: int | None) -> tuple[int, int]:
+    duration = shot["duration_frames"]
+    first = max(0, start) if start is not None else 0
+    stop = min(duration, end) if end is not None else duration
+    if stop <= first:
+        raise ValueError(f"Empty frame range [{first}, {stop}) for shot '{shot['id']}'")
+    return first, stop
+
+
+def shot_output(plan: dict, shot: dict, variant: str, preview: bool, first: int, stop: int) -> tuple[str, int, int]:
+    suffix = f"__{variant}_preview" if preview else ("" if variant == "default" else f"__{variant}")
+    if (first, stop) != (0, shot["duration_frames"]):
+        suffix += f"__f{first}-{stop}"
+    width, height = plan["resolution"]
+    if preview:
+        # H.264 yuv420p requires even dimensions, including half-size previews.
+        width, height = width // 4 * 2, height // 4 * 2
+    return f"{shot['id']}{suffix}", width, height
+
+
 def run_render(
     plan: dict,
     out_dir: Path,
@@ -449,11 +476,7 @@ def run_render(
 
     entry = SCRIPT_DIR / "cycles_studio_template.py"
     for shot in shots_3d:
-        dur = shot["duration_frames"]
-        s_local = 0 if start_local is None else max(0, start_local)
-        e_local = dur if end_local is None else min(dur, end_local)
-        if e_local <= s_local:
-            raise ValueError(f"Empty render frame range [{s_local}, {e_local}) for shot '{shot['id']}'")
+        s_local, e_local = shot_window(shot, start_local, end_local)
 
         samples = resolve_cycles_render_settings(
             samples_override if samples_override is not None else int(shot["samples"]),
@@ -579,8 +602,6 @@ def run_encode(plan: dict, out_dir: Path, shot_id: str | None, variant: str, pre
     if not ff:
         raise RuntimeError("FFmpeg executable not found")
     outputs = []
-    w, h = int(plan["resolution"][0]), int(plan["resolution"][1])
-
     for shot in select_shots(plan, shot_id):
         is_3d = shot.get("is_3d", shot.get("kind") in plan_mod.HARDWARE_SHOT_KINDS)
         if is_3d:
@@ -589,9 +610,7 @@ def run_encode(plan: dict, out_dir: Path, shot_id: str | None, variant: str, pre
         else:
             seq_dir, pat = edit_mod.resolve_shot_plate(plan, out_dir, shot["id"])
 
-        dur_full = int(shot["duration_frames"])
-        s0 = 0 if start_local is None else max(0, start_local)
-        s1 = dur_full if end_local is None else min(dur_full, end_local)
+        s0, s1 = shot_window(shot, start_local, end_local)
         dur = s1 - s0
         missing = [f for f in range(s0 + 1, s1 + 1) if not (seq_dir / (pat % f)).exists()]
         if missing:
@@ -599,11 +618,10 @@ def run_encode(plan: dict, out_dir: Path, shot_id: str | None, variant: str, pre
 
         mp4_dir = out_dir / "mp4"
         mp4_dir.mkdir(parents=True, exist_ok=True)
-        suffix = f"__{variant}_preview" if preview else ("" if variant == "default" else f"__{variant}")
-        target = mp4_dir / f"{shot['id']}{suffix}.mp4"
-        tmp = mp4_dir / f".{shot['id']}{suffix}.tmp.mp4"
-
-        vf_scale = f"scale={w // 2}:{h // 2}:flags=lanczos," if (preview and not is_3d) else (f"scale={w}:{h}:flags=lanczos," if not is_3d else "")
+        stem, w, h = shot_output(plan, shot, variant, preview, s0, s1)
+        target = mp4_dir / f"{stem}.mp4"
+        tmp = mp4_dir / f".{stem}.tmp.mp4"
+        vf_scale = f"scale={w}:{h}:flags=lanczos," if preview or not is_3d else ""
         cmd = [
             ff, "-v", "error", "-y",
             "-framerate", str(plan["fps"]),
@@ -649,7 +667,8 @@ def iter_mp4_atoms(path: Path) -> list[str]:
     return names
 
 
-def run_verify(plan: dict, out_dir: Path, shot_id: str | None, variant: str, preview: bool) -> None:
+def run_verify(plan: dict, out_dir: Path, shot_id: str | None, variant: str, preview: bool,
+               start_local: int | None = None, end_local: int | None = None) -> None:
     tc = detect_toolchain.collect_report(include_blender=False, track=plan.get("track", "hybrid"))
     ff = tc["ffmpeg"]["executable"]
     ffprobe = tc["ffprobe"]
@@ -658,24 +677,24 @@ def run_verify(plan: dict, out_dir: Path, shot_id: str | None, variant: str, pre
 
     for shot in select_shots(plan, shot_id):
         is_3d = shot.get("is_3d", shot.get("kind") in plan_mod.HARDWARE_SHOT_KINDS)
-        suffix = f"__{variant}_preview" if preview else ("" if variant == "default" else f"__{variant}")
-        mp4 = out_dir / "mp4" / f"{shot['id']}{suffix}.mp4"
-        dur = shot["duration_frames"]
-        exp_w = int(plan["resolution"][0] * (0.5 if preview else 1.0))
-        exp_h = int(plan["resolution"][1] * (0.5 if preview else 1.0))
+        first, stop = shot_window(shot, start_local, end_local)
+        stem, exp_w, exp_h = shot_output(plan, shot, variant, preview, first, stop)
+        mp4 = out_dir / "mp4" / f"{stem}.mp4"
+        dur = stop - first
+        frame_numbers = range(first + 1, stop + 1)
 
         checks = {}
         if is_3d:
             shot_dir = shot_variant_dir(out_dir, shot["id"], variant, preview)
-            exr_ok = all((shot_dir / "beauty" / f"beauty_{i:04d}.exr").exists() for i in range(1, dur + 1))
-            cry_ok = all((shot_dir / "crypto" / f"crypto_{i:04d}.exr").exists() for i in range(1, dur + 1))
+            exr_ok = all((shot_dir / "beauty" / f"beauty_{i:04d}.exr").exists() for i in frame_numbers)
+            cry_ok = all((shot_dir / "crypto" / f"crypto_{i:04d}.exr").exists() for i in frame_numbers)
             blend_ok = (shot_dir / f"{shot['id']}.blend").exists()
             checks["exr_beauty_sequence"] = "PASS" if exr_ok else "FAIL"
             checks["exr_crypto_32f_sequence"] = "PASS" if cry_ok else "FAIL"
             checks["editable_blend"] = "PASS" if blend_ok else "FAIL"
         else:
             seq_dir, pat = edit_mod.resolve_shot_plate(plan, out_dir, shot["id"])
-            checks["source_sequence_complete"] = "PASS" if all((seq_dir / (pat % i)).exists() for i in range(1, dur + 1)) else "FAIL"
+            checks["source_sequence_complete"] = "PASS" if all((seq_dir / (pat % i)).exists() for i in frame_numbers) else "FAIL"
             checks["capture_manifest"] = "PASS" if (seq_dir / "capture_manifest.json").exists() else "FAIL"
 
         if mp4.exists():
@@ -727,7 +746,10 @@ def run_verify(plan: dict, out_dir: Path, shot_id: str | None, variant: str, pre
             failed = True
         results.append({"shot_id": shot["id"], "kind": shot["kind"], "variant": variant, "mp4": str(mp4), "checks": checks, "status": "PASS" if shot_pass else "FAIL"})
 
-    rep_path = out_dir / f"verify_{shot_id or 'all'}_{variant}.json"
+    scope = "_preview" if preview else ""
+    if start_local is not None or end_local is not None:
+        scope += f"__f{start_local or 0}-{end_local if end_local is not None else 'end'}"
+    rep_path = out_dir / f"verify_{shot_id or 'all'}_{variant}{scope}.json"
     rep_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(results, indent=2, ensure_ascii=False))
     if failed:
@@ -914,12 +936,13 @@ def run_install(dest: Path, force: bool) -> None:
             shutil.rmtree(stage_target, ignore_errors=True)
 
     file_count = sum(1 for p in target.rglob("*") if p.is_file())
-    print(f"[install] Installed clean apple-product-film v3.5.8 -> {target} ({file_count} files, portability PASS)")
+    print(f"[install] Installed clean apple-product-film v{VERSION} -> {target} ({file_count} files, portability PASS)")
 
 
 def main() -> None:
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    ap = argparse.ArgumentParser(description="apple-product-film v3.5.8 Unified Public CLI")
+    ap = argparse.ArgumentParser(description=f"apple-product-film v{VERSION} Unified Public CLI")
+    ap.add_argument("--version", action="version", version=f"apple-product-film v{VERSION}")
     ap.add_argument(
         "command",
         choices=[
@@ -957,6 +980,11 @@ def main() -> None:
     ap.add_argument("--draft-name", type=str, default=None, help="Draft name for export-jianying")
     ap.add_argument("--install-draft", action="store_true", help="Install JianYing draft into local JianYingPro root")
     args = ap.parse_args()
+    if args.command in ("render", "build"):
+        if args.samples is not None and args.samples < 1:
+            ap.error("samples must be an integer >= 1")
+        if args.batch_size < 1:
+            ap.error("--batch-size must be an integer >= 1")
 
     if args.command == "check":
         rep = detect_toolchain.collect_report(include_blender=(args.track != "software"), track=args.track)
@@ -1003,7 +1031,7 @@ def main() -> None:
         run_encode(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
     elif args.command == "verify":
         p = load_plan(args.project, out_dir, recompile=False)
-        run_verify(p, out_dir, args.shot, args.variant, args.preview)
+        run_verify(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
     elif args.command == "matte":
         p = load_plan(args.project, out_dir)
         run_matte(p, out_dir, args.overlay)
@@ -1037,7 +1065,7 @@ def main() -> None:
         run_capture(p, out_dir, args.shot)
         run_render(p, out_dir, args.shot, args.start, args.end, args.samples, args.preview, args.variant, args.batch_size, args.allow_cpu_preview)
         run_encode(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
-        run_verify(p, out_dir, args.shot, args.variant, args.preview)
+        run_verify(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
     elif args.command == "export-workbench":
         p = load_plan(args.project, out_dir, recompile=False)
         node = shutil.which("node")

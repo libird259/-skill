@@ -7,7 +7,7 @@ Verifies an assembled Module 3 delivery against `edit-plan.json` and produces:
   - Locating frame PNGs (`locating_frames/<label>_*.png`, including 390px Chinese legibility strip)
   - Matched-gain audition WAVs on tail balance REVIEW
 
-13 Gates (9 core engineering & audio gates + 4 blueprint editorial/visual gates):
+Core checks plus project-specific motion, continuity and audio checks:
   1. required_evidence_completeness      (FAIL/MISSING_EVIDENCE — never ALL GATES PASSED if missing)
   2. video_container_cfr_bt709           (moov<mdat, 60/1 CFR, exact frames, H.264/yuv420p/BT.709, -xerror)
   3. audio_stream_loudness_and_duration  (48kHz stereo AAC, A/V dur sync, 3 zero-aligned WAVs, LUFS/dBTP)
@@ -147,7 +147,7 @@ def _validate_cut_roi(roi, width: int, height: int) -> tuple[tuple[int, int, int
     if roi is None:
         return None, None
     if not isinstance(roi, (list, tuple)) or len(roi) != 4 or any(
-        isinstance(v, bool) or not isinstance(v, (int, float)) for v in roi
+        type(v) not in (int, float) or not math.isfinite(v) for v in roi
     ):
         return None, f"invalid roi={roi!r} for frame size {width}x{height} (expected [x, y, w, h] numbers)"
     rx, ry, rw, rh = [int(v) for v in roi]
@@ -274,6 +274,108 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _project_input_errors(plan: dict, project: Path) -> list[str]:
+    """Compare the files used to compile the plan, including deleted inputs."""
+    errors = []
+    root = project.resolve().parent
+    hashes = {}
+
+    def check(label, rel, expected):
+        if not rel or not expected:
+            return
+        path = root / rel
+        if not path.is_file():
+            errors.append(f"{label} missing: {rel}")
+            return
+        if path not in hashes:
+            hashes[path] = sha256_file(path)
+        if hashes[path] != expected:
+            errors.append(f"{label} modified since compile_plan: {rel}")
+
+    check("film.json", project.resolve(), plan.get("film_sha256"))
+    for key in ("copy", "product_specs", "creative_brief"):
+        check(key, plan.get(f"{key}_rel"), plan.get(f"{key}_sha256"))
+    for product in plan.get("products", {}).values():
+        for key in ("spec", "model"):
+            check(key, product.get(f"{key}_rel"), product.get(f"{key}_sha256"))
+    audio = (plan.get("edit") or {}).get("audio", {})
+    source = audio.get("source_path")
+    if source and audio.get("source_sha256_16"):
+        path = root / source
+        if not path.is_file() or sha256_file(path)[:16] != audio["source_sha256_16"]:
+            errors.append(f"Passthrough audio missing or modified since compile_plan: {source}")
+    for item in [*plan.get("ui_sources", {}).values(), *plan.get("shots", []), *plan.get("overlays", [])]:
+        for key in ("html", "camera_plan", "ui_choreography", "capture_script", "source_video"):
+            check(key, item.get(f"{key}_rel"), item.get(f"{key}_sha256"))
+        for dep in item.get("dependencies", []):
+            check("dependency", dep["path"], dep["sha256"])
+        if item.get("source_sequence_rel") and item.get("source_sequence_sha256"):
+            try:
+                digest, _ = plan_mod.sequence_digest(
+                    root / item["source_sequence_rel"], item["source_pattern"],
+                    item.get("source_first_frame", 1), item["source_sequence_file_count"],
+                )
+            except OSError as exc:
+                errors.append(f"Shot '{item['id']}' source sequence unavailable: {exc}")
+            else:
+                if digest != item["source_sequence_sha256"]:
+                    errors.append(f"Shot '{item['id']}' source sequence modified since compile_plan")
+    return errors
+
+
+def _read_manifest(path: Path) -> tuple[dict, str | None]:
+    """Keep unrelated QA checks running when a manifest is truncated or malformed."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {}, f"Cannot read {path.name}: {exc}"
+    if not isinstance(value, dict):
+        return {}, f"Invalid {path.name}: expected a JSON object"
+    return value, None
+
+
+def _frame_map_error(plan: dict, frame_map: dict) -> str | None:
+    """Check frame ownership and timing while allowing additional producer metadata."""
+    count = plan["edit"]["total_frames"]
+    rows = frame_map.get("frames")
+    if not isinstance(rows, list) or frame_map.get("total_frames") != count or len(rows) != count:
+        return f"edit_frame_map count mismatch (expected {count} rows)"
+    try:
+        expected = edit_mod.build_frame_map(plan)["frames"]
+    except (KeyError, TypeError, ValueError) as exc:
+        return f"Cannot reconstruct edit_frame_map: {exc}"
+    if len(expected) != count:
+        return "compiled clip ranges do not match edit.total_frames"
+    optional = {"transition_in", "outgoing_clip_id", "outgoing_source_local_frame", "tail_hold"}
+    for i, (actual, wanted) in enumerate(zip(rows, expected)):
+        if not isinstance(actual, dict):
+            return f"Invalid edit_frame_map row at frame {i}"
+        for key in wanted.keys() | optional:
+            if actual.get(key) != wanted.get(key):
+                return f"edit_frame_map differs from plan at frame {i} ({key})"
+    return None
+
+
+def _rhythm_diffs(ffmpeg: str, master: Path) -> list[float]:
+    """Keep only consecutive 15 Hz samples in memory, even for long masters."""
+    cmd = [ffmpeg, "-v", "error", "-i", str(master), "-vf", "fps=15,scale=320:180,format=rgb24",
+           "-f", "rawvideo", "-"]
+    diffs = []
+    previous = None
+    size = 320 * 180 * 3
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+        while data := proc.stdout.read(size):
+            if len(data) != size:
+                raise ValueError("Incomplete frame during rhythm analysis")
+            current = np.frombuffer(data, dtype=np.uint8).astype(np.float32)
+            if previous is not None:
+                diffs.append(float(np.abs(current - previous).mean()))
+            previous = current
+        if proc.wait():
+            raise subprocess.CalledProcessError(proc.returncode, cmd)
+    return diffs
 
 
 def rms_db(x: np.ndarray) -> float:
@@ -873,49 +975,35 @@ def run_qa(
         )
 
     # Gate 8: Cache freshness & manifest integrity
-    fm_doc = None
-    if not mix_manifest_path.exists() or not frame_map_path.exists():
+    fm_doc, map_error = _read_manifest(frame_map_path)
+    map_error = map_error or _frame_map_error(plan, fm_doc)
+    if not mix_manifest_path.is_file() or not frame_map_path.is_file():
         add_gate("cache_freshness_and_manifest_integrity", "MISSING_EVIDENCE", "Missing mix_manifest.json or edit_frame_map.json", {})
     else:
-        mm = json.loads(mix_manifest_path.read_text(encoding="utf-8"))
-        fm_doc = json.loads(frame_map_path.read_text(encoding="utf-8"))
+        mm, mix_error = _read_manifest(mix_manifest_path)
         c_errs = []
-        if mm.get("edit_cache_key") != ed["edit_cache_key"]:
+        if mix_error:
+            c_errs.append(mix_error)
+        elif mm.get("edit_cache_key") != ed["edit_cache_key"]:
             c_errs.append(
                 f"stale audio cache: mix_manifest.edit_cache_key='{mm.get('edit_cache_key')}' != edit-plan='{ed['edit_cache_key']}'"
             )
-        if fm_doc.get("total_frames") != exp_frames or len(fm_doc.get("frames", [])) != exp_frames:
-            c_errs.append(f"edit_frame_map count mismatch ({len(fm_doc.get('frames', []))} != {exp_frames})")
+        if map_error:
+            c_errs.append(map_error)
         has_3d_shots = any(
             s.get("is_3d", s.get("kind") in ("cycles_scene", "hardware_macro", "dual_device_studio"))
             for s in plan.get("shots", [])
         )
         vkey_file = out_dir / "edit" / f"{master_id}_video_only.cache_key"
         exp_vkey = edit_mod.video_clips_cache_key(plan, out_dir=out_dir)
-        if vkey_file.exists() and (not has_3d_shots or (out_dir / "renders").exists()):
-            cur_vkey = vkey_file.read_text(encoding="utf-8").strip()
+        if not vkey_file.is_file():
+            c_errs.append(f"Missing video cache key: {vkey_file.name}")
+        elif not has_3d_shots or (out_dir / "renders").exists():
+            cur_vkey = vkey_file.read_text(encoding="utf-8", errors="replace").strip()
             if cur_vkey != exp_vkey:
                 c_errs.append(f"stale video cache: video_only.cache_key='{cur_vkey}' != expected '{exp_vkey}'")
-        if project_path and project_path.exists():
-            proj_root_g8 = project_path.resolve().parent
-            cur_film_sha = sha256_file(project_path)
-            if cur_film_sha != plan.get("film_sha256"):
-                c_errs.append(
-                    f"film.json modified since edit-plan.json was compiled (plan={plan.get('film_sha256', '')[:12]} vs disk={cur_film_sha[:12]})"
-                )
-            for uid, uspec in (plan.get("ui_sources") or {}).items():
-                h_rel = uspec.get("html_rel")
-                if h_rel and (proj_root_g8 / h_rel).exists() and sha256_file(proj_root_g8 / h_rel) != uspec.get("html_sha256"):
-                    c_errs.append(f"ui_source '{uid}' HTML ({h_rel}) modified on disk since compile_plan")
-                for dep in (uspec.get("dependencies") or []):
-                    dp = proj_root_g8 / dep["path"]
-                    if dp.exists() and sha256_file(dp) != dep["sha256"]:
-                        c_errs.append(f"ui_source '{uid}' dependency '{dep['path']}' modified on disk since compile_plan")
-            for s in (plan.get("shots") or []):
-                for dep in (s.get("dependencies") or []):
-                    dp = proj_root_g8 / dep["path"]
-                    if dp.exists() and sha256_file(dp) != dep["sha256"]:
-                        c_errs.append(f"shot '{s['id']}' dependency '{dep['path']}' modified on disk since compile_plan")
+        if project_path:
+            c_errs.extend(_project_input_errors(plan, project_path))
 
         add_gate(
             "cache_freshness_and_manifest_integrity",
@@ -925,7 +1013,7 @@ def run_qa(
                 "plan_edit_cache_key": ed["edit_cache_key"],
                 "mix_manifest_cache_key": mm.get("edit_cache_key"),
                 "expected_video_cache_key": exp_vkey,
-                "frame_map_rows": len(fm_doc.get("frames", [])),
+                "frame_map_rows": len(fm_doc["frames"]) if isinstance(fm_doc.get("frames"), list) else 0,
             },
         )
 
@@ -1137,14 +1225,11 @@ def run_qa(
     if not master_mp4.exists():
         add_gate("rhythm_stagnation_check", "MISSING_EVIDENCE", "master_mp4 missing", {})
     else:
-        raw15 = subprocess.check_output([
-            ffmpeg, "-v", "error", "-i", str(master_mp4),
-            "-vf", "fps=15,scale=320:180,format=rgb24", "-f", "rawvideo", "-",
-        ])
-        arr15 = np.frombuffer(raw15, dtype=np.uint8).reshape(-1, 180, 320, 3).astype(np.float32)
-        mads15 = [float(np.abs(arr15[i] - arr15[i - 1]).mean()) for i in range(1, len(arr15))]
+        mads15 = _rhythm_diffs(ffmpeg, master_mp4)
         win_len = min(22, len(mads15))  # ~1.47s window @ 15fps
-        hold_ranges = qa_decl.get("intentional_hold_ranges_sec") or []
+        hold_ranges = list(qa_decl.get("intentional_hold_ranges_sec") or [])
+        if ed.get("tail_hold_frames"):
+            hold_ranges.append([(exp_frames - ed["tail_hold_frames"]) / fps, exp_frames / fps])
 
         def _overlaps_intentional_hold(t0: float, t1: float) -> bool:
             for hr in hold_ranges:
@@ -1154,7 +1239,7 @@ def run_qa(
             return False
 
         cand_windows = []
-        for i in range(max(1, len(mads15) - win_len + 1)):
+        for i in range(len(mads15) - win_len + 1 if win_len else 0):
             wt0 = round(i / 15.0, 3)
             wt1 = round((i + win_len) / 15.0, 3)
             if _overlaps_intentional_hold(wt0, wt1):
@@ -1975,19 +2060,12 @@ def run_qa(
                 "Need master_mp4 and edit_frame_map.json for cut_continuity_checks",
                 {},
             )
+        elif map_error:
+            add_gate("cut_continuity_audit", "MISSING_EVIDENCE", map_error, {})
         else:
-            if fm_doc is None:
-                fm_doc = json.loads(frame_map_path.read_text(encoding="utf-8"))
-            fm_rows = fm_doc.get("frames") or []
-            n_fm = len(fm_rows)
+            n_fm = len(fm_doc["frames"])
             v_info = (master_probe or {}).get("video") or {}
-            bounds = {}
-            for index, frame in enumerate(fm_rows):
-                clip_id = frame.get("clip_id")
-                if clip_id not in bounds:
-                    bounds[clip_id] = [index, index]
-                else:
-                    bounds[clip_id][1] = index
+            bounds = plan_mod.plate_ranges(ed)
             cut_rows = [None] * len(cut_checks)
             cut_reviews = []
             valid_checks = []
@@ -2011,7 +2089,7 @@ def run_qa(
                     else:
                         idx_a = int(raw_a)
                 elif isinstance(chk.get("from_clip_id"), str) and chk["from_clip_id"] in bounds:
-                    idx_a = bounds[chk["from_clip_id"]][1]
+                    idx_a = bounds[chk["from_clip_id"]][1] - 1
 
                 if raw_b is not None:
                     if isinstance(raw_b, bool) or not isinstance(raw_b, int):
@@ -2127,9 +2205,9 @@ def _finalize_report(rep_dir: Path, case_label: str, tc: dict, gates: list[dict]
     if is_pure_sw:
         human_notes = [
             "Silent comprehension & visual hierarchy (confirm viewers immediately see the UI state, selection/focus, and result without audio).",
-            "Canvas framing & card clearance (confirm overlay cards never occlude the active playhead, waveform tail, or primary controls on locating frames).",
-            "Audio truthfulness (listen to before/after segments to confirm genuine acoustic improvement at matched gain with clean splice continuity)."
-            if is_passthrough else "Audio balance & feel (confirm natural pacing, clean cues, and tail fade).",
+            "Canvas framing and legibility (check that cards leave the active UI and result visible).",
+            "Listen to both full segments at matched gain and check the splice."
+            if plan.get("qa_declarations", {}).get("same_gain_audit") else "Listen at normal speed for action timing, balance and the tail fade.",
             "Mobile-width readability (inspect locating_frames/*_chinese_legibility_390px.png at 1:1 390px width).",
         ]
     else:

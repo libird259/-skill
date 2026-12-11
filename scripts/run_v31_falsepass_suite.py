@@ -291,7 +291,11 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path, allow_partial: bo
             f"mp4/{wt_mid}_foley_only.mp4",
         ]
         for ov in wt_plan_raw.get("overlays") or []:
-            rel_list.append(f"{ov.get('overlay_rel_dir', 'overlays/' + ov['id'])}/overlay_manifest.json")
+            # The video cache key includes rendered overlay pixels. Preserve that evidence
+            # so an audio-only counterexample cannot fail due to missing video inputs.
+            folder = ov.get("overlay_rel_dir") or f"overlays/{ov['id']}"
+            rel_list.append(f"{folder}/overlay_manifest.json")
+            rel_list.extend(p.relative_to(wavetrim_build) for p in (wavetrim_build / folder).glob("frame_*.png"))
         for rel in rel_list:
             sp = wavetrim_build / rel
             if sp.exists():
@@ -326,11 +330,13 @@ def run_v31_suite(wavetrim_build: Path | None, out_root: Path, allow_partial: bo
 
         r3 = qa_mod.run_qa(out_dir=c3_dir, report_dir=reports_dir, case_label="v31_03_bad_after_plus_3db", save_locating_frames=False)
         g15 = next(g for g in r3["gates"] if g["gate_id"] == "same_gain_before_after_audit")
+        cache = next(g for g in r3["gates"] if g["gate_id"] == "cache_freshness_and_manifest_integrity")
         results["03_bad_wavetrim_after_plus_3db"] = {
             "status": "RAN",
             "expected": "FAIL",
             "actual": r3["overall_status"],
-            "matched": (r3["overall_status"] == "FAIL" and g15["status"] == "FAIL"),
+            "matched": (r3["overall_status"] == "FAIL" and g15["status"] == "FAIL" and cache["status"] == "PASS"),
+            "video_cache_check": cache["status"],
             "same_gain_summary": g15["summary"],
             "pair_0": g15["evidence"]["pairs"][0],
         }

@@ -40,38 +40,48 @@ if (planPathArg) {
 
   const cleanPlate = path.join(buildDir, 'edit', `${mid}_clean_plate.mp4`);
   const vidOnly = path.join(buildDir, 'edit', `${mid}_video_only.mp4`);
-  const plateMp4 = fs.existsSync(cleanPlate) ? cleanPlate : vidOnly;
-  if (!fs.existsSync(plateMp4)) {
-    throw new Error(`Missing clean plate or video_only MP4 in ${path.join(buildDir, 'edit')}; run film.py build-edit first.`);
-  }
+  const ovById = Object.fromEntries((plan.overlays || []).map(o => [o.id, o]));
+  const needsClean = ed.clips.some(cl => cl.source_kind === 'overlay' && ovById[cl.source_id].plate_shot_id);
+  const plateMp4 = needsClean ? cleanPlate : vidOnly;
 
   const audioMode = ed.audio?.mode || 'bgm_foley';
   const masterWav = path.join(buildDir, 'audio', 'master_mix.wav');
   const stemBgm = path.join(buildDir, 'audio', 'stem_bgm.wav');
   const stemFoley = path.join(buildDir, 'audio', 'stem_foley.wav');
 
-  // Build shots from edit clips
-  const shots = ed.clips.map(cl => ({
+  const required = audioMode === 'passthrough' ? [plateMp4, masterWav] : [plateMp4, stemBgm, stemFoley];
+  for (const asset of required) {
+    const stat = fs.statSync(asset, { throwIfNoEntry: false });
+    if (!stat?.isFile() || !stat.size) throw new Error(`Missing or empty ${asset}. Run film.py build-edit before export.`);
+  }
+
+  // The plate is already composited. Assign each transition to the incoming shot.
+  const shots = ed.clips.map((cl, i) => ({
     id: cl.clip_id,
     label: cl.clip_id,
     from: cl.edit_range[0],
-    to: cl.edit_range[1],
+    to: ed.clips[i + 1]?.edit_range[0] ?? ed.total_frames,
     source_kind: cl.source_kind,
-  }));
+  })).filter(sh => sh.to > sh.from);
 
   // Build editable captions from `edit.workbench_captions` OR from `foreground_overlay` / `behind_subject_title` copy
   let captions = (ed.workbench_captions || []).map(c => ({ ...c }));
   if (!captions.length && plan.overlays?.length) {
-    const ovById = Object.fromEntries(plan.overlays.map(o => [o.id, o]));
+    const byClip = new Map(shots.map(sh => [sh.id, sh]));
     for (const cl of ed.clips) {
       if (cl.source_kind !== 'overlay') continue;
       const ov = ovById[cl.source_id];
+      const shot = byClip.get(cl.clip_id);
+      if (!ov?.plate_shot_id || !shot) continue;
       const cp = ov?.copy || {};
+      const localStart = cp.start_frame ?? cp.enter_start_frame ?? 0;
+      const from = shot.from + Math.max(0, localStart - cl.src_range[0]);
+      if (localStart >= cl.src_range[1] || from >= shot.to) continue;
       if (cp.headline || cp.title) {
         captions.push({
           id: `${cl.clip_id}_title`,
-          from: cl.edit_range[0] + (cp.start_frame || 0),
-          to: cl.edit_range[1],
+          from,
+          to: shot.to,
           kicker: cp.kicker || '',
           title: cp.headline || cp.title || '',
           sub: cp.sub || cp.subline || '',
@@ -92,10 +102,8 @@ if (planPathArg) {
     }
   }
 
-  const audioTrackSrc = audioMode === 'passthrough'
-    ? masterWav
-    : (fs.existsSync(stemBgm) ? stemBgm : masterWav);
-  const sfxList = (audioMode !== 'passthrough' && fs.existsSync(stemFoley))
+  const audioTrackSrc = audioMode === 'passthrough' ? masterWav : stemBgm;
+  const sfxList = audioMode !== 'passthrough'
     ? [{ src: stemFoley, target_frame: 0, peak_sec: 0, duration_sec: ed.total_duration_sec, volume: 1.0 }]
     : [];
 
@@ -109,17 +117,15 @@ if (planPathArg) {
     plate_mp4: plateMp4,
     shots,
     captions,
-    bgm: fs.existsSync(audioTrackSrc) ? { src: audioTrackSrc, volume: 1.0 } : null,
+    bgm: { src: audioTrackSrc, volume: 1.0 },
     sfx: sfxList,
   };
 
   bakedNote = [
-    plan.requires_blender
-      ? '3D Cycles hardware geometry, lighting sweeps, contact shadows, and in-device screen textures are baked into the clean plate MP4.'
-      : 'Real captured software UI chrome, live decoded PCM waveform, drag selection curtain, cursor path, playhead, and staggered ripple-cut animation are baked into the clean plate MP4 (re-renderable anytime by editing camera_plan.json / ui_choreography.json and running film.py build / build-overlay / build-edit).',
+    'The plate includes the rendered camera motion, product imagery, transitions, standalone cards and tail holds used in this edit.',
   ];
   editableNote = [
-    'All editorial title/summary cards (`captions` track in Workbench / `主标题`/`副标题` in JianYing) are separate live editable layers (text, color, font size, x/y position, timing).',
+    ...(captions.length ? ['Caption text, style, position and timing can be edited on the captions track.'] : []),
     'Shot segments (`shots` track) can be trimmed, reordered, scaled, or reframed.',
     'Audio tracks (`bgm` / `sfx` / passthrough master WAV) are separate sample-aligned 48 kHz WAV tracks.',
   ];
@@ -129,7 +135,7 @@ if (planPathArg) {
     if (sh.ui_choreography_rel) editableMotionPlans.push({ shot_id: sh.id, kind: 'ui_choreography', src: path.join(plan.project_root, sh.ui_choreography_rel), rel: sh.ui_choreography_rel });
   }
   if (editableMotionPlans.length) {
-    editableNote.push('Pre-render software camera tracks (`motion_plans/camera_plan*.json`) and UI timing scripts (`motion_plans/ui_choreography*.json`) are bundled alongside this handoff for full camera/timing re-direction.');
+    editableNote.push('To change captured motion, edit the listed motion plans in the source project and rebuild the plate.');
   }
   tl.motion_plans = editableMotionPlans;
 } else {
@@ -190,6 +196,7 @@ fs.writeFileSync(path.join(outDir, 'handoff_manifest.json'), JSON.stringify({
   fps: tl.fps,
   resolution: [tl.width, tl.height],
   total_frames: tl.total_frames,
+  shots: tl.shots,
   clean_plate: `public/media/${plateName}`,
   audio_tracks: [
     ...(bgmName ? [`public/audio/${bgmName}`] : []),
@@ -206,12 +213,13 @@ fs.writeFileSync(path.join(outDir, 'package.json'), JSON.stringify({
   name: (tl.name || 'apple-shotcraft-fusion').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'apf-workbench',
   private: true,
   scripts: {
-    render: 'npx remotion render src/index.ts HybridFilm out/hybrid_film.mp4',
+    render: 'remotion render src/index.ts HybridFilm out/hybrid_film.mp4',
   },
   dependencies: {
     react: '^19.0.0',
     'react-dom': '^19.0.0',
     remotion: '^4.0.0',
+    '@remotion/cli': '^4.0.0',
   },
 }, null, 2), 'utf-8');
 
@@ -387,16 +395,14 @@ import { Composition, registerRoot } from 'remotion';
 import { HybridFilmMain } from './Main';
 import { FILM_META } from './timeline';
 
-const Root: React.FC = () => (
-  <Composition
-    id="HybridFilm"
-    component={HybridFilmMain}
-    durationInFrames={FILM_META.total}
-    fps={FILM_META.fps}
-    width={FILM_META.width}
-    height={FILM_META.height}
-  />
-);
+const Root: React.FC = () => React.createElement(Composition, {
+  id: 'HybridFilm',
+  component: HybridFilmMain,
+  durationInFrames: FILM_META.total,
+  fps: FILM_META.fps,
+  width: FILM_META.width,
+  height: FILM_META.height,
+});
 registerRoot(Root);
 `, 'utf-8');
 

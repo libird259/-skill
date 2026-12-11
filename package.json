@@ -1,9 +1,9 @@
 {
   "name": "apple-product-film",
-  "version": "3.5.5",
+  "version": "3.5.9",
   "private": true,
   "type": "module",
-  "description": "Apple-Keynote-grade real-3D Cycles studio hardware film pipeline (v3.0 Module 1)",
+  "description": "60 fps product films for hardware, software and connected devices",
   "scripts": {
     "probe": "python scripts/detect_toolchain.py"
   }

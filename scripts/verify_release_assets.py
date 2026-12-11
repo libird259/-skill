@@ -33,12 +33,14 @@ def verify_release_dir(rel_dir: Path, allowlist_path: Path) -> tuple[bool, list[
     allowed_zip_media = cfg.get("allowed_zip_media_sha256") or {}
 
     errors: list[str] = []
+    digests = {}
 
     # 1. Check all files in release directory against forbidden hashes & approved MP4 pins
     for f in sorted(rel_dir.iterdir()):
         if not f.is_file():
             continue
         h = sha256_file(f)
+        digests[f.name] = h
         if h in forbidden:
             errors.append(f"FORBIDDEN ASSET DETECTED: {f.name} ({h[:16]}...) — {forbidden[h]}")
         if f.suffix.lower() == ".mp4":
@@ -58,9 +60,21 @@ def verify_release_dir(rel_dir: Path, allowlist_path: Path) -> tuple[bool, list[
         errors.append("Missing apple-product-film-*.zip in release directory")
     for zp in zips:
         with zipfile.ZipFile(zp) as zf:
+            version = zp.stem.removeprefix("apple-product-film-")
+            try:
+                package = json.loads(zf.read("apple-product-film/package.json"))
+                if f"v{package['version']}" != version:
+                    errors.append(f"{zp.name}: package.json version mismatch")
+                for name in ("SKILL.md", "README.md", "README.en.md"):
+                    lines = zf.read(f"apple-product-film/{name}").decode("utf-8").splitlines()
+                    heading = next((line for line in lines if line.startswith("# ")), "")
+                    if version not in heading.split():
+                        errors.append(f"{zp.name}: {name} heading missing {version}")
+            except (KeyError, ValueError) as exc:
+                errors.append(f"{zp.name}: invalid or missing release metadata: {exc}")
             for info in zf.infolist():
                 if Path(info.filename).suffix.lower() in MEDIA_EXTS:
-                    mh = hashlib.sha256(zf.read(info.filename)).hexdigest()
+                    mh = hashlib.sha256(zf.read(info)).hexdigest()
                     if mh in forbidden:
                         errors.append(f"FORBIDDEN MEDIA IN ZIP ({zp.name}): {info.filename}")
                     exp_prefix = allowed_zip_media.get(info.filename)
@@ -74,17 +88,27 @@ def verify_release_dir(rel_dir: Path, allowlist_path: Path) -> tuple[bool, list[
     if not sums_p.exists():
         errors.append("Missing SHA256SUMS.txt")
     else:
-        for line in sums_p.read_text(encoding="utf-8").strip().splitlines():
-            exp_h, fname = line.split()
-            fp = rel_dir / fname
-            if not fp.exists():
+        listed = set()
+        for number, line in enumerate(sums_p.read_text(encoding="utf-8-sig").splitlines(), 1):
+            parts = line.split(maxsplit=1)
+            if len(parts) != 2:
+                errors.append(f"Malformed SHA256SUMS line {number}")
+                continue
+            exp_h, fname = parts
+            if fname in listed:
+                errors.append(f"Duplicate SHA256SUMS entry: {fname}")
+            listed.add(fname)
+            if fname not in digests:
                 errors.append(f"SHA256SUMS references missing file: {fname}")
                 continue
-            act_h = sha256_file(fp)
+            act_h = digests[fname]
             if act_h != exp_h:
                 errors.append(f"SHA256SUMS mismatch for {fname}: {act_h} != {exp_h}")
             if exp_h in forbidden:
                 errors.append(f"SHA256SUMS contains forbidden hash: {exp_h}")
+        for fname in sorted(set(digests) - listed - {sums_p.name}):
+            if fname.endswith((".mp4", ".zip", "_qa_summary.json")):
+                errors.append(f"Missing SHA256SUMS entry: {fname}")
 
     for txt_p in list(rel_dir.glob("*_qa_summary.json")) + ([sums_p] if sums_p.exists() else []):
         txt = txt_p.read_text(encoding="utf-8")

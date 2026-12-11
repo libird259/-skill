@@ -135,23 +135,22 @@ def resolve_shot_plate(plan: dict, out_dir: Path, shot_id: str) -> tuple[Path, s
     return out_dir / "ui_captures" / shot_id, "frame_%04d.png"
 
 
-def write_frame_map(plan: dict, out_dir: Path) -> Path:
+def build_frame_map(plan: dict) -> dict:
     ed = plan["edit"]
     fps = int(plan["fps"])
     spf = int(plan["audio_samples_per_frame"])
     ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
 
     clip_durs = [int(cl["src_range"][1]) - int(cl["src_range"][0]) for cl in ed["clips"]]
-    validate_pairwise_transitions(ed["clips"], clip_durs)
+    specs = validate_pairwise_transitions(ed["clips"], clip_durs)
 
     # Emit one row per output edit frame (0 .. total_frames - 1), accounting for xfade overlaps and tail_hold_frames.
     edit_cursor = 0
     rows_by_ef: dict[int, dict] = {}
-    for cl in ed["clips"]:
+    for cl, (_, overlap) in zip(ed["clips"], specs):
         s0, s1 = cl["src_range"]
         dur = s1 - s0
         trans = cl.get("transition_in")
-        overlap = int(trans["frames"]) if trans else 0
         edit_cursor = max(0, edit_cursor - overlap)
         e0 = edit_cursor
         plate_shot = None
@@ -171,8 +170,8 @@ def write_frame_map(plan: dict, out_dir: Path) -> Path:
                 "source_local_frame": slf,
                 "blender_frame": slf + 1,
             }
-            if trans and offset < overlap:
-                row["transition_in"] = trans
+            if offset < overlap:
+                row["transition_in"] = {"kind": trans.get("kind", "dissolve").strip(), "frames": overlap}
                 prev_row = rows_by_ef.get(ef)
                 if prev_row is not None:
                     row["outgoing_clip_id"] = prev_row["clip_id"]
@@ -194,7 +193,7 @@ def write_frame_map(plan: dict, out_dir: Path) -> Path:
 
     rows = [rows_by_ef[ef] for ef in sorted(rows_by_ef)]
 
-    payload = {
+    return {
         "schema_version": plan.get("schema_version", "3.1"),
         "master_id": ed["master_id"],
         "fps": fps,
@@ -208,6 +207,10 @@ def write_frame_map(plan: dict, out_dir: Path) -> Path:
         "mapped_duck_windows": ed["audio"]["bgm"]["duck_windows"],
         "frames": rows,
     }
+
+
+def write_frame_map(plan: dict, out_dir: Path) -> Path:
+    payload = build_frame_map(plan)
     edit_dir = out_dir / "edit"
     edit_dir.mkdir(parents=True, exist_ok=True)
     map_path = edit_dir / "edit_frame_map.json"
@@ -365,7 +368,7 @@ def validate_pairwise_transitions(
         cid = str(cl.get("clip_id", orig_ci))
         curr_dur = int(clip_durs[orig_ci])
         trans = cl.get("transition_in")
-        if not trans:
+        if trans is None:
             specs.append((None, 0))
             prev_cid = cid
             prev_clip_dur = curr_dur

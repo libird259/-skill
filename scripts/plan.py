@@ -34,6 +34,27 @@ ALLOWED_MOTION_CADENCES = ("continuous_60hz", "periodic_1hz")
 SUPPORTED_TRANSITION_KINDS = ("dissolve", "fade", "fade_black", "fade_white")
 
 
+def plate_ranges(edit: dict) -> dict[str, tuple[int, int]]:
+    """Partition the flattened plate. Incoming clips own overlaps, the last owns the hold."""
+    clips = edit["clips"]
+    ranges = {}
+    for i, clip in enumerate(clips):
+        start = clip["edit_range"][0]
+        end = clips[i + 1]["edit_range"][0] if i + 1 < len(clips) else edit["total_frames"]
+        if start < end:
+            ranges[clip["clip_id"]] = (start, end)
+    return ranges
+
+
+def _check_ids(items: list[dict], key: str, kind: str) -> None:
+    seen = set()
+    for item in items:
+        value = item.get(key)
+        if not isinstance(value, str) or not value.strip() or value in seen:
+            raise ValueError(f"{kind} {key} must be a unique nonempty string (got {value!r})")
+        seen.add(value)
+
+
 def parse_cut_max_mad(chk: dict, default: float = 6.0) -> tuple[float | None, str | None]:
     """Validate `cut_continuity_checks[].max_mad` strictly as a finite non-negative JSON number."""
     if "max_mad" not in chk:
@@ -45,6 +66,8 @@ def parse_cut_max_mad(chk: dict, default: float = 6.0) -> tuple[float | None, st
     if not math.isfinite(val) or val < 0.0:
         return None, f"invalid max_mad={raw!r}; must be a finite non-negative number"
     return val, None
+
+
 ASSET_EXT_RE = r"(?:css|js|mjs|cjs|json|svg|png|jpe?g|webp|gif|avif|woff2?|ttf|otf|eot|wav|mp3|ogg|flac|m4a|mp4|webm)"
 HTML_ATTR_RE = re.compile(r"""(?:href|xlink:href|src|poster|data)\s*=\s*["']([^"'\n]+)["']""", re.IGNORECASE)
 CSS_URL_RE = re.compile(r"""url\(\s*["']?([^"')\s\n]+)["']?\s*\)""", re.IGNORECASE)
@@ -64,6 +87,15 @@ def sha256_file(path: Path) -> str:
 
 def sha256_obj(obj: object) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def sequence_digest(folder: Path, pattern: str, first: int, count: int) -> tuple[str, int]:
+    if "%" in pattern:
+        paths = (folder / (pattern % i) for i in range(first, first + count))
+    else:
+        paths = sorted(p for p in folder.iterdir() if p.is_file())
+    files = [{"name": p.name, "sha256": sha256_file(p)} for p in paths]
+    return sha256_obj(files), len(files)
 
 
 def rel_posix(path: Path, base: Path) -> str:
@@ -261,11 +293,14 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
     schema_ver = str(film.get("schema_version", "")).strip()
     if schema_ver not in ("3.0", "3.1"):
         raise ValueError(f"Unsupported film schema_version: {schema_ver!r} (expected '3.0' or '3.1')")
-    fps = int(film["fps"])
-    sr = int(film["audio_sample_rate"])
-    if fps != 60 or sr != 48000:
-        raise ValueError(f"v3.1 contract requires 60 fps and 48000 Hz audio (got {fps} fps, {sr} Hz)")
+    if film["fps"] != 60 or film["audio_sample_rate"] != 48000:
+        raise ValueError(f"v3.1 contract requires 60 fps and 48000 Hz audio "
+                         f"(got {film['fps']!r} fps, {film['audio_sample_rate']!r} Hz)")
+    fps, sr = 60, 48000
     samples_per_frame = sr // fps  # exact 800
+    _check_ids(film["shots"], "id", "shot")
+    _check_ids(film.get("overlays", []), "id", "overlay")
+    _check_ids((film.get("edit") or {}).get("clips", []), "clip_id", "edit clip")
 
     film_excl_dirs = {str(x).strip("/\\") for x in (film.get("exclude_dirs") or []) if str(x).strip()}
     # Load and digest optional 3D product definitions (NOT required for pure-software tracks!)
@@ -332,7 +367,9 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         skind = shot["kind"]
         if skind not in ALL_SHOT_KINDS:
             raise ValueError(f"Shot '{sid}' has unsupported kind {skind!r} (expected one of {ALL_SHOT_KINDS})")
-        dur = int(shot["duration_frames"])
+        dur = shot["duration_frames"]
+        if type(dur) is not int or dur < 1:
+            raise ValueError(f"Shot '{sid}' duration_frames must be a positive integer")
         is_3d = skind in HARDWARE_SHOT_KINDS
         if is_3d:
             requires_blender = True
@@ -560,7 +597,13 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             src_video_sha = None
             src_seq_rel = None
             src_seq_sha = None
-            src_seq_files: list[dict] = []
+            src_seq_count = 0
+            start_sec = shot.get("source_start_sec", 0)
+            exp_src_fps = shot.get("expected_source_fps", fps)
+            for field, value, minimum in (("source_start_sec", start_sec, 0), ("expected_source_fps", exp_src_fps, 1)):
+                if type(value) not in (int, float) or not math.isfinite(value) or value < minimum:
+                    raise ValueError(f"native_capture '{sid}' {field} must be a finite number >= {minimum}")
+            first_frame = 1 + math.floor(start_sec * exp_src_fps + 0.5)
             if shot.get("source_video"):
                 sv = (project_root / shot["source_video"]).resolve()
                 if not sv.exists():
@@ -573,17 +616,8 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                     raise FileNotFoundError(f"native_capture shot '{sid}' source_sequence_dir missing: {sd}")
                 src_seq_rel = rel_posix(sd, project_root)
                 pat = shot.get("source_pattern", "frame_%04d.png")
-                exp_src_fps = float(shot.get("expected_source_fps", fps))
-                need_n = max(dur, int(math.ceil(dur * exp_src_fps / max(fps, 1))))
-                if "%" in pat:
-                    for idx in range(1, need_n + 1):
-                        fp = sd / (pat % idx)
-                        if fp.is_file():
-                            src_seq_files.append({"name": fp.name, "sha256": sha256_file(fp)})
-                if not src_seq_files:
-                    for fp in sorted(p for p in sd.iterdir() if p.is_file()):
-                        src_seq_files.append({"name": fp.name, "sha256": sha256_file(fp)})
-                src_seq_sha = sha256_obj(src_seq_files)
+                need_n = math.ceil(dur * exp_src_fps / fps)
+                src_seq_sha, src_seq_count = sequence_digest(sd, pat, first_frame, need_n)
             else:
                 raise ValueError(f"native_capture shot '{sid}' must specify 'source_video' or 'source_sequence_dir'")
 
@@ -596,6 +630,8 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "resolution": film["resolution"],
                 "fps": fps,
             }
+            if src_seq_rel and first_frame != 1:
+                cache_inputs["source_first_frame"] = first_frame
             shot_cache_key = sha256_obj(cache_inputs)[:16]
 
             compiled_shots.append({
@@ -613,10 +649,11 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "source_video_sha256": src_video_sha,
                 "source_sequence_rel": src_seq_rel,
                 "source_sequence_sha256": src_seq_sha,
-                "source_sequence_file_count": len(src_seq_files),
+                "source_sequence_file_count": src_seq_count,
                 "source_pattern": shot.get("source_pattern", "frame_%04d.png"),
-                "source_start_sec": float(shot.get("source_start_sec", 0.0)),
-                "expected_source_fps": float(shot.get("expected_source_fps", fps)),
+                "source_start_sec": float(start_sec),
+                "source_first_frame": first_frame if src_seq_rel else None,
+                "expected_source_fps": float(exp_src_fps),
                 "events": shot.get("events", []),
                 "ui_bindings": [],
                 "plate_rel_dir": seq_rel,
@@ -975,6 +1012,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         if not isinstance(cut_checks, list):
             raise ValueError("qa_declarations.cut_continuity_checks must be a list")
         total_ef = int(compiled_edit["total_frames"]) if compiled_edit is not None else None
+        ranges = plate_ranges(compiled_edit) if compiled_edit else {}
         for idx_c, chk in enumerate(cut_checks):
             if not isinstance(chk, dict):
                 raise ValueError(f"qa_declarations.cut_continuity_checks[{idx_c}] must be a dict")
@@ -1001,18 +1039,21 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             if compiled_edit is not None:
                 if idx_a is None and chk.get("from_clip_id"):
                     cid_a = chk["from_clip_id"]
-                    if cid_a not in clip_by_id:
+                    if not isinstance(cid_a, str) or cid_a not in ranges:
                         raise ValueError(
-                            f"qa_declarations.cut_continuity_checks '{lbl}' references unknown from_clip_id '{cid_a}'"
+                            f"qa_declarations.cut_continuity_checks '{lbl}' from_clip_id '{cid_a}' has no primary output frames"
                         )
-                    idx_a = int(clip_by_id[cid_a]["edit_range"][1]) - 1
+                    idx_a = ranges[cid_a][1] - 1
                 if idx_b is None and chk.get("to_clip_id"):
                     cid_b = chk["to_clip_id"]
-                    if cid_b not in clip_by_id:
+                    if not isinstance(cid_b, str) or cid_b not in ranges:
                         raise ValueError(
-                            f"qa_declarations.cut_continuity_checks '{lbl}' references unknown to_clip_id '{cid_b}'"
+                            f"qa_declarations.cut_continuity_checks '{lbl}' to_clip_id '{cid_b}' has no primary output frames"
                         )
-                    idx_b = int(clip_by_id[cid_b]["edit_range"][0])
+                    idx_b = ranges[cid_b][0]
+
+                if idx_a is None or idx_b is None:
+                    raise ValueError(f"cut_continuity_checks '{lbl}' requires a frame index or clip ID on both sides")
 
             if idx_a is not None and idx_b is not None and idx_a == idx_b:
                 raise ValueError(
@@ -1023,7 +1064,7 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
             roi = chk.get("roi")
             if roi is not None:
                 if not isinstance(roi, (list, tuple)) or len(roi) != 4 or any(
-                    isinstance(v, bool) or not isinstance(v, (int, float)) for v in roi
+                    type(v) not in (int, float) or not math.isfinite(v) for v in roi
                 ):
                     raise ValueError(
                         f"qa_declarations.cut_continuity_checks '{lbl}' invalid roi={roi!r}; expected [x, y, w, h] numbers"
@@ -1052,10 +1093,12 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         "film_rel": rel_posix(film_path, project_root),
         "film_sha256": sha256_file(film_path),
         "copy_rel": copy_rel,
+        "copy_sha256": sha256_file(copy_file) if copy_rel else None,
         "creative_brief_rel": creative_brief_rel,
         "creative_brief_sha256": creative_brief_sha,
         "creative_brief": creative_brief_data,
         "product_specs_rel": specs_rel,
+        "product_specs_sha256": sha256_file(specs_file) if specs_rel else None,
         "fps": fps,
         "resolution": film["resolution"],
         "audio_sample_rate": sr,

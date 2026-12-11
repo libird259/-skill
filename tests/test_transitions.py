@@ -17,6 +17,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import assemble_edit  # noqa: E402
 import plan as plan_mod  # noqa: E402
+import verify_master_mp4 as qa  # noqa: E402
 
 
 def _make_rgb_shot_dir(root: Path, name: str, color: tuple[int, int, int], count: int = 12) -> Path:
@@ -183,6 +184,111 @@ class TransitionTests(unittest.TestCase):
                 self.assertLess(r, 25, f"frame {f} expected pure blue, got {means[f]}")
                 self.assertLess(g, 25, f"frame {f} expected pure blue, got {means[f]}")
                 self.assertGreater(b, 220, f"frame {f} expected pure blue, got {means[f]}")
+
+            # A flattened plate must cover each output frame exactly once, including the hold.
+            for command in ("export-workbench", "export-jianying"):
+                subprocess.run([sys.executable, str(SCRIPTS / "film.py"), command,
+                                "--project", str(film_path), "--out", str(out_dir)], check=True)
+            draft = out_dir / "jianying_draft" / ed["master_id"]
+            for folder in (draft, out_dir / "workbench_project"):
+                handoff = json.loads((folder / "handoff_manifest.json").read_bytes())
+                self.assertEqual([(s["from"], s["to"]) for s in handoff["shots"]], [(0, 6), (6, 18), (18, 36)])
+            content = json.loads((draft / "draft_content.json").read_bytes())
+            ranges = [seg["target_timerange"] for seg in content["tracks"][0]["segments"]]
+            self.assertEqual([(r["start"], r["duration"]) for r in ranges],
+                             [(0, 100000), (100000, 200000), (300000, 300000)])
+
+    def test_same_length_frame_map_detects_wrong_source_or_hold(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fp = _write_rgb_test_project(root, clips=_default_rgb_clips(), tail_hold_frames=6)
+            plan = plan_mod.compile_plan(fp, root / "build")
+            frame_map = assemble_edit.build_frame_map(plan)
+            self.assertIsNone(qa._frame_map_error(plan, frame_map))
+            for index, key in [(9, "outgoing_source_local_frame"), (14, "audio_sample"), (35, "tail_hold")]:
+                row = frame_map["frames"][index]
+                saved = row.pop(key)
+                self.assertIn(f"frame {index}", qa._frame_map_error(plan, frame_map))
+                row[key] = saved
+
+    def test_unreadable_manifest_returns_located_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "edit_frame_map.json"
+            for payload in (b"[]", b"null", b'{"frames":', b"\xff"):
+                p.write_bytes(payload)
+                doc, error = qa._read_manifest(p)
+                self.assertEqual(doc, {})
+                self.assertIn(p.name, error)
+            p.write_bytes(b'{"frames":[]}')
+            self.assertEqual(qa._read_manifest(p), ({"frames": []}, None))
+
+    def test_fractional_clock_is_not_silently_truncated(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fp = _write_rgb_test_project(root, clips=_default_rgb_clips())
+            film = json.loads(fp.read_bytes())
+            for key, value in (("fps", 60.1), ("audio_sample_rate", 48000.5)):
+                fp.write_text(json.dumps({**film, key: value}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "60 fps and 48000 Hz"):
+                    plan_mod.compile_plan(fp, root / "build")
+
+    def test_cut_checks_use_primary_output_boundaries(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fp = _write_rgb_test_project(root, clips=_default_rgb_clips(), tail_hold_frames=6)
+            film = json.loads(fp.read_bytes())
+            check = {"from_clip_id": "c_red", "frame_b": 5}
+            film["qa_declarations"] = {"cut_continuity_checks": [check]}
+            fp.write_text(json.dumps(film), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "identical frames"):
+                plan_mod.compile_plan(fp, root / "build")
+            check["frame_b"] = 6
+            fp.write_text(json.dumps(film), encoding="utf-8")
+            plan = plan_mod.compile_plan(fp, root / "build")
+            self.assertEqual(plan_mod.plate_ranges(plan["edit"])["c_red"], (0, 6))
+
+    def test_sequence_offset_and_partial_build(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            out = root / "build"
+            fp = _write_rgb_test_project(root, clips=_default_rgb_clips())
+            film = json.loads(fp.read_bytes())
+            shot = film["shots"][0]
+            shot.update(source_start_sec=4 / 60, duration_frames=8)
+            film["edit"]["clips"][0]["src_end_frame"] = 8
+            fp.write_text(json.dumps(film), encoding="utf-8")
+            src = root / "src/red/frame_0005.png"
+            Image.new("RGB", (160, 90), "blue").save(src)
+            subprocess.run([sys.executable, str(SCRIPTS / "film.py"), "build",
+                            "--project", str(fp), "--out", str(out), "--shot", shot["id"],
+                            "--preview", "--start", "2", "--end", "6"], check=True)
+            report = json.loads((out / "verify_s_red_default_preview__f2-6.json").read_bytes())[0]
+            self.assertEqual(report["checks"]["ffprobe_stream"]["nb_read_frames"], 4)
+            self.assertEqual(Path(report["mp4"]).name, "s_red__default_preview__f2-6.mp4")
+            with Image.open(out / "ui_captures/s_red/frame_0001.png") as first:
+                self.assertEqual(first.getpixel((0, 0)), (0, 0, 255))
+            plan = json.loads((out / "edit-plan.json").read_bytes())
+            self.assertEqual(qa._project_input_errors(plan, fp), [])
+            src.rename(root / "unused.png")
+            self.assertIn("source sequence unavailable", qa._project_input_errors(plan, fp)[0])
+
+    def test_exporters_require_clean_plate_and_audio(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fp = REPO_ROOT / "examples/tuner/film.json"
+            plan = plan_mod.compile_plan(fp, root)
+            mid = plan["edit"]["master_id"]
+            edit = root / "edit"
+            edit.mkdir(exist_ok=True)
+            (edit / f"{mid}_video_only.mp4").write_bytes(b"burned captions")
+            for missing in ("clean_plate.mp4", "master_mix.wav"):
+                for command in ("export-jianying", "export-workbench"):
+                    result = subprocess.run([sys.executable, str(SCRIPTS / "film.py"), command,
+                                             "--project", str(fp), "--out", str(root)],
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(missing, result.stderr)
+                (edit / f"{mid}_clean_plate.mp4").write_bytes(b"plate")
 
     def test_build_transition_chain_does_not_leak_to_hard_cuts(self):
         # 3 clips: A -> dissolve(6) -> B -> hard cut -> C

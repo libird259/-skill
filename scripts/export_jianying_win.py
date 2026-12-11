@@ -6,8 +6,7 @@ Bridges apple-product-film's 60fps Cycles/WebGL2 pipeline with video-shotcraft's
 - Generates native editable JianYing text tracks (`主标题`, `副标题`) so copy/size/color can be changed in seconds
 - Greedy-packs overlapping peak-aligned SFX onto non-colliding audio lanes (`SFX1`, `SFX2`, ...)
 - Bundles all video/audio files into `Resources/` for portable self-contained drafts
-- Uses `pyJianYingDraft` when installed, or falls back to generating standard JianYing `draft_content.json`
-  + `draft_meta_info.json` directly in pure Python with zero extra dependencies!
+- Writes draft_content.json and draft_meta_info.json in Python.
 
 Usage:
   python export_jianying_win.py --timeline timeline.json --out ./jianying_draft --name "MyFilm_60fps"
@@ -22,6 +21,9 @@ import shutil
 import subprocess
 import time
 import uuid
+import wave
+
+from plan import plate_ranges
 
 
 def find_ffmpeg() -> str:
@@ -37,6 +39,12 @@ def find_ffmpeg() -> str:
 
 
 def probe_duration_us(media_path: Path) -> int:
+    if media_path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(media_path), "rb") as stream:
+                return round(stream.getnframes() * 1_000_000 / stream.getframerate())
+        except wave.Error:
+            pass  # FFmpeg also supports non-PCM WAV files.
     ff = find_ffmpeg()
     out = subprocess.run([ff, "-hide_banner", "-i", str(media_path)], capture_output=True).stderr.decode("utf-8", "replace")
     for line in out.splitlines():
@@ -117,7 +125,7 @@ def build_pure_python_draft(tl: dict, draft_dir: Path, final_base: Path) -> Path
     def stage_media(src_str: str) -> tuple[Path, str]:
         src = Path(src_str).resolve()
         dst = res_dir / src.name
-        if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+        if dst.resolve() != src:
             shutil.copy2(src, dst)
         return dst, str(final_base / src.name)
 
@@ -265,29 +273,45 @@ def timeline_from_edit_plan(plan_path: Path, build_dir: Path) -> dict:
     mid = ed["master_id"]
     clean_plate = build_dir / "edit" / f"{mid}_clean_plate.mp4"
     vid_only = build_dir / "edit" / f"{mid}_video_only.mp4"
-    plate_mp4 = clean_plate if clean_plate.exists() else vid_only
-    if not plate_mp4.exists():
-        raise FileNotFoundError(f"Missing clean plate or video_only MP4 under {build_dir / 'edit'}")
+    ov_by_id = {o["id"]: o for o in plan.get("overlays", [])}
+    needs_clean = any(cl["source_kind"] == "overlay" and ov_by_id[cl["source_id"]].get("plate_shot_id")
+                      for cl in ed["clips"])
+    plate_mp4 = clean_plate if needs_clean else vid_only
 
     audio_mode = ed.get("audio", {}).get("mode", "bgm_foley")
     master_wav = build_dir / "audio" / "master_mix.wav"
     stem_bgm = build_dir / "audio" / "stem_bgm.wav"
     stem_foley = build_dir / "audio" / "stem_foley.wav"
-    bgm_src = master_wav if audio_mode == "passthrough" else (stem_bgm if stem_bgm.exists() else master_wav)
+    bgm_src = master_wav if audio_mode == "passthrough" else stem_bgm
+    required = [plate_mp4, bgm_src]
     sfx = []
-    if audio_mode != "passthrough" and stem_foley.exists():
+    if audio_mode != "passthrough":
+        required.append(stem_foley)
         sfx.append({"src": str(stem_foley), "target_frame": 0, "peak_sec": 0.0, "volume": 1.0})
+    for asset in required:
+        if not asset.is_file() or not asset.stat().st_size:
+            raise FileNotFoundError(f"Missing or empty {asset}. Run film.py build-edit before export.")
 
+    ranges = plate_ranges(ed)
     captions = list(ed.get("workbench_captions") or [])
     if not captions and plan.get("overlays"):
-        ov_by_id = {o["id"]: o for o in plan["overlays"]}
         for cl in ed["clips"]:
-            if cl["source_kind"] == "overlay":
-                cp = ov_by_id.get(cl["source_id"], {}).get("copy", {})
+            if cl["source_kind"] == "overlay" and cl["clip_id"] in ranges:
+                ov = ov_by_id[cl["source_id"]]
+                if not ov.get("plate_shot_id"):
+                    continue
+                cp = ov.get("copy", {})
+                start, end = ranges[cl["clip_id"]]
+                local = int(cp.get("start_frame", cp.get("enter_start_frame", 0)))
+                if local >= cl["src_range"][1]:
+                    continue
+                start += max(0, local - cl["src_range"][0])
+                if start >= end:
+                    continue
                 if cp.get("headline") or cp.get("title"):
                     captions.append({
-                        "from": cl["edit_range"][0] + int(cp.get("start_frame", 0)),
-                        "to": cl["edit_range"][1],
+                        "from": start,
+                        "to": end,
                         "title": cp.get("headline") or cp.get("title"),
                         "sub": cp.get("sub") or cp.get("subline") or "",
                         "light_bg": plan.get("qa_declarations", {}).get("theme") == "light",
@@ -299,9 +323,9 @@ def timeline_from_edit_plan(plan_path: Path, build_dir: Path) -> dict:
         "height": int(plan["resolution"][1]),
         "total_frames": int(ed["total_frames"]),
         "plate_mp4": str(plate_mp4),
-        "shots": [{"id": cl["clip_id"], "from": cl["edit_range"][0], "to": cl["edit_range"][1]} for cl in ed["clips"]],
+        "shots": [{"id": cid, "from": start, "to": end} for cid, (start, end) in ranges.items()],
         "captions": captions,
-        "bgm": {"src": str(bgm_src), "volume": 1.0} if bgm_src.exists() else None,
+        "bgm": {"src": str(bgm_src), "volume": 1.0},
         "sfx": sfx,
     }
 
@@ -329,6 +353,19 @@ def main() -> None:
     final_base = (install_root / args.name / "Resources") if install_root else (draft_dir / "Resources")
 
     build_pure_python_draft(tl, draft_dir, final_base)
+    if args.plan:
+        handoff = {
+            "fps": tl["fps"],
+            "total_frames": tl["total_frames"],
+            "shots": tl["shots"],
+            "plate": f"Resources/{Path(tl['plate_mp4']).name}",
+            "audio_tracks": [f"Resources/{Path(track['src']).name}" for track in [tl["bgm"], *tl["sfx"]]],
+            "editable_caption_count": len(tl["captions"]),
+            "baked_in_plate": ["Camera motion, product UI, transitions, standalone cards and tail holds"],
+            "editable_layers": ["Shot boundaries, native title and subtitle text, audio tracks"],
+            "relocation": "After moving the draft, relink media from Resources if prompted.",
+        }
+        (draft_dir / "handoff_manifest.json").write_text(json.dumps(handoff, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"[JianYing] Built multi-track Windows draft ({len(tl['shots'])} shots, {len(tl.get('captions', []))} captions, {len(tl.get('sfx', []))} SFX) -> {draft_dir}")
 
     if args.install:

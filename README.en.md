@@ -1,8 +1,8 @@
-# `apple-product-film` v3.5.8 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.5.9 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 
-A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI Codex**, and **Claude Code**. Produce keynote-caliber **1080p 60fps BT.709** product films across **3D Hardware**, **Pure Software (zero Blender)**, and **Hardware+Software Linkage** through **one unified CLI ([`scripts/film.py`](./scripts/film.py))**, one shared `60/1 fps` & `48 kHz` frame clock, and a **15-gate tri-state QA engine (`PASS / REVIEW / FAIL`)**.
+A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI Codex**, and **Claude Code**. Produce keynote-caliber **1080p 60fps BT.709** product films across **3D Hardware**, **Pure Software (zero Blender)**, and **Hardware+Software Linkage** through **one unified CLI ([`scripts/film.py`](./scripts/film.py))**, one shared `60/1 fps` & `48 kHz` frame clock, and a **tri-state QA engine (`PASS / REVIEW / FAIL`)**.
 
 ---
 
@@ -35,7 +35,7 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
          └─────────────────────────┬─────────────────────────────┘
                                    ▼
          ┌───────────────────────────────────────────────────────┐
-         │       15-Gate Tri-State QA (PASS / REVIEW / FAIL)      │
+         │       Project-specific QA  (PASS / REVIEW / FAIL)      │
          │  · Exact frames, 60/1 CFR, 4-tag BT.709, +faststart   │
          │  · Intent-aware shot duration, freeze guard, 390px QA │
          │  · ROI-aligned 20Hz screen trap + +3dB gain boost trap│
@@ -90,7 +90,7 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
 13. **v3.5.4 True Cycles Fast Preview Mode ([`scripts/blender/studio.py`](./scripts/blender/studio.py), [`scripts/cycles_studio_template.py`](./scripts/cycles_studio_template.py), [`scripts/film.py`](./scripts/film.py))**
    - **End-to-End `--preview` Wiring**: Wires `--preview` cleanly from CLI through `cycles_studio_template.py` into `configure_cycles_optix`, switches `film.py render --preview` from hardcoded `24` spp to `max(8, shot_samples // 4)`, caps preview light bounces (`max=3`, `diffuse=1`, `glossy=2`, `transmission/transparent=3`), relaxes `adaptive_threshold` to `0.05`, isolates preview vs. final render cache keys, and adds [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py).
 14. **v3.5.5 Per-Clip Soft Transition Support ([`scripts/assemble_edit.py`](./scripts/assemble_edit.py))**
-   - **`transition_in` field**: Any clip in `edit.clips` may declare `"transition_in": {"kind": "dissolve"|"fade_black"|"fade_white", "frames": <int>}` to replace the hard cut at its leading edge with an FFmpeg `xfade` soft transition;
+   - **`transition_in` field**: Any clip after the first in `edit.clips` may declare `"transition_in": {"kind": "dissolve"|"fade_black"|"fade_white", "frames": <int>}` to replace the hard cut at its leading edge with an FFmpeg `xfade` soft transition;
    - **`tail_hold_frames` padding**: The sum of all `transition_in.frames` values equals the frames consumed by xfade overlaps. Declaring `"tail_hold_frames": <n>` in the `edit` block causes the assembler to append `tpad=stop_mode=clone` frozen frames at the tail, keeping total duration frame-exact;
    - **Frame-exact guarantee**: `trim=start_frame=0:end_frame=total_frames` hard-clamps the final stream, eliminating the 1-2 frame drift that xfade floating-point duration/offset can introduce. All verification checks (frame count, CFR, BT.709, A/V sync) pass green.
 15. **v3.5.6 Upfront `--samples` Validation Before Render Cache Invalidation ([`scripts/film.py`](./scripts/film.py), [`tests/test_cycles_preview.py`](./tests/test_cycles_preview.py))**
@@ -100,6 +100,11 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
    - **Assembler filtergraph & frame-map fixes**: Extracts `build_transition_chain` iterating original clip indices so merged streams never leak transitions onto subsequent hard cuts, maps `fade_black` to FFmpeg `fadeblack`, normalizes `settb=1/60` per segment, makes `write_frame_map` emit one row per output frame (`0 .. total_frames - 1`), and includes `tail_hold_frames` in `video_clips_cache_key`; verified end-to-end via [`tests/test_transitions.py`](./tests/test_transitions.py) decoding a 36-frame Red→Green dissolve + Green→Blue hard-cut MP4 from the public CLI.
 17. **v3.5.8 Strict Pairwise Transition Invariant ([`scripts/plan.py`](./scripts/plan.py), [`scripts/assemble_edit.py`](./scripts/assemble_edit.py), [`tests/test_transitions.py`](./tests/test_transitions.py))**
    - **Reject overlapping 3-clip mixes**: Enforces `in_overlap + out_overlap <= clip_duration` in `compile_plan`, `validate_pairwise_transitions`, `build_transition_chain`, and `write_frame_map` so transitions overlapping simultaneously across three clips are cleanly rejected while exact back-to-back pairwise transitions (e.g., `6 + 6 == 12`) remain supported with lossless `edit_frame_map.json` attribution.
+
+18. **v3.5.9 Partial previews, frame verification and editable handoff**
+   - `build --shot macro_press --preview --start 77 --end 80` builds frames 77, 78 and 79. The video and verification report carry a `__f77-80` suffix. Build the full shot before assembly. Numbered native sequences start at 1, round `source_start_sec` to the nearest source frame and hash the selected range for cache checks.
+   - QA checks source ownership, transitions and tail holds on every row of `edit_frame_map.json`. The number of checks depends on the project. Watch and listen to the final MP4 at normal speed after technical QA.
+   - Workbench and JianYing split the flattened plate at incoming clip boundaries. The incoming clip owns each overlap and the last clip owns the tail hold. Both exporters require the finished mix and, where applicable, a clean plate for editable titles.
 
 ---
 
@@ -129,7 +134,7 @@ python scripts/film.py check --track software
 # 2. Generate redistributable 48 kHz same-gain 24s audio (full 4.75s Before + full 3.04s After, 0.0 dB delta)
 python examples/wavetrim/sources/generate_studio_take.py
 
-# 3. Build 60Hz clean plate (with real-PCM waveform-to-emblem morph) -> RGBA brand lockup -> 1080p60 BT.709 assembly -> 15-gate QA
+# 3. Build 60Hz clean plate (with real-PCM waveform-to-emblem morph) -> RGBA brand lockup -> 1080p60 BT.709 assembly -> QA
 python scripts/film.py build         --project examples/wavetrim/film.json --out build/wavetrim
 python scripts/film.py build-overlay --project examples/wavetrim/film.json --out build/wavetrim
 python scripts/film.py build-edit    --project examples/wavetrim/film.json --out build/wavetrim
@@ -143,6 +148,7 @@ python scripts/film.py export-jianying  --project examples/wavetrim/film.json --
 ### Track B: 3D Hardware & Hybrid Linkage (`examples/fan`, 8s, Cycles OptiX + Cryptomatte)
 ```powershell
 # Use --track hardware for pure 3D hardware, or --track hybrid for hardware+software linkage
+$env:APF_DISABLE_BLENDER=$null
 python scripts/film.py check --track hybrid
 python scripts/film.py plan          --project examples/fan/film.json --out build/fan_run
 python scripts/film.py capture       --project examples/fan/film.json --out build/fan_run
@@ -155,7 +161,7 @@ python scripts/film.py qa            --project examples/fan/film.json --out buil
 
 ### Run Full Regression Suites
 ```powershell
-# Original 12-case 8s fan regression suite (verifies 100% backwards compatibility)
+# Original 12-case 8s fan regression suite (checks compatibility with the sample project)
 python scripts/run_qa_suite.py --build build/fan_run --project examples/fan/film.json --out build/qa_suite_fan
 
 # 13-case false-pass & native_capture regression suite (fails if Case 03 missing unless --allow-partial)
