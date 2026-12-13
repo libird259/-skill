@@ -944,7 +944,13 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
                 "sample_index": samp,
             }
             if "end_source_local_frame" in cue and cue["end_source_local_frame"] is not None:
-                ef_end, t_end, samp_end = map_source_to_edit(cue["clip_id"], int(cue["end_source_local_frame"]), allow_end=True)
+                end_cid = cue.get("end_clip_id") or cue["clip_id"]
+                ef_end, t_end, samp_end = map_source_to_edit(end_cid, int(cue["end_source_local_frame"]), allow_end=True)
+                if ef_end <= ef:
+                    raise ValueError(
+                        f"Audio cue '{cue.get('cue_id')}' end_edit_frame {ef_end} must exceed start edit_frame {ef}"
+                    )
+                item["end_clip_id"] = end_cid
                 item["end_edit_frame"] = ef_end
                 item["end_time_sec"] = t_end
                 item["end_sample_index"] = samp_end

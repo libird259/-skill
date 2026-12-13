@@ -58,6 +58,8 @@ def configure_cycles_optix(
     allow_cpu_preview: bool = False,
     preview: bool = False,
     preserve_samples: bool = False,
+    world_color: tuple[float, float, float, float] | list[float] | None = None,
+    world_strength: float | None = None,
 ) -> dict:
     if bpy is None:
         raise RuntimeError("configure_cycles_optix requires Blender (`bpy`)")
@@ -116,13 +118,17 @@ def configure_cycles_optix(
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGB"
     scene.render.image_settings.color_depth = "8"
+    scene.render.image_settings.compression = 0
 
     # Dark Obsidian World (very low ambient so key/rim/strip lights and screens sculpt form)
     scene.world.use_nodes = True
     bg = scene.world.node_tree.nodes.get("Background")
     if bg:
-        bg.inputs[0].default_value = (0.008, 0.010, 0.014, 1.0)
-        bg.inputs[1].default_value = 0.10
+        wc = tuple(world_color) if world_color is not None else (0.008, 0.010, 0.014, 1.0)
+        if len(wc) == 3:
+            wc = (wc[0], wc[1], wc[2], 1.0)
+        bg.inputs[0].default_value = wc
+        bg.inputs[1].default_value = float(world_strength) if world_strength is not None else 0.10
 
     return {
         "backend": active_backend,
@@ -571,6 +577,22 @@ def build_obsidian_studio(scene, studio_spec: dict) -> dict:
     ))
     neg.visible_camera = False
 
+    extra_lights = []
+    for idx_xl, xl in enumerate(studio_spec.get("extra_lights") or []):
+        lname = str(xl.get("name") or f"Studio_ExtraLight_{idx_xl}")
+        extra_lights.append(
+            add_area(
+                lname,
+                xl["location"],
+                xl["target"],
+                float(xl.get("size_x", 0.25)),
+                float(xl.get("size_y", 0.25)),
+                float(xl.get("watts", 0.5)),
+                tuple(xl.get("color", [1.0, 0.98, 0.96])),
+                float(xl.get("spread_deg", 85.0)),
+            )
+        )
+
     return {
         "floor": floor,
         "key_light": key_light,
@@ -578,6 +600,7 @@ def build_obsidian_studio(scene, studio_spec: dict) -> dict:
         "fill_light": fill_light,
         "sweep_light": sweep_light,
         "negative_fill": neg,
+        "extra_lights": extra_lights,
     }
 
 
@@ -610,17 +633,17 @@ def setup_compositor_outputs(scene, out_dir: Path) -> None:
     out_beauty.format.file_format = "OPEN_EXR"
     out_beauty.format.color_mode = "RGBA"
     out_beauty.format.color_depth = "16"
-    out_beauty.format.exr_codec = "ZIP"
+    out_beauty.format.exr_codec = "ZIPS"
     out_beauty.file_slots[0].path = "beauty_####"
     nt.links.new(rl.outputs["Image"], out_beauty.inputs[0])
 
-    # 2. Cryptomatte EXR (STRICT 32-bit FULL FLOAT, ZIP lossless, Object + Asset!)
+    # 2. Cryptomatte EXR (STRICT 32-bit FULL FLOAT, ZIPS single-scanline lossless, Object + Asset!)
     out_crypto = nt.nodes.new("CompositorNodeOutputFile")
     out_crypto.name = "EXR_Crypto32_Output"
     out_crypto.base_path = str(crypto_dir.resolve())
     out_crypto.format.file_format = "OPEN_EXR_MULTILAYER"
     out_crypto.format.color_depth = "32"
-    out_crypto.format.exr_codec = "ZIP"
+    out_crypto.format.exr_codec = "ZIPS"
     out_crypto.file_slots.clear()
 
     crypto_passes = [

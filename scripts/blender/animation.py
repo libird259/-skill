@@ -151,7 +151,7 @@ def eval_cinematic_breath(u: float) -> float:
         return 0.0
     if u >= 1.0:
         return 1.0
-    cos_ease = 0.5 - 0.5 * math.cos(math.PI * u)
+    cos_ease = 0.5 - 0.5 * math.cos(math.pi * u)
     return max(0.0, min(1.0, 0.5 * cos_ease + 0.5 * _smootherstep(u)))
 
 
@@ -461,6 +461,10 @@ def setup_camera_and_dof(scene, shot: dict) -> tuple[bpy.types.Object, bpy.types
     pad_pre = shot["motion_pad_before"]
     pad_post = shot["motion_pad_after"]
     dur = max(1, bf_end - bf_start)
+    m_start_bf = bf_start + int(cam_spec.get("motion_start_local_frame", 0))
+    m_end_bf = bf_start + int(cam_spec.get("motion_end_local_frame", dur))
+    if m_end_bf <= m_start_bf:
+        m_end_bf = m_start_bf
 
     # Sample densely (every frame + padding outside [1..N]) so sub-frame shutter evaluation is exact!
     dynamic_lens = (
@@ -469,7 +473,14 @@ def setup_camera_and_dof(scene, shot: dict) -> tuple[bpy.types.Object, bpy.types
         or "lens_start" in cam_spec
     )
     for bf in range(bf_start - pad_pre, bf_end + pad_post + 1):
-        u = (bf - bf_start) / dur
+        if m_end_bf == m_start_bf:
+            u = 0.0
+        elif m_start_bf > bf_start and bf <= m_start_bf:
+            u = 0.0
+        elif m_end_bf < bf_end and bf >= m_end_bf:
+            u = 1.0
+        else:
+            u = (bf - m_start_bf) / max(1, m_end_bf - m_start_bf)
         pos_xyz, tgt_xyz, lens_mm = eval_3d_camera_pose(cam_spec, u)
         motion_obj.location = Vector(pos_xyz)
         motion_obj.keyframe_insert(data_path="location", frame=bf)
@@ -593,7 +604,12 @@ def animate_product_kinematics(instances_by_id: dict[str, dict], shot: dict, fps
     for iid, inst in instances_by_id.items():
         kin = inst["spec"].get("kinematics", {})
         inst_events = [e for e in events if e["instance_id"] == iid]
-        telemetry[iid] = {"button_frames": {}, "rotor_rad_per_sec": {}}
+        telemetry[iid] = {
+            "button_frames": {},
+            "rotor_rad_per_sec": {},
+            "button_depth_mm_by_bframe": {},
+            "omega_by_bframe": {},
+        }
 
         # 1. Tactile Button Press -> Bottom -> Rebound along physical axis
         btn_obj = inst.get("button")
@@ -628,6 +644,8 @@ def animate_product_kinematics(instances_by_id: dict[str, dict], shot: dict, fps
                         depth = 1.0 - _smootherstep((bf - f_hold_end) / max(1, f_rebound_end - f_hold_end))
                     else:
                         depth = 0.0
+                    if bf_start <= bf <= bf_end:
+                        telemetry[iid]["button_depth_mm_by_bframe"][str(bf)] = round(travel * depth * 1000.0, 4)
                     btn_obj.location = base_loc + axis * (travel * depth)
                     btn_obj.keyframe_insert(data_path="location", frame=bf)
 
@@ -639,7 +657,12 @@ def animate_product_kinematics(instances_by_id: dict[str, dict], shot: dict, fps
         if piv:
             rotor_evs = sorted([e for e in inst_events if e["role"] == "rotor"], key=lambda x: x["blender_frame"])
             # Default speed profile (rad/s) — illustrative rotational motion unless tachometer-measured
-            base_omega = float(kin.get("initial_rad_per_sec", 12.0))
+            base_omega = float(
+                inst.get(
+                    "initial_rad_per_sec",
+                    kin.get("initial_rad_per_sec", kin.get("rotor_base_rad_per_sec", 12.0)),
+                )
+            )
 
             def omega_at(bf_val: float) -> float:
                 w = base_omega
@@ -679,8 +702,11 @@ def animate_product_kinematics(instances_by_id: dict[str, dict], shot: dict, fps
             for bf in range(bf_start - pad_pre, bf_end + pad_post + 1):
                 spin_empty.rotation_euler = (0.0, 0.0, angle)
                 spin_empty.keyframe_insert(data_path="rotation_euler", index=2, frame=bf)
+                omega_now = round(omega_at(bf), 2)
+                if bf_start <= bf <= bf_end:
+                    telemetry[iid]["omega_by_bframe"][str(bf)] = omega_now
                 if bf in (bf_start, (bf_start + bf_end) // 2, bf_end):
-                    telemetry[iid]["rotor_rad_per_sec"][f"local_{bf - 1}"] = round(omega_at(bf), 2)
+                    telemetry[iid]["rotor_rad_per_sec"][f"local_{bf - 1}"] = omega_now
                 for sub in range(substeps):
                     angle += omega_at(bf + sub / substeps) * (dt / substeps)
 

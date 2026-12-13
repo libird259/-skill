@@ -28,8 +28,10 @@ Commands:
 from __future__ import annotations
 from pathlib import Path
 import argparse
+import concurrent.futures
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -37,6 +39,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -455,6 +458,7 @@ def run_render(
     variant: str,
     batch_size: int,
     allow_cpu_preview: bool = False,
+    workers: int = 1,
 ) -> None:
     shots = select_shots(plan, shot_id)
     shots_3d = [s for s in shots if s.get("is_3d", s.get("kind") in plan_mod.HARDWARE_SHOT_KINDS)]
@@ -506,10 +510,14 @@ def run_render(
             print(f"[render] All {len(requested_bframes)} frames already up-to-date for {shot['id']} ({variant})")
             continue
 
+        eff_batch_size = batch_size
+        if workers > 1 and len(pending) > 1:
+            eff_batch_size = min(batch_size, max(1, math.ceil(len(pending) / workers)))
+
         batches: list[list[int]] = []
         cur: list[int] = []
         for bf in pending:
-            if cur and (bf != cur[-1] + 1 or len(cur) >= batch_size):
+            if cur and (bf != cur[-1] + 1 or len(cur) >= eff_batch_size):
                 batches.append(cur)
                 cur = [bf]
             else:
@@ -538,7 +546,10 @@ def run_render(
                 "batches": [],
             }
 
-        for bi, batch in enumerate(batches, start=1):
+        metrics_lock = threading.Lock()
+        blend_already_exists = (shot_dir / f"{shot['id']}.blend").exists()
+
+        def _run_batch(bi: int, batch: list[int]) -> None:
             bf_start, bf_end = batch[0], batch[-1]
             t0 = time.perf_counter()
             vram_before = poll_peak_vram_mib()
@@ -559,8 +570,11 @@ def run_render(
                 cmd.append("--preview")
             if allow_cpu_preview:
                 cmd.append("--allow-cpu-preview")
+            if bi > 1 and (workers > 1 or blend_already_exists):
+                cmd.append("--no-save-blend")
             mode_tag = " [preview]" if preview else ""
-            print(f"[render] {shot['id']} ({variant}){mode_tag} batch {bi}/{len(batches)}: Blender frames [{bf_start}..{bf_end}] @ {samples} spp...")
+            with metrics_lock:
+                print(f"[render] {shot['id']} ({variant}){mode_tag} batch {bi}/{len(batches)}: Blender frames [{bf_start}..{bf_end}] @ {samples} spp...")
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
             peak_vram = vram_before or 0
             log_lines = []
@@ -572,7 +586,8 @@ def run_render(
                     if v and v > peak_vram:
                         peak_vram = v
                 if line.startswith("[studio]") or line.startswith("[cycles]") or "Error" in line or "Traceback" in line:
-                    print(" ", line.rstrip())
+                    with metrics_lock:
+                        print(" ", line.rstrip())
             rc = proc.wait()
             elapsed = round(time.perf_counter() - t0, 2)
             (shot_dir / f"blender_batch_{bf_start:04d}_{bf_end:04d}.log").write_text("".join(log_lines), encoding="utf-8")
@@ -584,16 +599,28 @@ def run_render(
                 raise RuntimeError(f"Render incomplete! Missing frames after Blender exit: {missing[:10]}")
 
             n_frames = len(batch)
-            metrics["batches"].append({
-                "blender_frames": [bf_start, bf_end],
-                "count": n_frames,
-                "elapsed_sec": elapsed,
-                "sec_per_frame": round(elapsed / n_frames, 3),
-                "peak_vram_mib_sampled": peak_vram or None,
-            })
-            metrics["disk_bytes"] = sum(f.stat().st_size for f in shot_dir.rglob("*") if f.is_file())
-            metrics_file.write_text(json.dumps(metrics, indent=2, ensure_ascii=False), encoding="utf-8")
-            print(f"[render] Batch {bi}/{len(batches)} done: {n_frames} frames in {elapsed}s ({elapsed/n_frames:.2f}s/f) | sampled VRAM={peak_vram} MiB")
+            with metrics_lock:
+                metrics["batches"].append({
+                    "blender_frames": [bf_start, bf_end],
+                    "count": n_frames,
+                    "elapsed_sec": elapsed,
+                    "sec_per_frame": round(elapsed / n_frames, 3),
+                    "peak_vram_mib_sampled": peak_vram or None,
+                })
+                metrics["disk_bytes"] = sum(f.stat().st_size for f in shot_dir.rglob("*") if f.is_file())
+                metrics_file.write_text(json.dumps(metrics, indent=2, ensure_ascii=False), encoding="utf-8")
+                print(f"[render] Batch {bi}/{len(batches)} done: {n_frames} frames in {elapsed}s ({elapsed/n_frames:.2f}s/f) | sampled VRAM={peak_vram} MiB")
+
+        if workers > 1 and len(batches) > 1:
+            n_workers = min(workers, len(batches))
+            print(f"[render] Launching {n_workers} parallel Blender OptiX workers across {len(batches)} batches...")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as pool:
+                futs = [pool.submit(_run_batch, bi, batch) for bi, batch in enumerate(batches, start=1)]
+                for fut in concurrent.futures.as_completed(futs):
+                    fut.result()
+        else:
+            for bi, batch in enumerate(batches, start=1):
+                _run_batch(bi, batch)
 
 
 def run_encode(plan: dict, out_dir: Path, shot_id: str | None, variant: str, preview: bool, start_local: int | None = None, end_local: int | None = None) -> list[Path]:
@@ -976,6 +1003,7 @@ def main() -> None:
     ap.add_argument("--allow-cpu-preview", action="store_true")
     ap.add_argument("--variant", type=str, default="default", choices=["default", "fixed_light", "screen_off"])
     ap.add_argument("--batch-size", type=int, default=45)
+    ap.add_argument("--workers", type=int, default=1, help="Parallel Blender worker processes for multi-batch GPU saturation (default: 1)")
     ap.add_argument("--export-out", type=Path, default=None, help="Output folder for export-workbench / export-jianying")
     ap.add_argument("--draft-name", type=str, default=None, help="Draft name for export-jianying")
     ap.add_argument("--install-draft", action="store_true", help="Install JianYing draft into local JianYingPro root")
@@ -985,6 +1013,8 @@ def main() -> None:
             ap.error("samples must be an integer >= 1")
         if args.batch_size < 1:
             ap.error("--batch-size must be an integer >= 1")
+        if args.workers < 1:
+            ap.error("--workers must be an integer >= 1")
 
     if args.command == "check":
         rep = detect_toolchain.collect_report(include_blender=(args.track != "software"), track=args.track)
@@ -1025,7 +1055,7 @@ def main() -> None:
         run_capture(p, out_dir, args.shot)
     elif args.command == "render":
         p = load_plan(args.project, out_dir)
-        run_render(p, out_dir, args.shot, args.start, args.end, args.samples, args.preview, args.variant, args.batch_size, args.allow_cpu_preview)
+        run_render(p, out_dir, args.shot, args.start, args.end, args.samples, args.preview, args.variant, args.batch_size, args.allow_cpu_preview, workers=args.workers)
     elif args.command == "encode":
         p = load_plan(args.project, out_dir, recompile=False)
         run_encode(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
@@ -1063,7 +1093,7 @@ def main() -> None:
     elif args.command == "build":
         p = load_plan(args.project, out_dir)
         run_capture(p, out_dir, args.shot)
-        run_render(p, out_dir, args.shot, args.start, args.end, args.samples, args.preview, args.variant, args.batch_size, args.allow_cpu_preview)
+        run_render(p, out_dir, args.shot, args.start, args.end, args.samples, args.preview, args.variant, args.batch_size, args.allow_cpu_preview, workers=args.workers)
         run_encode(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
         run_verify(p, out_dir, args.shot, args.variant, args.preview, args.start, args.end)
     elif args.command == "export-workbench":

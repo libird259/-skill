@@ -162,7 +162,37 @@ def synth_wireless_sync_confirm(sr: int) -> np.ndarray:
     return out
 
 
-def synth_rotor_airflow(sr: int, duration_sec: float, rng: np.random.Generator, high_gear: bool = False) -> np.ndarray:
+def synth_room_ambience(sr: int, duration_sec: float, rng: np.random.Generator) -> np.ndarray:
+    """Subtle low-frequency acoustic studio air floor (< 400 Hz) with zero-click fade-in and tail taper."""
+    n = max(int(round(sr * duration_sec)), 1)
+    t = np.arange(n, dtype=np.float64) / sr
+    warm = fft_bandpass(rng.standard_normal(n), sr, 60.0, 380.0, tilt_db_per_oct=-6.0)
+    warm /= max(float(np.max(np.abs(warm))), 1e-9)
+    fade_in_sec = min(0.10, duration_sec * 0.25)
+    fade_out_sec = min(0.14, duration_sec * 0.25)
+    fin = np.where(t < fade_in_sec, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / max(fade_in_sec, 1e-4), 0.0, 1.0))), 1.0)
+    tail_silent = min(0.03, duration_sec * 0.1)
+    f_end = max(0.0, duration_sec - tail_silent)
+    f_start = max(0.0, f_end - fade_out_sec)
+    fout = np.where(
+        t >= f_end,
+        0.0,
+        np.where(t >= f_start, 0.5 * (1.0 + np.cos(math.pi * np.clip((t - f_start) / max(f_end - f_start, 1e-4), 0.0, 1.0))), 1.0),
+    )
+    out = warm * fin * fout
+    out /= max(float(np.max(np.abs(out))), 1e-9)
+    return out
+
+
+def synth_rotor_airflow(
+    sr: int,
+    duration_sec: float,
+    rng: np.random.Generator,
+    high_gear: bool = False,
+    *,
+    initial_level: float | None = None,
+    fade_out_sec: float | None = None,
+) -> np.ndarray:
     """Realistic miniature desktop fan blade airflow spin-up synced to rotor acceleration.
 
     Avoids harsh 1.5-4.5 kHz radio-static hiss by sculpting warm low-mid air movement
@@ -181,11 +211,11 @@ def synth_rotor_airflow(sr: int, duration_sec: float, rng: np.random.Generator, 
         air_warm /= max(float(np.max(np.abs(air_warm))), 1e-9)
         air_lift /= max(float(np.max(np.abs(air_lift))), 1e-9)
 
-        # Smooth cosine onset from exact 0.0 (eliminates step-edge click at f410)
+        # Smooth cosine onset from exact 0.0 (eliminates step-edge click)
         fade_in_sec = 0.065
         fade_in = np.where(t < fade_in_sec, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / fade_in_sec, 0.0, 1.0))), 1.0)
 
-        # Acceleration surge: peaks warmly around +0.36s (f410..f432) then recedes cleanly ahead of BGM fade (7.58s)
+        # Acceleration surge: peaks warmly around +0.36s then recedes cleanly ahead of tail
         ramp_sec = min(0.34, duration_sec * 0.35)
         u = np.clip(t / max(ramp_sec, 1e-4), 0.0, 1.0)
         rise = 1.0 - (1.0 - u) ** 3
@@ -198,9 +228,9 @@ def synth_rotor_airflow(sr: int, duration_sec: float, rng: np.random.Generator, 
         mod_phase = 2.0 * math.pi * np.cumsum(mod_freq) / sr
         flutter = 1.0 + 0.09 * np.sin(mod_phase)
 
-        # Smooth fade-out completing cleanly at duration_sec - 0.10s (7.90s) so tail never outlives BGM!
+        # Smooth fade-out completing cleanly at duration_sec - silent_margin
         silent_margin = min(0.10, duration_sec * 0.12)
-        tail_fade = min(0.46, max(0.18, duration_sec - ramp_sec - silent_margin))
+        tail_fade = float(fade_out_sec) if fade_out_sec is not None else min(0.46, max(0.18, duration_sec - ramp_sec - silent_margin))
         fade_start = max(0.0, duration_sec - silent_margin - tail_fade)
         fade_end = max(fade_start + 1e-4, duration_sec - silent_margin)
         fade_out = np.where(
@@ -218,16 +248,17 @@ def synth_rotor_airflow(sr: int, duration_sec: float, rng: np.random.Generator, 
         bphase = 2.0 * math.pi * np.cumsum(bfreq) / sr
         blade_hum = (0.78 * np.sin(bphase) + 0.22 * np.sin(2.0 * bphase)) * (0.35 + 0.65 * lift_env)
 
-        out = (0.62 * air_warm * (0.25 + 0.75 * rise) + 0.44 * air_lift * lift_env + 0.22 * blade_hum) * flutter * fade_in * fade_out
+        lvl0 = float(initial_level) if initial_level is not None else 0.25
+        out = (0.62 * air_warm * (lvl0 + (1.0 - lvl0) * rise) + 0.44 * air_lift * lift_env + 0.22 * blade_hum) * flutter * fade_in * fade_out
         out /= max(float(np.max(np.abs(out))), 1e-9)
         return out
 
-    # Low-gear G2 airflow (macro_press, unchanged clean tone with zero-start fade-in)
+    # Low-gear G2 airflow
     air = fft_bandpass(raw, sr, 200.0, 1100.0, tilt_db_per_oct=-5.5)
     ramp_sec = min(0.42, duration_sec * 0.35)
     f_lo, f_hi = 6.0, 15.0
     flutter_depth = 0.08
-    tail_fade = min(0.16, duration_sec * 0.15)
+    tail_fade = float(fade_out_sec) if fade_out_sec is not None else min(0.16, duration_sec * 0.15)
     air /= max(float(np.max(np.abs(air))), 1e-9)
 
     fade_in = np.where(t < 0.04, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / 0.04, 0.0, 1.0))), 1.0)
@@ -244,7 +275,8 @@ def synth_rotor_airflow(sr: int, duration_sec: float, rng: np.random.Generator, 
         1.0,
     )
 
-    out = air * (0.12 + 0.88 * rise) * flutter * fade_in * fade_out
+    lvl0 = float(initial_level) if initial_level is not None else 0.12
+    out = air * (lvl0 + (1.0 - lvl0) * rise) * flutter * fade_in * fade_out
     out /= max(float(np.max(np.abs(out))), 1e-9)
     return out
 
@@ -422,35 +454,39 @@ def mix_edit_audio(plan: dict, out_dir: Path, bgm_override: Path | None = None) 
         print(f"      master_mix: LUFS={manifest['stems']['master_mix']['integrated_lufs']} | peak={manifest['stems']['master_mix']['true_peak_dbfs']} dBFS")
         return manifest
 
-    bgm_cfg = audio_cfg["bgm"]
-    bgm_path = bgm_override.resolve() if bgm_override else Path(bgm_cfg["resolved_path"])
-    if not bgm_path.exists():
-        raise FileNotFoundError(
-            f"[ASSET DIAGNOSTIC] External BGM audio file not found: {bgm_path}\n"
-            f"  - Repo-bundled assets (CAD GLBs, OLED/Phone UI, HTML overlays, copy/specs) are under examples/fan/.\n"
-            f"  - The music track '{bgm_cfg.get('source_path')}' is a local-machine external soundtrack not committed to git.\n"
-            f"  - Fix: pass your own BGM via `--bgm <path/to/music.mp3>` or update `edit.audio.bgm.source_path` in film.json."
-        )
+    bgm_cfg = audio_cfg.get("bgm", {})
+    if audio_mode == "foley_only":
+        stem_bgm = np.zeros((total_samples, 2), dtype=np.float64)
+        bgm_path = None
+    else:
+        bgm_path = bgm_override.resolve() if bgm_override else Path(bgm_cfg["resolved_path"])
+        if not bgm_path.exists():
+            raise FileNotFoundError(
+                f"[ASSET DIAGNOSTIC] External BGM audio file not found: {bgm_path}\n"
+                f"  - Repo-bundled assets (CAD GLBs, OLED/Phone UI, HTML overlays, copy/specs) are under examples/fan/.\n"
+                f"  - The music track '{bgm_cfg.get('source_path')}' is a local-machine external soundtrack not committed to git.\n"
+                f"  - Fix: pass your own BGM via `--bgm <path/to/music.mp3>` or update `edit.audio.bgm.source_path` in film.json."
+            )
 
-    # 1. Decode BGM bed from exact offset, apply fade-in/out + smooth anchor-locked ducking
-    bgm_raw = decode_bgm_stereo(ffmpeg, bgm_path, float(bgm_cfg.get("offset_sec", 0.0)), total_samples, sr)
-    # Calibrate RMS of the active groove so gain_db behaves predictably across any track
-    bgm_gain = db_to_lin(float(bgm_cfg.get("gain_db", -5.5)))
-    bgm = bgm_raw * bgm_gain
+        # 1. Decode BGM bed from exact offset, apply fade-in/out + smooth anchor-locked ducking
+        bgm_raw = decode_bgm_stereo(ffmpeg, bgm_path, float(bgm_cfg.get("offset_sec", 0.0)), total_samples, sr)
+        # Calibrate RMS of the active groove so gain_db behaves predictably across any track
+        bgm_gain = db_to_lin(float(bgm_cfg.get("gain_db", -5.5)))
+        bgm = bgm_raw * bgm_gain
 
-    t = np.arange(total_samples, dtype=np.float64) / sr
-    fin = float(bgm_cfg.get("fade_in_sec", 0.16))
-    fout = float(bgm_cfg.get("fade_out_sec", 0.40))
-    if fin > 0:
-        f_env_in = np.where(t < fin, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / fin, 0.0, 1.0))), 1.0)
-        bgm *= f_env_in[:, None]
-    if fout > 0:
-        f_start = max(0.0, total_sec - fout)
-        f_env_out = np.where(t >= f_start, 0.5 * (1.0 + np.cos(math.pi * np.clip((t - f_start) / fout, 0.0, 1.0))), 1.0)
-        bgm *= f_env_out[:, None]
+        t = np.arange(total_samples, dtype=np.float64) / sr
+        fin = float(bgm_cfg.get("fade_in_sec", 0.16))
+        fout = float(bgm_cfg.get("fade_out_sec", 0.40))
+        if fin > 0:
+            f_env_in = np.where(t < fin, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / fin, 0.0, 1.0))), 1.0)
+            bgm *= f_env_in[:, None]
+        if fout > 0:
+            f_start = max(0.0, total_sec - fout)
+            f_env_out = np.where(t >= f_start, 0.5 * (1.0 + np.cos(math.pi * np.clip((t - f_start) / fout, 0.0, 1.0))), 1.0)
+            bgm *= f_env_out[:, None]
 
-    duck_env = build_duck_envelope(total_samples, sr, bgm_cfg.get("duck_windows", []))
-    stem_bgm = bgm * duck_env[:, None]
+        duck_env = build_duck_envelope(total_samples, sr, bgm_cfg.get("duck_windows", []))
+        stem_bgm = bgm * duck_env[:, None]
 
     # 2. Synthesize & place all frame-anchored Foley cues starting from exact same sample 0
     rng = np.random.default_rng(20260301)
@@ -478,7 +514,18 @@ def mix_edit_audio(plan: dict, out_dir: Path, bgm_override: Path | None = None) 
         elif kind in ("rotor_airflow_g2", "rotor_airflow_g3"):
             end_samp = int(cue.get("end_sample_index", total_samples))
             dur = max(0.05, (end_samp - start_samp) / sr)
-            mono = synth_rotor_airflow(sr, dur, rng, high_gear=(kind == "rotor_airflow_g3"))
+            mono = synth_rotor_airflow(
+                sr,
+                dur,
+                rng,
+                high_gear=(kind == "rotor_airflow_g3"),
+                initial_level=cue.get("initial_level"),
+                fade_out_sec=cue.get("fade_out_sec"),
+            )
+        elif kind == "room_ambience":
+            end_samp = int(cue.get("end_sample_index", total_samples))
+            dur = max(0.05, (end_samp - start_samp) / sr)
+            mono = synth_room_ambience(sr, dur, rng)
         else:
             raise ValueError(f"Unknown foley cue kind '{kind}'")
 
@@ -541,14 +588,15 @@ def mix_edit_audio(plan: dict, out_dir: Path, bgm_override: Path | None = None) 
 
     manifest = {
         "schema_version": "3.0",
+        "audio_mode": audio_mode,
         "edit_cache_key": ed["edit_cache_key"],
         "sample_rate": sr,
         "fps": fps,
         "total_frames": int(ed["total_frames"]),
         "total_samples": total_samples,
         "total_duration_sec": round(total_sec, 6),
-        "bgm_source": str(bgm_path),
-        "bgm_offset_sec": float(bgm_cfg.get("offset_sec", 0.0)),
+        "bgm_source": str(bgm_path) if bgm_path else None,
+        "bgm_offset_sec": float(bgm_cfg.get("offset_sec", 0.0)) if bgm_path else 0.0,
         "stems": {
             "stem_bgm": {
                 "path": str(bgm_wav),

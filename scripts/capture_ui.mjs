@@ -72,6 +72,7 @@ window.__CAPTURE_CONFIG__ = ${JSON.stringify({
   events: instanceId ? (shot.events || []).filter(e => e.instance_id === instanceId) : (shot.events || []),
   allEvents: shot.events || [],
   instanceId,
+  initialState: (ub && ub.initial_state) ? ub.initial_state : null,
   shotId,
   camera: shot.camera || {},
 })};

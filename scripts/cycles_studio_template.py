@@ -39,6 +39,7 @@ def main() -> None:
     ap.add_argument("--frame-end", type=int, required=True)
     ap.add_argument("--preview", action="store_true", help="Fast low-sample, low-bounce preview render (max(8, samples // 4), bounces=3, adaptive_threshold=0.05)")
     ap.add_argument("--allow-cpu-preview", action="store_true")
+    ap.add_argument("--no-save-blend", action="store_true", help="Skip saving editable .blend file (for secondary parallel workers)")
     args = ap.parse_args(argv)
 
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
@@ -74,6 +75,8 @@ def main() -> None:
         allow_cpu_preview=args.allow_cpu_preview,
         preview=args.preview,
         preserve_samples=preserve_samples,
+        world_color=shot["studio"].get("world_color"),
+        world_strength=shot["studio"].get("world_strength"),
     )
     cs = device_info["cycles_settings"]
     print(
@@ -102,7 +105,7 @@ def main() -> None:
             if not first_png.exists():
                 raise FileNotFoundError(f"Missing captured UI sequence frame: {first_png}")
 
-        instances[iid] = studio_mod.load_product_instance(
+        inst_obj = studio_mod.load_product_instance(
             instance_id=iid,
             product_entry=plan["products"][pid],
             project_root=project_root,
@@ -113,6 +116,9 @@ def main() -> None:
             location_m=tuple(inst_spec.get("location_m", [0.0, 0.0, 0.0])),
             rotation_deg=tuple(inst_spec.get("rotation_deg", [0.0, 0.0, 0.0])),
         )
+        if inst_spec.get("initial_rad_per_sec") is not None:
+            inst_obj["initial_rad_per_sec"] = float(inst_spec["initial_rad_per_sec"])
+        instances[iid] = inst_obj
 
     cam, focus_empty = anim_mod.setup_camera_and_dof(scene, shot)
     anim_mod.animate_sweep_light(studio_objs["sweep_light"], shot, fixed_light=(args.variant == "fixed_light"))
@@ -123,14 +129,15 @@ def main() -> None:
     scene.frame_end = shot["blender_frame_end"]
     scene.frame_set(args.frame_start)
 
-    # Save editable, relocatable .blend file (relative paths preserved!)
-    blend_path = out_dir / f"{shot['id']}.blend"
-    bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
-    try:
-        bpy.ops.file.make_paths_relative()
-        bpy.ops.wm.save_mainfile()
-    except Exception as exc:
-        print(f"[studio] Warning: make_paths_relative note: {exc}")
+    if not args.no_save_blend:
+        # Save editable, relocatable .blend file (relative paths preserved!)
+        blend_path = out_dir / f"{shot['id']}.blend"
+        bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+        try:
+            bpy.ops.file.make_paths_relative()
+            bpy.ops.wm.save_mainfile()
+        except Exception as exc:
+            print(f"[studio] Warning: make_paths_relative note: {exc}")
 
     # Render requested Blender frame range cleanly frame-by-frame with explicit per-frame metadata!
     for bf in range(args.frame_start, args.frame_end + 1):
@@ -141,9 +148,32 @@ def main() -> None:
 
         # Record exact camera matrix, focus distance & projected display bounds per frame
         proj = {}
+        observed_state = {}
         for iid, inst in instances.items():
             if inst.get("display"):
                 proj[iid] = project_bbox_corners(scene, cam, inst["display"], width, height)
+            it = kin_telemetry.get(iid, {})
+            obs = {}
+            bkey = str(bf)
+            if bkey in it.get("button_depth_mm_by_bframe", {}):
+                obs["button_depth_mm"] = it["button_depth_mm_by_bframe"][bkey]
+            if bkey in it.get("omega_by_bframe", {}):
+                obs["rotor_rad_per_sec"] = it["omega_by_bframe"][bkey]
+            ub = ui_by_inst.get(iid)
+            if ub:
+                ui_idx = max(1, min(int(ub["capture_frames"]), int(bf + int(ub.get("blender_frame_offset", 0)))))
+                obs["ui_frame_index"] = ui_idx
+            if obs:
+                observed_state[iid] = obs
+
+        # Compact per-frame metadata (keep full curves out of redundant frame dicts? preserve backward compatibility)
+        telemetry_summary = {
+            iid: {
+                "button_frames": v.get("button_frames", {}),
+                "rotor_rad_per_sec": v.get("rotor_rad_per_sec", {}),
+            }
+            for iid, v in kin_telemetry.items()
+        }
 
         meta = {
             "shot_id": shot["id"],
@@ -157,7 +187,8 @@ def main() -> None:
             "focus_target": [round(float(v), 5) for v in focus_empty.location],
             "sweep_light_location": [round(float(v), 5) for v in studio_objs["sweep_light"].location],
             "display_projections_px": proj,
-            "kinematics": kin_telemetry,
+            "observed_state": observed_state,
+            "kinematics": telemetry_summary,
         }
         (frames_dir / f"frame_{bf:04d}.meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 

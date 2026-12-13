@@ -721,7 +721,12 @@ def run_qa(
         lufs = loud.get("integrated_lufs")
         tp = loud.get("true_peak_dbfs")
         audio_mode = ed.get("audio", {}).get("mode", "bgm_foley")
-        lufs_lo, lufs_hi = (-34.0, -6.0) if audio_mode == "passthrough" else (-24.0, -9.0)
+        if audio_mode == "foley_only":
+            lufs_lo, lufs_hi = (-40.0, -6.0)
+        elif audio_mode == "passthrough":
+            lufs_lo, lufs_hi = (-34.0, -6.0)
+        else:
+            lufs_lo, lufs_hi = (-24.0, -9.0)
         tp_ceil = -0.5 if audio_mode == "passthrough" else -1.0
         if lufs is None or not (lufs_lo <= lufs <= lufs_hi):
             a_errs.append(f"integrated LUFS {lufs} outside [{lufs_lo}, {lufs_hi}]")
@@ -755,11 +760,11 @@ def run_qa(
             mix_samples = decode_audio_stereo(ffmpeg, master_wav, sr=sr)
         return mix_samples
 
-    # Gate 4: BGM / Master track identity & alignment (adaptive window + passthrough support)
+    # Gate 4: BGM / Master track identity & alignment (adaptive window + passthrough / foley_only support)
     audio_mode = ed.get("audio", {}).get("mode", "bgm_foley")
-    if audio_mode == "passthrough":
+    if audio_mode in ("passthrough", "foley_only"):
         if master_st is None or not master_wav.exists():
-            add_gate("bgm_track_identity_and_alignment", "MISSING_EVIDENCE", "Need both master_mp4 and master_mix.wav in passthrough mode", {})
+            add_gate("bgm_track_identity_and_alignment", "MISSING_EVIDENCE", f"Need both master_mp4 and master_mix.wav in {audio_mode} mode", {})
         else:
             mw_ref = read_master_mix()
             ds = 4
@@ -769,14 +774,14 @@ def run_qa(
             lag_mp_ms = round(lag_mp / (sr / ds) * 1000.0, 2)
             b_errs = []
             if corr_mp < 0.90:
-                b_errs.append(f"passthrough master_mp4 vs master_mix.wav correlation too low ({corr_mp} < 0.90)")
+                b_errs.append(f"{audio_mode} master_mp4 vs master_mix.wav correlation too low ({corr_mp} < 0.90)")
             if abs(lag_mp_ms) > 16.7:
-                b_errs.append(f"passthrough audio lag {lag_mp_ms} ms exceeds 1 frame")
+                b_errs.append(f"{audio_mode} audio lag {lag_mp_ms} ms exceeds 1 frame")
             add_gate(
                 "bgm_track_identity_and_alignment",
                 "PASS" if not b_errs else "FAIL",
-                f"Passthrough audio identity & sync verified (master_mp4↔master_mix.wav r={corr_mp}, lag={lag_mp_ms}ms)." if not b_errs else "; ".join(b_errs),
-                {"audio_mode": "passthrough", "corr_master_vs_wav": corr_mp, "lag_ms": lag_mp_ms},
+                f"{audio_mode} audio identity & sync verified (master_mp4↔master_mix.wav r={corr_mp}, lag={lag_mp_ms}ms)." if not b_errs else "; ".join(b_errs),
+                {"audio_mode": audio_mode, "corr_master_vs_wav": corr_mp, "lag_ms": lag_mp_ms},
             )
     elif master_st is None or not stem_bgm_wav.exists():
         add_gate("bgm_track_identity_and_alignment", "MISSING_EVIDENCE", "Need both master_mp4 and stem_bgm.wav to verify BGM identity", {})
@@ -1018,12 +1023,12 @@ def run_qa(
         )
 
     # Gate 9: Tail Foley/Airflow vs Fading BGM Balance + Hash-Bound Human Listening Sign-Off
-    if audio_mode == "passthrough":
+    if audio_mode in ("passthrough", "foley_only"):
         add_gate(
             "tail_airflow_vs_bgm_balance",
             "PASS",
-            "Passthrough audio mode (no BGM bed fading over synthesized Foley); tail silence verified in Gate 7.",
-            {"audio_mode": "passthrough"},
+            f"{audio_mode} audio mode (no BGM bed fading over synthesized Foley); tail silence verified in Gate 7.",
+            {"audio_mode": audio_mode},
             required=True,
         )
     elif bgm_st is None or not stem_foley_wav.exists() or master_st is None:
