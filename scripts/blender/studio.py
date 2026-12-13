@@ -567,15 +567,68 @@ def build_obsidian_studio(scene, studio_spec: dict) -> dict:
     )
 
     # Negative fill flag on opposite side to preserve crisp dark contrast on chamfers
-    bpy.ops.mesh.primitive_plane_add(size=0.9, location=(-0.55, -0.35, 0.30))
+    nf_spec = studio_spec.get("negative_fill") or {}
+    nf_loc = tuple(nf_spec.get("location", (-0.55, -0.35, 0.30)))
+    nf_target = tuple(nf_spec.get("target", (0.0, 0.0, 0.08)))
+    nf_size = float(nf_spec.get("size", 0.9))
+    bpy.ops.mesh.primitive_plane_add(size=nf_size, location=nf_loc)
     neg = bpy.context.active_object
     neg.name = "Studio_NegativeFillFlag"
-    neg.rotation_euler = (Vector((0.0, 0.0, 0.08)) - neg.location).to_track_quat("-Z", "Y").to_euler()
+    neg.rotation_euler = (Vector(nf_target) - neg.location).to_track_quat("-Z", "Y").to_euler()
     neg.data.materials.append(build_pbr_material(
         "NegFillVelvet",
         {"material_class": "rubber", "base_color": [0.002, 0.002, 0.002], "metallic": 0.0, "roughness": 0.98},
     ))
     neg.visible_camera = False
+
+    # Optional architectural matte cyclorama backdrop behind +Y (smooth curve, zero horizon seam)
+    cyc_obj = None
+    cyc_spec = studio_spec.get("backdrop_cyc")
+    if isinstance(cyc_spec, dict):
+        y_start = float(cyc_spec.get("y_start", 0.28))
+        y_wall = float(cyc_spec.get("y_wall", 0.68))
+        z_top = float(cyc_spec.get("z_top", 0.95))
+        cyc_w = float(cyc_spec.get("width", 3.0))
+        arc_r = max(0.05, min(y_wall - y_start, z_top - 0.02))
+        y_arc0 = y_wall - arc_r
+        profile_yz: list[tuple[float, float]] = [(y_start, 0.0005)] if y_arc0 > y_start + 1e-4 else []
+        n_arc = 12
+        for ai in range(n_arc + 1):
+            ang = (0.5 * math.pi) * (ai / n_arc)
+            py = y_arc0 + arc_r * math.sin(ang)
+            pz = 0.0005 + arc_r * (1.0 - math.cos(ang))
+            profile_yz.append((py, pz))
+        if z_top > arc_r + 0.001:
+            profile_yz.append((y_wall, z_top))
+        hx = 0.5 * cyc_w
+        verts = []
+        faces = []
+        for py, pz in profile_yz:
+            verts.append((-hx, py, pz))
+            verts.append((hx, py, pz))
+        for ri in range(len(profile_yz) - 1):
+            b0 = ri * 2
+            faces.append((b0, b0 + 1, b0 + 3, b0 + 2))
+        cmesh = bpy.data.meshes.new("Studio_BackdropCycMesh")
+        cmesh.from_pydata(verts, [], faces)
+        cmesh.update()
+        for poly in cmesh.polygons:
+            poly.use_smooth = True
+        cyc_obj = bpy.data.objects.new("Studio_BackdropCyc", cmesh)
+        scene.collection.objects.link(cyc_obj)
+        cyc_obj.data.materials.append(build_pbr_material(
+            "StudioBackdropCycMat",
+            {
+                "material_class": "plastic_pla",
+                "base_color": cyc_spec.get("base_color", [0.016, 0.019, 0.028]),
+                "metallic": 0.0,
+                "roughness": float(cyc_spec.get("roughness", 0.78)),
+                "specular_ior_level": float(cyc_spec.get("specular_ior_level", 0.15)),
+                "coat_weight": float(cyc_spec.get("coat_weight", 0.0)),
+                "grain_scale": float(cyc_spec.get("grain_scale", 500.0)),
+                "grain_strength": float(cyc_spec.get("grain_strength", 0.015)),
+            },
+        ))
 
     extra_lights = []
     for idx_xl, xl in enumerate(studio_spec.get("extra_lights") or []):
@@ -600,6 +653,7 @@ def build_obsidian_studio(scene, studio_spec: dict) -> dict:
         "fill_light": fill_light,
         "sweep_light": sweep_light,
         "negative_fill": neg,
+        "backdrop_cyc": cyc_obj,
         "extra_lights": extra_lights,
     }
 

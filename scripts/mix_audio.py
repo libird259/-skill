@@ -191,29 +191,32 @@ def synth_rotor_airflow(
     high_gear: bool = False,
     *,
     initial_level: float | None = None,
+    fade_in_sec: float | None = None,
     fade_out_sec: float | None = None,
 ) -> np.ndarray:
     """Realistic miniature desktop fan blade airflow spin-up synced to rotor acceleration.
 
-    Avoids harsh 1.5-4.5 kHz radio-static hiss by sculpting warm low-mid air movement
-    (< 900 Hz with steep roll-off) + smooth dynamic blade-spin lift, starting smoothly
-    from zero (no step click) and receding before the BGM tail fade-out.
+    Avoids harsh 1.5-4.5 kHz radio-static hiss and pure synthetic sine tones by sculpting
+    warm low-mid aerodynamic air turbulence (< 1050 Hz) + smooth blade-pass flutter,
+    starting smoothly from zero (no step click) and receding before the BGM tail fade-out.
     """
     n = max(int(round(sr * duration_sec)), 1)
     t = np.arange(n, dtype=np.float64) / sr
     raw = rng.standard_normal(n)
 
     if high_gear:
-        # Warm velvet air core (110..680 Hz, steep -8.5 dB/oct tilt) + airy mid spin-up sweep (260..980 Hz)
-        # Zero broadband energy above ~1250 Hz so it NEVER sounds like radio static / hiss!
-        air_warm = fft_bandpass(raw, sr, 110.0, 680.0, tilt_db_per_oct=-8.5)
-        air_lift = fft_bandpass(rng.standard_normal(n), sr, 260.0, 960.0, tilt_db_per_oct=-7.5)
-        air_warm /= max(float(np.max(np.abs(air_warm))), 1e-9)
-        air_lift /= max(float(np.max(np.abs(air_lift))), 1e-9)
+        # Organic multi-band aerodynamic airflow (zero pure sine tones!)
+        air_duct = fft_bandpass(raw, sr, 85.0, 420.0, tilt_db_per_oct=-8.0)
+        air_rush = fft_bandpass(rng.standard_normal(n), sr, 240.0, 1020.0, tilt_db_per_oct=-7.2)
+        air_pulse = fft_bandpass(rng.standard_normal(n), sr, 130.0, 340.0, tilt_db_per_oct=-4.0)
+        air_duct /= max(float(np.max(np.abs(air_duct))), 1e-9)
+        air_rush /= max(float(np.max(np.abs(air_rush))), 1e-9)
+        air_pulse /= max(float(np.max(np.abs(air_pulse))), 1e-9)
 
         # Smooth cosine onset from exact 0.0 (eliminates step-edge click)
-        fade_in_sec = 0.065
-        fade_in = np.where(t < fade_in_sec, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / fade_in_sec, 0.0, 1.0))), 1.0)
+        eff_fade_in = float(fade_in_sec) if fade_in_sec is not None else 0.065
+        eff_fade_in = max(0.005, min(eff_fade_in, duration_sec * 0.45))
+        fade_in = np.where(t < eff_fade_in, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / eff_fade_in, 0.0, 1.0))), 1.0)
 
         # Acceleration surge: peaks warmly around +0.36s then recedes cleanly ahead of tail
         ramp_sec = min(0.34, duration_sec * 0.35)
@@ -223,10 +226,11 @@ def synth_rotor_airflow(
         # Lift envelope emphasizes the spin-up swoosh moment (+0.05..+0.55s) then softens smoothly
         lift_env = np.sin(math.pi * np.clip(t / min(0.68, duration_sec * 0.68), 0.0, 1.0)) ** 1.4
 
-        # Subtle organic 3-blade flutter (7 Hz -> 22 Hz)
+        # Subtle organic 3-blade turbulence flutter (7 Hz -> 22 Hz)
         mod_freq = 7.0 + 15.0 * rise
         mod_phase = 2.0 * math.pi * np.cumsum(mod_freq) / sr
         flutter = 1.0 + 0.09 * np.sin(mod_phase)
+        pulse_env = (0.35 + 0.65 * lift_env) * (0.65 + 0.35 * np.sin(mod_phase))
 
         # Smooth fade-out completing cleanly at duration_sec - silent_margin
         silent_margin = min(0.10, duration_sec * 0.12)
@@ -243,13 +247,12 @@ def synth_rotor_airflow(
             ),
         )
 
-        # Subtle warm aerodynamic blade-pass pitch glide (150 -> 285 Hz, soft sine-triangle blend)
-        bfreq = 150.0 + 135.0 * rise
-        bphase = 2.0 * math.pi * np.cumsum(bfreq) / sr
-        blade_hum = (0.78 * np.sin(bphase) + 0.22 * np.sin(2.0 * bphase)) * (0.35 + 0.65 * lift_env)
-
         lvl0 = float(initial_level) if initial_level is not None else 0.25
-        out = (0.62 * air_warm * (lvl0 + (1.0 - lvl0) * rise) + 0.44 * air_lift * lift_env + 0.22 * blade_hum) * flutter * fade_in * fade_out
+        out = (
+            0.60 * air_duct * (lvl0 + (1.0 - lvl0) * rise)
+            + 0.44 * air_rush * lift_env
+            + 0.24 * air_pulse * pulse_env
+        ) * flutter * fade_in * fade_out
         out /= max(float(np.max(np.abs(out))), 1e-9)
         return out
 
@@ -261,7 +264,9 @@ def synth_rotor_airflow(
     tail_fade = float(fade_out_sec) if fade_out_sec is not None else min(0.16, duration_sec * 0.15)
     air /= max(float(np.max(np.abs(air))), 1e-9)
 
-    fade_in = np.where(t < 0.04, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / 0.04, 0.0, 1.0))), 1.0)
+    eff_fade_in = float(fade_in_sec) if fade_in_sec is not None else 0.04
+    eff_fade_in = max(0.005, min(eff_fade_in, duration_sec * 0.45))
+    fade_in = np.where(t < eff_fade_in, 0.5 * (1.0 - np.cos(math.pi * np.clip(t / eff_fade_in, 0.0, 1.0))), 1.0)
     u = np.clip(t / max(ramp_sec, 1e-4), 0.0, 1.0)
     rise = 1.0 - (1.0 - u) ** 3
     mod_freq = f_lo + (f_hi - f_lo) * rise
@@ -520,6 +525,7 @@ def mix_edit_audio(plan: dict, out_dir: Path, bgm_override: Path | None = None) 
                 rng,
                 high_gear=(kind == "rotor_airflow_g3"),
                 initial_level=cue.get("initial_level"),
+                fade_in_sec=cue.get("fade_in_sec"),
                 fade_out_sec=cue.get("fade_out_sec"),
             )
         elif kind == "room_ambience":
