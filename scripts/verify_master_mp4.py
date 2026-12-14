@@ -484,76 +484,130 @@ def _lookup_dotted_field(doc: dict, field_path: str) -> tuple[bool, object]:
     return True, cur
 
 
+def _match_record_id(item: dict, target_id: str) -> bool:
+    return any(
+        item.get(k) is not None and str(item.get(k)) == target_id
+        for k in ("record_id", "id", "frame", "local_frame", "blender_frame")
+    )
+
+
 def _read_observed_state_evidence(
     path_str: str | None,
     state_key: str,
     field_path: str | None,
     *,
-    record_id: str | None = None,
+    record_id: str | int | None = None,
     record_index: int | None = None,
     disallowed_paths: set[Path] | None = None,
-) -> tuple[bool, object, dict | str]:
-    """Load strictly observed runtime/render state JSON evidence (never preset configs)."""
+) -> tuple[bool, object, dict | str, dict | None, bool]:
+    """Load strictly observed runtime/render state JSON evidence (never preset configs).
+
+    Returns `(ok, val, rec_or_err, resolved_meta, is_missing_evidence)`.
+    """
     if not path_str:
-        return False, None, "evidence_path omitted"
+        return False, None, "evidence_path omitted", None, True
+    if record_id is not None and record_index is not None:
+        return False, None, "specify at most one of record_id or record_index, not both", None, False
+
     ep = Path(path_str)
     dis_err = plan_mod.is_disallowed_evidence_path(ep, disallowed_paths=disallowed_paths)
     if dis_err:
-        return False, None, dis_err
+        return False, None, dis_err, None, False
     if not ep.is_file():
-        return False, None, f"missing evidence file '{ep.name}'"
+        return False, None, f"missing evidence file '{ep.name}'", None, True
     try:
         doc = json.loads(ep.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        return False, None, f"unreadable evidence '{ep.name}': {exc}"
+        return False, None, f"unreadable evidence '{ep.name}': {exc}", None, True
     if not isinstance(doc, dict):
-        return False, None, f"invalid evidence '{ep.name}': expected JSON object"
+        return False, None, f"invalid evidence '{ep.name}': expected JSON object", None, False
     if "shots" in doc and ("schema_version" in doc or "qa_declarations" in doc):
-        return False, None, f"'{ep.name}' is a project/plan document and cannot serve as observed evidence"
+        return False, None, f"'{ep.name}' is a project/plan document and cannot serve as observed evidence", None, False
 
+    canon_path = str(ep.resolve())
     rec: dict | None = None
+    resolved_meta: dict | None = None
     if isinstance(doc.get("observed_state"), dict):
+        if record_index is not None:
+            if isinstance(record_index, bool) or not isinstance(record_index, int) or record_index != 0:
+                return (
+                    False,
+                    None,
+                    f"single-record file '{ep.name}' only contains index 0 (got record_index={record_index!r})",
+                    None,
+                    False,
+                )
+        if record_id is not None:
+            if not _match_record_id(doc, str(record_id)):
+                return False, None, f"record_id={record_id!r} not found in single-record file '{ep.name}'", None, False
         rec = doc
+        rid_val = doc.get("record_id") if doc.get("record_id") is not None else doc.get("id")
+        resolved_meta = {
+            "path": canon_path,
+            "file": ep.name,
+            "container": "root",
+            "index": 0,
+            "record_id": rid_val,
+        }
     else:
+        log_key: str | None = None
         log_rows = None
         for lk in ("records", "frames", "samples"):
             if isinstance(doc.get(lk), list):
+                log_key = lk
                 log_rows = doc[lk]
                 break
-        if log_rows is None:
-            return False, None, f"'{ep.name}' missing required 'observed_state' object or capture log array"
+        if log_rows is None or log_key is None:
+            return False, None, f"'{ep.name}' missing required 'observed_state' object or capture log array", None, False
+        hit_idx: int | None = None
         if record_index is not None:
             if isinstance(record_index, bool) or not isinstance(record_index, int) or not (0 <= record_index < len(log_rows)):
-                return False, None, f"record_index={record_index!r} out of range for '{ep.name}' (len={len(log_rows)})"
+                return False, None, f"record_index={record_index!r} out of range for '{ep.name}' (len={len(log_rows)})", None, False
             cand = log_rows[record_index]
             rec = cand if isinstance(cand, dict) else None
+            hit_idx = record_index
         elif record_id is not None:
             target_id = str(record_id)
-            for item in log_rows:
-                if not isinstance(item, dict):
-                    continue
-                if any(
-                    item.get(k) is not None and str(item.get(k)) == target_id
-                    for k in ("record_id", "id", "frame", "local_frame", "blender_frame")
-                ):
-                    rec = item
-                    break
-            if rec is None:
-                return False, None, f"record_id={record_id!r} not found in '{ep.name}'"
+            hits = [
+                (idx_r, item)
+                for idx_r, item in enumerate(log_rows)
+                if isinstance(item, dict) and _match_record_id(item, target_id)
+            ]
+            if not hits:
+                return False, None, f"record_id={record_id!r} not found in '{ep.name}'", None, False
+            if len(hits) > 1:
+                return (
+                    False,
+                    None,
+                    f"ambiguous/duplicate record_id={record_id!r} matched {len(hits)} rows (indices {[h[0] for h in hits]}) in '{ep.name}'",
+                    None,
+                    False,
+                )
+            hit_idx, rec = hits[0]
         elif len(log_rows) == 1 and isinstance(log_rows[0], dict):
+            hit_idx = 0
             rec = log_rows[0]
         else:
-            return False, None, f"multi-record log '{ep.name}' requires record_index or record_id"
+            return False, None, f"multi-record log '{ep.name}' requires record_index or record_id", None, False
+
+        rid_val = rec.get("record_id") if isinstance(rec, dict) and rec.get("record_id") is not None else (rec.get("id") if isinstance(rec, dict) else None)
+        resolved_meta = {
+            "path": canon_path,
+            "file": ep.name,
+            "container": log_key,
+            "index": hit_idx,
+            "record_id": rid_val,
+        }
 
     if not isinstance(rec, dict) or not isinstance(rec.get("observed_state"), dict):
-        return False, None, f"selected record in '{ep.name}' missing required 'observed_state' dict"
+        return False, None, f"selected record in '{ep.name}' missing required 'observed_state' dict", resolved_meta, False
 
     obs = rec["observed_state"]
     if field_path:
         fs = field_path.strip()
         if "." in fs:
             if fs != "observed_state" and not fs.startswith("observed_state."):
-                return False, None, f"evidence field '{fs}' must read inside 'observed_state'"
+                return False, None, f"evidence field '{fs}' must read inside 'observed_state'", resolved_meta, False
             sub_path = fs[len("observed_state."):] if fs.startswith("observed_state.") else ""
             if sub_path:
                 ok, val = _lookup_dotted_field(obs, sub_path)
@@ -562,15 +616,15 @@ def _read_observed_state_evidence(
         else:
             ok, val = _lookup_dotted_field(obs, fs)
         if not ok:
-            return False, None, f"missing '{fs}' inside observed_state of '{ep.name}'"
+            return False, None, f"missing '{fs}' inside observed_state of '{ep.name}'", resolved_meta, True
     else:
         if state_key not in obs:
-            return False, None, f"observed '{state_key}' absent in '{ep.name}'"
+            return False, None, f"observed '{state_key}' absent in '{ep.name}'", resolved_meta, True
         val = obs[state_key]
 
     if val is None or (isinstance(val, str) and not val.strip()):
-        return False, None, f"observed '{field_path or state_key}' is null/empty in '{ep.name}'"
-    return True, val, rec
+        return False, None, f"observed '{field_path or state_key}' is null/empty in '{ep.name}'", resolved_meta, True
+    return True, val, rec, resolved_meta, False
 
 
 def _resolve_observed_event_time(
@@ -580,63 +634,109 @@ def _resolve_observed_event_time(
     *,
     clip_id_hint: str | None = None,
     occurrence_hint: int | None = None,
-) -> tuple[float | None, str | None, int | None, str | None]:
-    """Resolve assembled timeline timestamp strictly from observed evidence (+ edit_frame_map for source frames)."""
+    total_frames: int | None = None,
+) -> tuple[float | None, str | None, int | None, str | None, bool]:
+    """Resolve assembled timeline timestamp strictly from observed evidence (+ edit_frame_map for source frames).
+
+    Returns `(t_sec, provenance, edit_frame, err_msg, is_missing_evidence)`.
+    """
+    max_sec = (total_frames / fps) if (total_frames is not None and total_frames > 0) else None
     for tk in ("event_sec", "response_sec"):
         tv = rec.get(tk)
         if tv is not None:
-            if type(tv) in (int, float) and math.isfinite(tv):
-                return float(tv), f"observed_{tk}", None, None
-            return None, None, None, f"invalid {tk}={tv!r} in observed evidence"
+            if type(tv) not in (int, float) or not math.isfinite(tv):
+                return None, None, None, f"invalid {tk}={tv!r} in observed evidence", False
+            tf = float(tv)
+            if tf < 0.0 or (max_sec is not None and tf > max_sec + 1e-6):
+                return (
+                    None,
+                    None,
+                    None,
+                    f"{tk}={tf:.4f}s outside assembled timeline range [0.0000s, {max_sec:.4f}s]",
+                    False,
+                )
+            return tf, f"observed_{tk}", None, None, False
 
-    # Explicit edit-timeline frame if supplied directly by collector
     for fk in ("edit_frame", "frame"):
         fv = rec.get(fk)
         if fv is not None and not isinstance(fv, bool) and isinstance(fv, int):
-            return fv / fps, f"observed_{fk}", fv, None
+            if fv < 0 or (total_frames is not None and fv > total_frames):
+                return (
+                    None,
+                    None,
+                    None,
+                    f"{fk}={fv} outside assembled timeline range [0, {total_frames}]",
+                    False,
+                )
+            return fv / fps, f"observed_{fk}", fv, None, False
 
-    # Render telemetry (cycles_studio_template.py): shot_id + local_frame/blender_frame -> edit_frame_map.json
     shot_id = rec.get("shot_id")
     lf = rec.get("local_frame")
     if lf is None and not isinstance(rec.get("blender_frame"), bool) and isinstance(rec.get("blender_frame"), int):
         lf = int(rec["blender_frame"]) - 1
     if isinstance(shot_id, str) and shot_id and not isinstance(lf, bool) and isinstance(lf, int):
         if not isinstance(frame_map_doc, dict) or not isinstance(frame_map_doc.get("frames"), list):
-            return None, None, None, f"edit_frame_map.json required to map {shot_id}:f{lf} onto assembled timeline"
-        matches: list[dict] = []
+            return None, None, None, f"edit_frame_map.json required to map {shot_id}:f{lf} onto assembled timeline", True
+
+        clip_to_sources: dict[str, set[str]] = {}
+        for cl in (frame_map_doc.get("clips") or []):
+            if isinstance(cl, dict) and isinstance(cl.get("clip_id"), str) and isinstance(cl.get("source_id"), str):
+                clip_to_sources.setdefault(cl["clip_id"], set()).add(cl["source_id"])
+        for r in frame_map_doc["frames"]:
+            if isinstance(r, dict) and isinstance(r.get("clip_id"), str):
+                s_set = clip_to_sources.setdefault(r["clip_id"], set())
+                for sk in ("source_id", "plate_shot_id"):
+                    if isinstance(r.get(sk), str) and r.get(sk):
+                        s_set.add(r[sk])
+
+        matches: list[tuple[dict, str]] = []
         for row in frame_map_doc["frames"]:
             if not isinstance(row, dict) or row.get("tail_hold"):
                 continue
             primary_hit = (
                 (row.get("source_id") == shot_id or row.get("plate_shot_id") == shot_id)
                 and row.get("source_local_frame") == lf
+                and (not clip_id_hint or row.get("clip_id") == clip_id_hint)
+            )
+            out_cid = row.get("outgoing_clip_id")
+            outgoing_hit = (
+                isinstance(out_cid, str)
+                and row.get("outgoing_source_local_frame") == lf
+                and shot_id in clip_to_sources.get(out_cid, set())
+                and (not clip_id_hint or out_cid == clip_id_hint)
             )
             if primary_hit:
-                if clip_id_hint and row.get("clip_id") != clip_id_hint:
-                    continue
-                matches.append(row)
-        if not matches:
-            return None, None, None, f"source {shot_id}:local_f{lf} has no active occurrence in edit_frame_map.json"
-        if len(matches) > 1:
-            if occurrence_hint is not None and 0 <= occurrence_hint < len(matches):
-                chosen = matches[occurrence_hint]
-            else:
-                ef_list = [int(m["edit_frame"]) for m in matches if isinstance(m.get("edit_frame"), int)]
-                return None, None, None, (
-                    f"ambiguous edit_frame_map occurrences for {shot_id}:local_f{lf} -> edit frames {ef_list}; "
-                    "declare clip_id or occurrence selector"
-                )
-        else:
-            chosen = matches[0]
-        ef = int(chosen["edit_frame"])
-        return (
-            ef / fps,
-            "render_animation_sample",
-            ef,
-            None,
-        )
+                matches.append((row, "primary"))
+            elif outgoing_hit:
+                matches.append((row, "outgoing_transition"))
 
-    return None, None, None, "missing observed event timestamp (event_sec / response_sec / shot_id+local_frame)"
+        if not matches:
+            return None, None, None, f"source {shot_id}:local_f{lf} has no active occurrence in edit_frame_map.json", True
+        if occurrence_hint is not None:
+            if isinstance(occurrence_hint, bool) or not isinstance(occurrence_hint, int) or not (0 <= occurrence_hint < len(matches)):
+                return (
+                    None,
+                    None,
+                    None,
+                    f"occurrence={occurrence_hint} out of range for {shot_id}:local_f{lf} (found {len(matches)} occurrence(s))",
+                    False,
+                )
+            chosen_row, chosen_role = matches[occurrence_hint]
+        elif len(matches) > 1:
+            ef_list = [int(m[0]["edit_frame"]) for m in matches if isinstance(m[0].get("edit_frame"), int)]
+            return (
+                None,
+                None,
+                None,
+                f"ambiguous edit_frame_map occurrences for {shot_id}:local_f{lf} -> edit frames {ef_list}; declare clip_id or occurrence selector",
+                False,
+            )
+        else:
+            chosen_row, chosen_role = matches[0]
+        ef = int(chosen_row["edit_frame"])
+        return ef / fps, f"render_animation_sample:{chosen_role}", ef, None, False
+
+    return None, None, None, "missing observed event timestamp (event_sec / response_sec / shot_id+local_frame)", True
 
 
 def _grayscale_ncc(patch_a: np.ndarray, patch_b: np.ndarray) -> float:
@@ -721,12 +821,12 @@ def _audit_state_continuity(
             if tpath and not Path(tpath).is_absolute():
                 tpath = str((project_root / tpath).resolve())
 
-        f_ok, f_val, f_rec = _read_observed_state_evidence(
+        f_ok, f_val, f_rec, f_meta, f_is_miss = _read_observed_state_evidence(
             fpath, skey, chk.get("from_evidence_field"),
             record_id=chk.get("from_record_id"), record_index=chk.get("from_record_index"),
             disallowed_paths=disallowed_paths,
         )
-        t_ok, t_val, t_rec = _read_observed_state_evidence(
+        t_ok, t_val, t_rec, t_meta, t_is_miss = _read_observed_state_evidence(
             tpath, skey, chk.get("to_evidence_field"),
             record_id=chk.get("to_record_id"), record_index=chk.get("to_record_index"),
             disallowed_paths=disallowed_paths,
@@ -738,6 +838,8 @@ def _audit_state_continuity(
             "state_key": skey,
             "from_observed": f_val if f_ok else None,
             "to_observed": t_val if t_ok else None,
+            "from_resolved_record": f_meta,
+            "to_resolved_record": t_meta,
             "pixel_mad": None,
             "visual_check": None,
             "status": "PASS",
@@ -745,12 +847,33 @@ def _audit_state_continuity(
         }
 
         if not f_ok or not t_ok:
-            row["status"] = "MISSING_EVIDENCE"
+            # Selector / structural / ambiguity errors are hard FAIL; absent files or null fields are MISSING_EVIDENCE
+            only_missing = (f_ok or f_is_miss) and (t_ok or t_is_miss)
+            row["status"] = "MISSING_EVIDENCE" if only_missing else "FAIL"
             if not f_ok:
                 row["errors"].append(f"from side: {f_rec}")
             if not t_ok:
                 row["errors"].append(f"to side: {t_rec}")
-            missing_msgs.append(f"{lbl}: " + "; ".join(row["errors"]))
+            if row["status"] == "FAIL":
+                fail_msgs.append(f"{lbl}: " + "; ".join(row["errors"]))
+            else:
+                missing_msgs.append(f"{lbl}: " + "; ".join(row["errors"]))
+            rows.append(row)
+            continue
+
+        assert f_meta is not None and t_meta is not None
+        if (
+            f_meta["path"].lower(), f_meta["container"], f_meta["index"]
+        ) == (
+            t_meta["path"].lower(), t_meta["container"], t_meta["index"]
+        ):
+            msg = (
+                f"from and to resolved to the exact same evidence record "
+                f"({f_meta['file']}#{f_meta['container']}[{f_meta['index']}])"
+            )
+            row["status"] = "FAIL"
+            row["errors"].append(msg)
+            fail_msgs.append(f"{lbl}: {msg}")
             rows.append(row)
             continue
 
@@ -767,31 +890,37 @@ def _audit_state_continuity(
                 row["errors"].append(f"unexplained state jump ({skey}: {f_val!r} -> {t_val!r})")
         elif ttype == "causal_response":
             # Strictly read timeline timestamps from observed evidence records (never override with plan input_sec)
-            in_sec, in_src, in_ef, in_err = _resolve_observed_event_time(
+            in_sec, in_src, in_ef, in_err, in_miss = _resolve_observed_event_time(
                 f_rec, fps, frame_map_doc,
                 clip_id_hint=chk.get("from_clip_id"), occurrence_hint=chk.get("from_occurrence"),
+                total_frames=total_frames,
             )
-            resp_sec, resp_src, resp_ef, resp_err = _resolve_observed_event_time(
+            resp_sec, resp_src, resp_ef, resp_err, resp_miss = _resolve_observed_event_time(
                 t_rec, fps, frame_map_doc,
                 clip_id_hint=chk.get("to_clip_id"), occurrence_hint=chk.get("to_occurrence"),
+                total_frames=total_frames,
             )
             if in_err or resp_err or in_sec is None or resp_sec is None:
-                row["status"] = "MISSING_EVIDENCE"
+                is_miss_only = (in_err is None or in_miss) and (resp_err is None or resp_miss)
+                row["status"] = "MISSING_EVIDENCE" if is_miss_only else "FAIL"
                 for em in (in_err, resp_err):
                     if em:
                         row["errors"].append(em)
-                missing_msgs.append(f"{lbl}: " + "; ".join(row["errors"]))
+                if row["status"] == "FAIL":
+                    fail_msgs.append(f"{lbl}: " + "; ".join(row["errors"]))
+                else:
+                    missing_msgs.append(f"{lbl}: " + "; ".join(row["errors"]))
                 rows.append(row)
                 continue
-            lat_sec = round(float(resp_sec) - float(in_sec), 5)
-            min_lat = float(chk.get("min_latency_sec", 0.0))
-            row["latency_sec"] = lat_sec
+            raw_lat_sec = float(resp_sec) - float(in_sec)
+            min_lat = float(chk["min_latency_sec"]) if chk.get("min_latency_sec") is not None else 0.0
+            row["latency_sec"] = round(raw_lat_sec, 5)
             row["timeline_sources"] = {"from": in_src, "to": resp_src, "from_edit_frame": in_ef, "to_edit_frame": resp_ef}
-            if in_src == "render_animation_sample" or resp_src == "render_animation_sample":
+            if (in_src and in_src.startswith("render_animation_sample")) or (resp_src and resp_src.startswith("render_animation_sample")):
                 row["provenance_note"] = "render_animation_sample verifies assembled animation timeline order, not physical hardware latency."
-            if lat_sec < min_lat:
+            if raw_lat_sec < 0.0 or min_lat < 0.0 or raw_lat_sec < min_lat:
                 row["errors"].append(
-                    f"response precedes input or violates min latency (latency={lat_sec:+.4f}s < {min_lat:.4f}s)"
+                    f"response precedes input or violates min latency (latency={raw_lat_sec:+.6f}s, min={min_lat:.4f}s)"
                 )
 
         if isinstance(chk.get("from_frame"), int) and isinstance(chk.get("to_frame"), int):

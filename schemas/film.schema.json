@@ -133,7 +133,7 @@
               "to_occurrence": { "type": "integer", "minimum": 0 },
               "expected_from_value": {},
               "expected_to_value": {},
-              "min_latency_sec": { "type": "number" },
+              "min_latency_sec": { "type": "number", "minimum": 0 },
               "from_frame": { "type": "integer", "minimum": 0 },
               "to_frame": { "type": "integer", "minimum": 0 },
               "roi": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },

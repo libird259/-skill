@@ -106,10 +106,10 @@ class StateContinuityTests(unittest.TestCase):
         return str(p)
 
     def test_valid_continuous_reset_causal_and_cross_surface_match(self) -> None:
-        ev_g2_a = self._ev("a_g2.json", {"observed_state": {"gear": 2}, "event_sec": 1.0})
-        ev_g2_b = self._ev("b_g2.json", {"observed_state": {"gear": 2}, "event_sec": 1.5})
-        ev_g1 = self._ev("g1.json", {"observed_state": {"gear": 1}, "event_sec": 0.9})
-        ev_g3 = self._ev("g3.json", {"observed_state": {"gear": 3}, "event_sec": 1.4})
+        ev_g2_a = self._ev("a_g2.json", {"observed_state": {"gear": 2}, "event_sec": 0.02})
+        ev_g2_b = self._ev("b_g2.json", {"observed_state": {"gear": 2}, "event_sec": 0.05})
+        ev_g1 = self._ev("g1.json", {"observed_state": {"gear": 1}, "event_sec": 0.01})
+        ev_g3 = self._ev("g3.json", {"observed_state": {"gear": 3}, "event_sec": 0.08})
 
         st, summary, ev, _, _ = qa._audit_state_continuity(
             [
@@ -337,6 +337,153 @@ class StateContinuityTests(unittest.TestCase):
         )
         self.assertEqual(st_trim, "MISSING_EVIDENCE")
 
+    def test_alias_selector_same_record_rejected_and_distinct_same_value_allowed(self) -> None:
+        log_p = self._ev("events.json", {
+            "records": [
+                {"record_id": "first", "event_sec": 0.20, "observed_state": {"gear": 2}},
+                {"record_id": "second", "event_sec": 0.40, "observed_state": {"gear": 2}},
+                {"record_id": "third", "event_sec": 0.60, "observed_state": {"gear": 3}},
+            ]
+        })
+        # Alias selector hitting exact same row 0 via index=0 and record_id='first' -> FAIL
+        st_alias, _, ev_alias, _, _ = qa._audit_state_continuity(
+            [{"label": "alias", "state_key": "gear", "from_evidence_path": log_p, "to_evidence_path": log_p, "from_record_index": 0, "to_record_id": "first"}],
+            self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False,
+        )
+        self.assertEqual(st_alias, "FAIL")
+        row_a = ev_alias["checks"][0]
+        self.assertEqual(row_a["from_resolved_record"]["index"], 0)
+        self.assertEqual(row_a["to_resolved_record"]["index"], 0)
+
+        # Distinct records in same log with same semantic value (2 -> 2) via mixed selectors -> PASS
+        st_log_pos, msg_log_pos, ev_log_pos, _, _ = qa._audit_state_continuity(
+            [{"label": "distinct_log_same_val", "state_key": "gear", "from_evidence_path": log_p, "to_evidence_path": log_p, "from_record_index": 0, "to_record_id": "second"}],
+            self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False,
+        )
+        self.assertEqual(st_log_pos, "PASS", msg_log_pos)
+        self.assertEqual(ev_log_pos["checks"][0]["to_resolved_record"]["index"], 1)
+
+        # Distinct single-record files with same semantic value (2 -> 2) -> PASS
+        f_a = self._ev("f_a.json", {"record_id": "fa", "event_sec": 0.1, "observed_state": {"gear": 2}})
+        f_b = self._ev("f_b.json", {"record_id": "fb", "event_sec": 0.2, "observed_state": {"gear": 2}})
+        st_sep, msg_sep, _, _, _ = qa._audit_state_continuity(
+            [{"label": "distinct_files_same_val", "state_key": "gear", "from_evidence_path": f_a, "to_evidence_path": f_b}],
+            self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False,
+        )
+        self.assertEqual(st_sep, "PASS", msg_sep)
+
+        # Distinct records with unexplained jump (2 -> 3) -> FAIL
+        st_diff, _, _, _, _ = qa._audit_state_continuity(
+            [{"label": "jump", "state_key": "gear", "from_evidence_path": log_p, "to_evidence_path": log_p, "from_record_index": 0, "to_record_id": "third"}],
+            self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False,
+        )
+        self.assertEqual(st_diff, "FAIL")
+
+    def test_single_record_invalid_index_both_selectors_and_duplicate_id_rejected(self) -> None:
+        single_p = self._ev("single.json", {"record_id": "only", "event_sec": 0.1, "observed_state": {"gear": 2}})
+        st_idx, _, _, _, _ = qa._audit_state_continuity(
+            [{"label": "single_bad_idx", "state_key": "gear", "from_evidence_path": single_p, "to_evidence_path": single_p, "from_record_index": 0, "to_record_index": 1}],
+            self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False,
+        )
+        self.assertEqual(st_idx, "FAIL")
+
+        log_p = self._ev("cap.json", {"records": [{"record_id": "in", "observed_state": {"gear": 2}}, {"record_id": "out", "observed_state": {"gear": 2}}]})
+        chk_both = {"label": "both_sel", "state_key": "gear", "from_evidence_path": log_p, "to_evidence_path": log_p, "from_record_index": 0, "to_record_index": 0, "from_record_id": "in", "to_record_id": "out"}
+        self.assertTrue(plan_mod.validate_state_continuity_check(chk_both, 320, 180, 6))
+        self.assertEqual(qa._audit_state_continuity([chk_both], self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False)[0], "FAIL")
+
+        dup_p = self._ev("dup.json", {"records": [{"record_id": "A", "observed_state": {"gear": 2}}, {"record_id": "A", "observed_state": {"gear": 3}}]})
+        ok_p = self._ev("other.json", {"record_id": "ok", "observed_state": {"gear": 2}})
+        st_dup, _, _, _, _ = qa._audit_state_continuity(
+            [{"label": "dup_id", "state_key": "gear", "from_evidence_path": ok_p, "to_evidence_path": dup_p, "to_record_id": "A"}],
+            self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False,
+        )
+        self.assertEqual(st_dup, "FAIL")
+
+    def test_negative_null_zero_latency_and_out_of_timeline(self) -> None:
+        ev_in = self._ev("tin.json", {"observed_state": {"gear": 2}, "event_sec": 0.07})
+        ev_early = self._ev("tearly.json", {"observed_state": {"gear": 3}, "event_sec": 0.04})
+        ev_same = self._ev("tsame.json", {"observed_state": {"gear": 3}, "event_sec": 0.07})
+        ev_micro = self._ev("tmicro.json", {"observed_state": {"gear": 3}, "event_sec": 0.07 - 1e-6})
+        ev_far = self._ev("tfar.json", {"observed_state": {"gear": 3}, "event_sec": 20.0})
+
+        # Negative min_latency_sec rejected in BOTH validation and QA
+        bad_neg = {"label": "neg_lim", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": ev_in, "to_evidence_path": ev_early, "min_latency_sec": -0.05}
+        self.assertTrue(plan_mod.validate_state_continuity_check(bad_neg, 320, 180, 6))
+        self.assertEqual(qa._audit_state_continuity([bad_neg], self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False)[0], "FAIL")
+
+        # Null min_latency_sec rejected cleanly without TypeError crash
+        bad_null = {"label": "null_lim", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": ev_in, "to_evidence_path": ev_early, "min_latency_sec": None}
+        self.assertTrue(plan_mod.validate_state_continuity_check(bad_null, 320, 180, 6))
+        self.assertEqual(qa._audit_state_continuity([bad_null], self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False)[0], "FAIL")
+
+        # Unrounded sub-microsecond negative delta still fails (never masked by display rounding)
+        micro_chk = {"label": "micro_neg", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": ev_in, "to_evidence_path": ev_micro}
+        self.assertEqual(qa._audit_state_continuity([micro_chk], self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False)[0], "FAIL")
+
+        # Exact 0.0s latency passes under default min_latency_sec=0
+        zero_chk = {"label": "zero_ok", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": ev_in, "to_evidence_path": ev_same}
+        self.assertEqual(qa._audit_state_continuity([zero_chk], self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False)[0], "PASS")
+
+        # Event outside 6-frame (0.10s) film timeline fails
+        far_chk = {"label": "out_tl", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": ev_in, "to_evidence_path": ev_far}
+        self.assertEqual(qa._audit_state_continuity([far_chk], self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False)[0], "FAIL")
+
+    def test_dissolve_outgoing_transition_mapping_and_occurrence_out_of_range(self) -> None:
+        m174 = self._ev("m174.json", {"shot_id": "macro_press", "blender_frame": 174, "local_frame": 173, "observed_state": {"depth": 1.2}})
+        m175 = self._ev("m175.json", {"shot_id": "macro_press", "blender_frame": 175, "local_frame": 174, "observed_state": {"depth": 1.2}})
+        mb4 = self._ev("mb4.json", {"shot_id": "bento_gears", "blender_frame": 5, "local_frame": 4, "observed_state": {"gear": 2}})
+        fm_doc = {
+            "clips": [
+                {"clip_id": "act1_macro_press", "source_id": "macro_press"},
+                {"clip_id": "act2_bento_gears", "source_id": "bento_gears"},
+            ],
+            "frames": [
+                {"edit_frame": 155, "clip_id": "act1_macro_press", "source_id": "macro_press", "source_local_frame": 173},
+                {
+                    "edit_frame": 156, "clip_id": "act2_bento_gears", "source_id": "bento_gears", "source_local_frame": 4,
+                    "outgoing_clip_id": "act1_macro_press", "outgoing_source_local_frame": 174,
+                },
+            ],
+        }
+        chk_dissolve = {
+            "label": "real_dissolve_outgoing",
+            "transition_type": "causal_response",
+            "state_key": "depth",
+            "from_evidence_path": m174,
+            "to_evidence_path": m175,
+            "from_clip_id": "act1_macro_press",
+            "to_clip_id": "act1_macro_press",
+        }
+        st_d, msg_d, ev_d, _, _ = qa._audit_state_continuity([chk_dissolve], self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False, frame_map_doc=fm_doc)
+        self.assertEqual(st_d, "PASS", msg_d)
+        self.assertEqual(ev_d["checks"][0]["timeline_sources"]["from_edit_frame"], 155)
+        self.assertEqual(ev_d["checks"][0]["timeline_sources"]["to_edit_frame"], 156)
+
+        # Shared edit frame 156 also resolves incoming clip source cleanly
+        st_in, msg_in, ev_in, _, _ = qa._audit_state_continuity(
+            [{
+                "label": "incoming_bento",
+                "transition_type": "causal_response",
+                "state_key": "depth",
+                "from_evidence_path": m174,
+                "to_evidence_path": mb4,
+                "to_evidence_field": "gear",
+                "expected_from_value": 1.2,
+                "expected_to_value": 2,
+                "from_clip_id": "act1_macro_press",
+                "to_clip_id": "act2_bento_gears",
+            }],
+            self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False, frame_map_doc=fm_doc,
+        )
+        self.assertEqual(st_in, "PASS", msg_in)
+        self.assertEqual(ev_in["checks"][0]["timeline_sources"]["to_edit_frame"], 156)
+
+        # Out-of-range occurrence index rejected even when 1 match exists
+        chk_occ = {**chk_dissolve, "to_occurrence": 9}
+        st_o, _, _, _, _ = qa._audit_state_continuity([chk_occ], self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False, frame_map_doc=fm_doc)
+        self.assertEqual(st_o, "FAIL")
+
 
 class AudioCueMatchTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -406,12 +553,13 @@ class AudioCueMatchTests(unittest.TestCase):
         self.assertEqual(qa._audit_audio_cue_match(chk, b_sig, self.sr)[0], "FAIL")
 
     def test_null_search_end_sec_rejected_and_qa_no_crash(self) -> None:
-        bad = {"label": "null_end", "cue_kind": "mechanical_switch_click", "search_start_sec": 0.0, "search_end_sec": None}
-        errs = plan_mod.validate_audio_cue_match_check(bad)
-        self.assertTrue(errs)
-        st, _, ev, _ = qa._audit_audio_cue_match([bad], np.zeros(self.sr), self.sr)
-        self.assertEqual(st, "FAIL")
-        self.assertEqual(ev["cues"][0]["status"], "FAIL")
+        for null_key in ("search_end_sec", "tol_sec", "min_ncc", "min_peak_separation_sec", "min_signal_rms", "min_uniqueness_ratio"):
+            bad = {"label": f"null_{null_key}", "cue_kind": "capacitive_glass_tap", null_key: None}
+            errs = plan_mod.validate_audio_cue_match_check(bad)
+            self.assertTrue(errs, f"expected plan validation rejection for {null_key}=None")
+            st, _, ev, _ = qa._audit_audio_cue_match([bad], np.zeros(self.sr), self.sr)
+            self.assertEqual(st, "FAIL")
+            self.assertEqual(ev["cues"][0]["status"], "FAIL")
 
 
 class FrameEdgeClearanceTests(unittest.TestCase):

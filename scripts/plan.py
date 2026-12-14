@@ -311,6 +311,13 @@ def _is_finite_num(val) -> bool:
     return type(val) in (int, float) and math.isfinite(val)
 
 
+def _reject_explicit_none(chk: dict, key: str, prefix: str, errs: list[str]) -> bool:
+    if key in chk and chk[key] is None:
+        errs.append(f"{prefix} {key} cannot be null (omit the field to use default)")
+        return True
+    return False
+
+
 def _validate_roi_box(roi, res_w: int, res_h: int, owner: str) -> str | None:
     if not isinstance(roi, (list, tuple)) or len(roi) != 4 or any(not _is_finite_num(v) for v in roi):
         return f"{owner} invalid roi={roi!r}; expected [x, y, w, h] numbers"
@@ -405,23 +412,38 @@ def validate_state_continuity_check(
         if dis:
             errs.append(f"{prefix} {pkey}: {dis}")
 
-        fld = chk.get(f"{side}_evidence_field")
-        if fld is not None:
+        fld_key = f"{side}_evidence_field"
+        if not _reject_explicit_none(chk, fld_key, prefix, errs) and fld_key in chk:
+            fld = chk[fld_key]
             if not isinstance(fld, str) or not fld.strip():
-                errs.append(f"{prefix} {side}_evidence_field must be a non-empty string")
+                errs.append(f"{prefix} {fld_key} must be a non-empty string")
             else:
                 fs = fld.strip()
                 if "." in fs and not (fs == "observed_state" or fs.startswith("observed_state.")):
                     errs.append(
-                        f"{prefix} {side}_evidence_field={fs!r} cannot target fields outside observed_state"
+                        f"{prefix} {fld_key}={fs!r} cannot target fields outside observed_state"
                     )
 
-        ridx = chk.get(f"{side}_record_index")
-        if ridx is not None and (isinstance(ridx, bool) or not isinstance(ridx, int) or ridx < 0):
-            errs.append(f"{prefix} {side}_record_index={ridx!r} must be a non-negative integer")
-        occ = chk.get(f"{side}_occurrence")
-        if occ is not None and (isinstance(occ, bool) or not isinstance(occ, int) or occ < 0):
-            errs.append(f"{prefix} {side}_occurrence={occ!r} must be a non-negative integer")
+        rid_key = f"{side}_record_id"
+        ridx_key = f"{side}_record_index"
+        has_rid = (rid_key in chk) and not _reject_explicit_none(chk, rid_key, prefix, errs)
+        has_ridx = (ridx_key in chk) and not _reject_explicit_none(chk, ridx_key, prefix, errs)
+        if rid_key in chk and ridx_key in chk:
+            errs.append(f"{prefix}: specify at most one of {rid_key} or {ridx_key}, not both")
+        if has_rid:
+            rid = chk[rid_key]
+            if isinstance(rid, bool) or not isinstance(rid, (str, int)) or (isinstance(rid, str) and not rid.strip()):
+                errs.append(f"{prefix} {rid_key}={rid!r} must be a non-empty string or integer")
+        if has_ridx:
+            ridx = chk[ridx_key]
+            if isinstance(ridx, bool) or not isinstance(ridx, int) or ridx < 0:
+                errs.append(f"{prefix} {ridx_key}={ridx!r} must be a non-negative integer")
+
+        occ_key = f"{side}_occurrence"
+        if not _reject_explicit_none(chk, occ_key, prefix, errs) and occ_key in chk:
+            occ = chk[occ_key]
+            if isinstance(occ, bool) or not isinstance(occ, int) or occ < 0:
+                errs.append(f"{prefix} {occ_key}={occ!r} must be a non-negative integer")
 
     if "from" in resolved_sides and "to" in resolved_sides:
         if resolved_sides["from"] == resolved_sides["to"] and _evidence_selector_key(chk, "from") == _evidence_selector_key(chk, "to"):
@@ -430,19 +452,22 @@ def validate_state_continuity_check(
             )
 
     for fk in ("from_frame", "to_frame"):
-        _, ferr = _validate_frame_idx_value(chk.get(fk), total_ef, prefix, fk)
-        if ferr:
-            errs.append(ferr)
-    if chk.get("roi") is not None:
-        rerr = _validate_roi_box(chk.get("roi"), res_w, res_h, prefix)
+        if not _reject_explicit_none(chk, fk, prefix, errs) and fk in chk:
+            _, ferr = _validate_frame_idx_value(chk[fk], total_ef, prefix, fk)
+            if ferr:
+                errs.append(ferr)
+    if not _reject_explicit_none(chk, "roi", prefix, errs) and "roi" in chk:
+        rerr = _validate_roi_box(chk["roi"], res_w, res_h, prefix)
         if rerr:
             errs.append(rerr)
 
-    if chk.get("min_latency_sec") is not None and not _is_finite_num(chk.get("min_latency_sec")):
-        errs.append(f"{prefix} invalid min_latency_sec={chk.get('min_latency_sec')!r}")
+    if not _reject_explicit_none(chk, "min_latency_sec", prefix, errs) and "min_latency_sec" in chk:
+        ml = chk["min_latency_sec"]
+        if not _is_finite_num(ml) or float(ml) < 0.0:
+            errs.append(f"{prefix} min_latency_sec={ml!r} must be a finite non-negative number >= 0")
 
-    vc = chk.get("visual_content_check")
-    if vc is not None:
+    if not _reject_explicit_none(chk, "visual_content_check", prefix, errs) and "visual_content_check" in chk:
+        vc = chk["visual_content_check"]
         if not isinstance(vc, dict):
             errs.append(f"{prefix} visual_content_check must be a dict")
         else:
@@ -462,13 +487,13 @@ def validate_state_continuity_check(
             exp_t = vc.get("resolved_expected_template_path") or vc.get("expected_template_path")
             if not isinstance(exp_t, str) or not exp_t.strip():
                 errs.append(f"{vp} missing non-empty expected_template_path")
-            wtps = vc.get("wrong_template_paths")
-            if wtps is not None:
+            if not _reject_explicit_none(vc, "wrong_template_paths", vp, errs) and "wrong_template_paths" in vc:
+                wtps = vc["wrong_template_paths"]
                 if not isinstance(wtps, list) or any(not isinstance(w, str) or not w.strip() for w in wtps):
                     errs.append(f"{vp} wrong_template_paths must be a list of non-empty paths")
             for nf in ("min_expected_corr", "min_margin", "min_luma_std"):
-                if vc.get(nf) is not None and not _is_finite_num(vc.get(nf)):
-                    errs.append(f"{vp} {nf}={vc.get(nf)!r} must be a finite number")
+                if not _reject_explicit_none(vc, nf, vp, errs) and nf in vc and not _is_finite_num(vc[nf]):
+                    errs.append(f"{vp} {nf}={vc[nf]!r} must be a finite number")
     return errs
 
 
@@ -479,36 +504,49 @@ def validate_audio_cue_match_check(chk, *, owner: str | None = None) -> list[str
     prefix = f"qa_declarations.audio_cue_match_checks '{lbl}'"
     errs: list[str] = []
 
-    t0 = chk.get("search_start_sec", 0.0)
-    if not _is_finite_num(t0) or float(t0) < 0:
-        errs.append(f"{prefix} invalid search_start_sec={t0!r} (expected finite >= 0)")
-    if "search_end_sec" in chk:
-        t1 = chk.get("search_end_sec")
-        if t1 is None or not _is_finite_num(t1) or (_is_finite_num(t0) and float(t1) <= float(t0)):
+    t0 = 0.0
+    if not _reject_explicit_none(chk, "search_start_sec", prefix, errs) and "search_start_sec" in chk:
+        t0 = chk["search_start_sec"]
+        if not _is_finite_num(t0) or float(t0) < 0:
+            errs.append(f"{prefix} invalid search_start_sec={t0!r} (expected finite >= 0)")
+    if not _reject_explicit_none(chk, "search_end_sec", prefix, errs) and "search_end_sec" in chk:
+        t1 = chk["search_end_sec"]
+        if not _is_finite_num(t1) or (_is_finite_num(t0) and float(t1) <= float(t0)):
             errs.append(f"{prefix} search_end_sec={t1!r} must be a finite number > search_start_sec={t0!r}")
 
+    has_wav_key = not _reject_explicit_none(chk, "reference_wav_path", prefix, errs) and ("reference_wav_path" in chk or "resolved_reference_wav_path" in chk)
+    has_ck_key = not _reject_explicit_none(chk, "cue_kind", prefix, errs) and ("cue_kind" in chk)
     wav_p = chk.get("resolved_reference_wav_path") or chk.get("reference_wav_path")
     ck = chk.get("cue_kind")
-    if wav_p is not None and (not isinstance(wav_p, str) or not wav_p.strip()):
+    if has_wav_key and (not isinstance(wav_p, str) or not wav_p.strip()):
         errs.append(f"{prefix} reference_wav_path must be a non-empty string")
-    if ck is not None and ck not in ALLOWED_AUDIO_CUE_KINDS:
+    if has_ck_key and ck not in ALLOWED_AUDIO_CUE_KINDS:
         errs.append(f"{prefix} unsupported cue_kind={ck!r} (allowed: {', '.join(ALLOWED_AUDIO_CUE_KINDS)})")
     if not (isinstance(wav_p, str) and wav_p.strip()) and ck not in ALLOWED_AUDIO_CUE_KINDS:
         errs.append(f"{prefix} requires either non-empty reference_wav_path or valid cue_kind")
 
-    if chk.get("expected_sec") is not None and (not _is_finite_num(chk.get("expected_sec")) or float(chk["expected_sec"]) < 0):
-        errs.append(f"{prefix} invalid expected_sec={chk.get('expected_sec')!r}")
+    if not _reject_explicit_none(chk, "seed", prefix, errs) and "seed" in chk:
+        if isinstance(chk["seed"], bool) or not isinstance(chk["seed"], int):
+            errs.append(f"{prefix} seed={chk['seed']!r} must be an integer")
+    if not _reject_explicit_none(chk, "expected_sec", prefix, errs) and "expected_sec" in chk:
+        if not _is_finite_num(chk["expected_sec"]) or float(chk["expected_sec"]) < 0:
+            errs.append(f"{prefix} invalid expected_sec={chk['expected_sec']!r}")
     for pos_key in ("tol_sec", "min_peak_separation_sec"):
-        if chk.get(pos_key) is not None and (not _is_finite_num(chk.get(pos_key)) or float(chk[pos_key]) <= 0):
-            errs.append(f"{prefix} {pos_key}={chk.get(pos_key)!r} must be finite > 0")
-    if chk.get("min_ncc") is not None and (not _is_finite_num(chk.get("min_ncc")) or not (0.0 < float(chk["min_ncc"]) <= 1.0)):
-        errs.append(f"{prefix} min_ncc={chk.get('min_ncc')!r} must be in (0, 1]")
-    if chk.get("min_snr_db") is not None and (not _is_finite_num(chk.get("min_snr_db")) or float(chk["min_snr_db"]) < 0):
-        errs.append(f"{prefix} min_snr_db={chk.get('min_snr_db')!r} must be finite >= 0")
-    if chk.get("min_uniqueness_ratio") is not None and (not _is_finite_num(chk.get("min_uniqueness_ratio")) or float(chk["min_uniqueness_ratio"]) < 1.0):
-        errs.append(f"{prefix} min_uniqueness_ratio={chk.get('min_uniqueness_ratio')!r} must be finite >= 1.0")
-    if chk.get("min_signal_rms") is not None and (not _is_finite_num(chk.get("min_signal_rms")) or float(chk["min_signal_rms"]) < 0):
-        errs.append(f"{prefix} min_signal_rms={chk.get('min_signal_rms')!r} must be finite >= 0")
+        if not _reject_explicit_none(chk, pos_key, prefix, errs) and pos_key in chk:
+            if not _is_finite_num(chk[pos_key]) or float(chk[pos_key]) <= 0:
+                errs.append(f"{prefix} {pos_key}={chk[pos_key]!r} must be finite > 0")
+    if not _reject_explicit_none(chk, "min_ncc", prefix, errs) and "min_ncc" in chk:
+        if not _is_finite_num(chk["min_ncc"]) or not (0.0 < float(chk["min_ncc"]) <= 1.0):
+            errs.append(f"{prefix} min_ncc={chk['min_ncc']!r} must be in (0, 1]")
+    if not _reject_explicit_none(chk, "min_snr_db", prefix, errs) and "min_snr_db" in chk:
+        if not _is_finite_num(chk["min_snr_db"]) or float(chk["min_snr_db"]) < 0:
+            errs.append(f"{prefix} min_snr_db={chk['min_snr_db']!r} must be finite >= 0")
+    if not _reject_explicit_none(chk, "min_uniqueness_ratio", prefix, errs) and "min_uniqueness_ratio" in chk:
+        if not _is_finite_num(chk["min_uniqueness_ratio"]) or float(chk["min_uniqueness_ratio"]) < 1.0:
+            errs.append(f"{prefix} min_uniqueness_ratio={chk['min_uniqueness_ratio']!r} must be finite >= 1.0")
+    if not _reject_explicit_none(chk, "min_signal_rms", prefix, errs) and "min_signal_rms" in chk:
+        if not _is_finite_num(chk["min_signal_rms"]) or float(chk["min_signal_rms"]) < 0:
+            errs.append(f"{prefix} min_signal_rms={chk['min_signal_rms']!r} must be finite >= 0")
     return errs
 
 
@@ -526,30 +564,41 @@ def validate_frame_edge_clearance_check(
     prefix = f"qa_declarations.frame_edge_clearance_checks '{lbl}'"
     errs: list[str] = []
 
-    mode = str(chk.get("mode", "luma_above"))
-    if mode not in ALLOWED_EDGE_MODES:
-        errs.append(f"{prefix} unsupported mode={mode!r} (allowed: {', '.join(ALLOWED_EDGE_MODES)})")
-    elif mode == "target_rgb":
+    if _reject_explicit_none(chk, "mode", prefix, errs):
+        mode = None
+    else:
+        mode = str(chk.get("mode", "luma_above"))
+        if mode not in ALLOWED_EDGE_MODES:
+            errs.append(f"{prefix} unsupported mode={mode!r} (allowed: {', '.join(ALLOWED_EDGE_MODES)})")
+    if mode == "target_rgb":
         trgb = chk.get("target_rgb")
         if not isinstance(trgb, (list, tuple)) or len(trgb) != 3 or any(not _is_finite_num(c) or not (0.0 <= float(c) <= 255.0) for c in trgb):
             errs.append(f"{prefix} mode='target_rgb' requires target_rgb=[R, G, B] in [0, 255] (got {trgb!r})")
-        if chk.get("rgb_tol") is not None and (not _is_finite_num(chk.get("rgb_tol")) or float(chk["rgb_tol"]) < 0):
-            errs.append(f"{prefix} invalid rgb_tol={chk.get('rgb_tol')!r}")
+        if not _reject_explicit_none(chk, "rgb_tol", prefix, errs) and "rgb_tol" in chk:
+            if not _is_finite_num(chk["rgb_tol"]) or float(chk["rgb_tol"]) < 0:
+                errs.append(f"{prefix} invalid rgb_tol={chk['rgb_tol']!r}")
     elif mode == "matte_dir":
         mdir = chk.get("resolved_matte_dir") or chk.get("matte_dir")
         if not isinstance(mdir, str) or not mdir.strip():
             errs.append(f"{prefix} mode='matte_dir' requires non-empty matte_dir")
-        sm = chk.get("matte_scale_mode", "exact")
-        if sm not in ("exact", "stretch"):
-            errs.append(f"{prefix} invalid matte_scale_mode={sm!r} (expected 'exact' or 'stretch')")
-        if chk.get("alpha_threshold") is not None and (not _is_finite_num(chk.get("alpha_threshold")) or not (0 <= float(chk["alpha_threshold"]) <= 255)):
-            errs.append(f"{prefix} invalid alpha_threshold={chk.get('alpha_threshold')!r}")
+        if not _reject_explicit_none(chk, "matte_pattern", prefix, errs) and "matte_pattern" in chk:
+            if not isinstance(chk["matte_pattern"], str) or not chk["matte_pattern"].strip():
+                errs.append(f"{prefix} matte_pattern must be a non-empty string")
+        if not _reject_explicit_none(chk, "matte_scale_mode", prefix, errs) and "matte_scale_mode" in chk:
+            sm = chk["matte_scale_mode"]
+            if sm not in ("exact", "stretch"):
+                errs.append(f"{prefix} invalid matte_scale_mode={sm!r} (expected 'exact' or 'stretch')")
+        if not _reject_explicit_none(chk, "alpha_threshold", prefix, errs) and "alpha_threshold" in chk:
+            if not _is_finite_num(chk["alpha_threshold"]) or not (0 <= float(chk["alpha_threshold"]) <= 255):
+                errs.append(f"{prefix} invalid alpha_threshold={chk['alpha_threshold']!r}")
     elif mode in ("luma_above", "luma_below"):
-        if chk.get("threshold") is not None and (not _is_finite_num(chk.get("threshold")) or not (0 <= float(chk["threshold"]) <= 255)):
-            errs.append(f"{prefix} invalid threshold={chk.get('threshold')!r} (expected [0, 255])")
+        if not _reject_explicit_none(chk, "threshold", prefix, errs) and "threshold" in chk:
+            if not _is_finite_num(chk["threshold"]) or not (0 <= float(chk["threshold"]) <= 255):
+                errs.append(f"{prefix} invalid threshold={chk['threshold']!r} (expected [0, 255])")
     elif mode == "diff_from_border":
-        if chk.get("color_tol") is not None and (not _is_finite_num(chk.get("color_tol")) or float(chk["color_tol"]) < 0):
-            errs.append(f"{prefix} invalid color_tol={chk.get('color_tol')!r}")
+        if not _reject_explicit_none(chk, "color_tol", prefix, errs) and "color_tol" in chk:
+            if not _is_finite_num(chk["color_tol"]) or float(chk["color_tol"]) < 0:
+                errs.append(f"{prefix} invalid color_tol={chk['color_tol']!r}")
 
     sf, sf_err = _validate_frame_idx_value(chk.get("start_frame"), total_ef, prefix, "start_frame")
     ef, ef_err = _validate_frame_idx_value(chk.get("end_frame"), total_ef, prefix, "end_frame", allow_end=True)
@@ -560,19 +609,21 @@ def validate_frame_edge_clearance_check(
     if not sf_err and not ef_err and (sf is None or ef is None or ef <= sf):
         errs.append(f"{prefix} requires integer 0 <= start_frame < end_frame (got {sf}, {ef})")
 
-    ma = chk.get("min_area_px", 32)
-    if isinstance(ma, bool) or not isinstance(ma, int) or ma <= 0:
-        errs.append(f"{prefix} min_area_px={ma!r} must be a positive integer")
+    if not _reject_explicit_none(chk, "min_area_px", prefix, errs) and "min_area_px" in chk:
+        ma = chk["min_area_px"]
+        if isinstance(ma, bool) or not isinstance(ma, int) or ma <= 0:
+            errs.append(f"{prefix} min_area_px={ma!r} must be a positive integer")
     for ek in ("min_top_px", "min_bottom_px", "min_left_px", "min_right_px"):
-        if chk.get(ek) is not None and (not _is_finite_num(chk.get(ek)) or float(chk[ek]) < 0):
-            errs.append(f"{prefix} {ek}={chk.get(ek)!r} must be finite >= 0")
+        if not _reject_explicit_none(chk, ek, prefix, errs) and ek in chk:
+            if not _is_finite_num(chk[ek]) or float(chk[ek]) < 0:
+                errs.append(f"{prefix} {ek}={chk[ek]!r} must be finite >= 0")
 
-    if chk.get("search_roi") is not None:
-        rerr = _validate_roi_box(chk.get("search_roi"), res_w, res_h, prefix)
+    if not _reject_explicit_none(chk, "search_roi", prefix, errs) and "search_roi" in chk:
+        rerr = _validate_roi_box(chk["search_roi"], res_w, res_h, prefix)
         if rerr:
             errs.append(rerr)
-    eb = chk.get("exclude_boxes")
-    if eb is not None:
+    if not _reject_explicit_none(chk, "exclude_boxes", prefix, errs) and "exclude_boxes" in chk:
+        eb = chk["exclude_boxes"]
         if not isinstance(eb, list):
             errs.append(f"{prefix} exclude_boxes must be a list of [x, y, w, h]")
         else:
