@@ -74,7 +74,7 @@ Every software camera segment in `camera_plan.json` MUST declare one of these ei
    - **Precision splice / snap / numeric lock**: `precision_dock` with **zero bounce/overshoot**; reserve spring/overshoot strictly for playful feedback where rebound carries meaning.
 3. **Staggered Temporal Choreography (Never Collide 3 Changes on 1 Frame)**:
    - Follow: **Target Recognition (fixed landmark visible) -> Input -> Solo Hero Object Motion -> Post-Dock Confirmation Badge**.
-   - Never teleport a playhead, dismiss a label, and launch a waveform slide on the exact same frame. If real software resets the playhead on delete, anchor it at the splice target *before* the cut or pre-mark the destination with a steady guide.
+   - Never teleport a playhead, dismiss a label, and launch a waveform slide on the exact same frame. If real software resets the playhead on delete, anchor it cleanly before the transition or fade out the active playhead smoothly before entering the final lockup (avoiding exit-before-audio-end or backward jump teleports). Also ensure camera pullback begins comfortably *before* a playhead reaches the viewport border during live playback.
 4. **Spatial Continuity Across Cuts**:
    - When cutting into a close-up mid-action, preserve the subject's screen neighborhood, travel direction, or recognizable adjacent landmark. Reserve clean hard cuts for transitions after an action is complete.
 5. **Separate Motion Blur Budgets (`motion_blur` in `camera_plan.json`)**:

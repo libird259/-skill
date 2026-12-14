@@ -1,4 +1,4 @@
-# Camera Trajectory & Motion Shot Book (`v3.5.0`)
+# Camera Trajectory & Motion Shot Book (`v3.6.0`)
 
 One optical & physical vocabulary shared across **2D/2.5D Software (`scripts/software_camera.mjs`)** and **3D Cycles Hardware/Hybrid (`scripts/blender/animation.py`)**, plus hybrid linkage utilities (`portal_bridge.py`, `transient_snap.py`, and `spatial_weave`) targeting **16:9 landscape (`1920×1080` 60fps BT.709)** product films. Keep every spatial path cleanly decoupled from its temporal speed curve (`hold`, `asym_cruise`, `apple_keynote_settle`, `whip_snap`, `pendulum`, etc.), and keep product/UI telemetry strictly on its real `1:1` clock.
 

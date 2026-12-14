@@ -1,4 +1,4 @@
-# `apple-product-film` v3.5.9 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
+# `apple-product-film` v3.6.0 — Unified 16:9 Landscape 60fps Product Film Skill for Hardware, Software & Hybrid Products
 
 [简体中文](./README.md) | English
 

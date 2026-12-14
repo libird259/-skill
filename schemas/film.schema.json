@@ -100,14 +100,27 @@
     "edit": { "type": "object" },
     "qa_declarations": {
       "type": "object",
-      "description": "Project-declared QA expectations (theme, motion_windows, same_gain_audit, legibility_checks, intentional_hold_ranges_sec).",
+      "description": "Project-declared QA expectations (theme, motion_windows, same_gain_audit, legibility_checks, cut_continuity_checks, state_continuity_checks, audio_cue_match_checks, frame_edge_clearance_checks).",
       "properties": {
         "theme": { "enum": ["dark", "light"] },
         "intentional_hold_ranges_sec": { "type": "array" },
         "motion_windows": { "type": "array" },
         "same_gain_audit": { "type": "object" },
         "legibility_checks": { "type": "object" },
-        "must_clear_regions": { "type": "array" }
+        "must_clear_regions": { "type": "array" },
+        "cut_continuity_checks": { "type": "array" },
+        "state_continuity_checks": {
+          "type": "array",
+          "description": "Cross-shot product state handoff and visual content continuity assertions backed by rendered/captured evidence."
+        },
+        "audio_cue_match_checks": {
+          "type": "array",
+          "description": "Matched-filter NCC acoustic cue verification on decoded final MP4 AAC with SNR and uniqueness peak separation."
+        },
+        "frame_edge_clearance_checks": {
+          "type": "array",
+          "description": "Every-frame (step=1) subject silhouette presence and edge clearance assertions over explicitly declared windows."
+        }
       }
     }
   }

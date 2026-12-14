@@ -475,6 +475,598 @@ def validate_human_signoff(signoff_path: Path, edit_cache_key: str, master_wav: 
     return "VALID", so, f"Human listening sign-off verified for exact audio hashes ({so.get('reviewed_at')})."
 
 
+def _lookup_dotted_field(doc: dict, field_path: str) -> tuple[bool, object]:
+    cur: object = doc
+    for part in field_path.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return False, None
+        cur = cur[part]
+    return True, cur
+
+
+def _read_observed_state_evidence(path_str: str | None, state_key: str, field_path: str | None) -> tuple[bool, object, dict | str]:
+    """Load actual observed state from renderer/collector JSON evidence (never preset film.json)."""
+    if not path_str:
+        return False, None, "evidence_path omitted"
+    ep = Path(path_str)
+    if not ep.is_file():
+        return False, None, f"missing evidence file '{ep.name}'"
+    try:
+        doc = json.loads(ep.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return False, None, f"unreadable evidence '{ep.name}': {exc}"
+    if not isinstance(doc, dict):
+        return False, None, f"invalid evidence '{ep.name}': expected JSON object"
+
+    if field_path:
+        ok, val = _lookup_dotted_field(doc, field_path)
+        if not ok:
+            return False, None, f"missing '{field_path}' in '{ep.name}'"
+        return True, val, doc
+
+    obs = doc.get("observed_state")
+    if isinstance(obs, dict) and state_key in obs:
+        return True, obs[state_key], doc
+    if state_key in doc:
+        return True, doc[state_key], doc
+    return False, None, f"observed '{state_key}' absent in '{ep.name}'"
+
+
+def _grayscale_ncc(patch_a: np.ndarray, patch_b: np.ndarray) -> float:
+    a = patch_a.astype(np.float64)
+    b = patch_b.astype(np.float64)
+    sa = float(np.std(a))
+    sb = float(np.std(b))
+    if sa < 1e-6 or sb < 1e-6:
+        return 0.0
+    return float(np.mean((a - float(np.mean(a))) * (b - float(np.mean(b)))) / (sa * sb))
+
+
+def _load_gray_patch(path: Path, target_wh: tuple[int, int]) -> np.ndarray:
+    im = Image.open(path).convert("L")
+    if im.size != target_wh:
+        im = im.resize(target_wh, Image.Resampling.BILINEAR)
+    return np.asarray(im, dtype=np.float32)
+
+
+def _audit_state_continuity(
+    checks: list[dict],
+    ffmpeg: str,
+    master_mp4: Path,
+    exp_w: int,
+    exp_h: int,
+    fps: int,
+    total_frames: int,
+    loc_dir: Path,
+    save_locating_frames: bool,
+) -> tuple[str, str, dict, list[float], list[int]]:
+    need_frames: set[int] = set()
+    for chk in checks:
+        if not isinstance(chk, dict):
+            continue
+        vc = chk.get("visual_content_check")
+        if isinstance(vc, dict) and isinstance(vc.get("frame"), int) and 0 <= vc["frame"] < total_frames:
+            need_frames.add(vc["frame"])
+        if chk.get("transition_type") == "match" and isinstance(chk.get("from_frame"), int) and isinstance(chk.get("to_frame"), int):
+            if 0 <= chk["from_frame"] < total_frames and 0 <= chk["to_frame"] < total_frames:
+                need_frames.add(chk["from_frame"])
+                need_frames.add(chk["to_frame"])
+
+    frame_cache: dict[int, np.ndarray] = {}
+    if need_frames and master_mp4.exists():
+        needed = sorted(need_frames)
+        for off in range(0, len(needed), 16):
+            frame_cache.update(_decode_exact_frames_rgb(ffmpeg, master_mp4, needed[off : off + 16], width=exp_w, height=exp_h))
+
+    rows: list[dict] = []
+    fail_msgs: list[str] = []
+    missing_msgs: list[str] = []
+    times: list[float] = []
+    frames_out: list[int] = []
+
+    for pos, chk in enumerate(checks):
+        lbl = str(chk.get("label") or f"state_check_{pos}")
+        ttype = str(chk.get("transition_type", "continuous"))
+        skey = str(chk.get("state_key", "state"))
+
+        f_ok, f_val, f_doc = _read_observed_state_evidence(
+            chk.get("resolved_from_evidence_path") or chk.get("from_evidence_path"),
+            skey,
+            chk.get("from_evidence_field"),
+        )
+        t_ok, t_val, t_doc = _read_observed_state_evidence(
+            chk.get("resolved_to_evidence_path") or chk.get("to_evidence_path"),
+            skey,
+            chk.get("to_evidence_field"),
+        )
+
+        row: dict = {
+            "label": lbl,
+            "transition_type": ttype,
+            "state_key": skey,
+            "from_observed": f_val if f_ok else None,
+            "to_observed": t_val if t_ok else None,
+            "pixel_mad": None,
+            "visual_check": None,
+            "status": "PASS",
+            "errors": [],
+        }
+
+        if not f_ok or not t_ok:
+            row["status"] = "MISSING_EVIDENCE"
+            if not f_ok:
+                row["errors"].append(f"from side: {f_doc}")
+            if not t_ok:
+                row["errors"].append(f"to side: {t_doc}")
+            missing_msgs.append(f"{lbl}: " + "; ".join(row["errors"]))
+            rows.append(row)
+            continue
+
+        exp_from = chk.get("expected_from_value")
+        exp_to = chk.get("expected_to_value")
+        if exp_from is not None and f_val != exp_from:
+            row["errors"].append(f"from {skey}={f_val!r} != expected {exp_from!r}")
+        if exp_to is not None and t_val != exp_to:
+            row["errors"].append(f"to {skey}={t_val!r} != expected {exp_to!r}")
+
+        if ttype in ("continuous", "match"):
+            if f_val != t_val:
+                row["errors"].append(f"unexplained state jump ({skey}: {f_val!r} -> {t_val!r})")
+        elif ttype == "causal_response":
+            in_sec = chk.get("input_sec")
+            if in_sec is None and isinstance(f_doc, dict):
+                in_sec = f_doc.get("event_sec")
+                if in_sec is None and isinstance(f_doc.get("frame"), int):
+                    in_sec = f_doc["frame"] / fps
+            resp_sec = None
+            if isinstance(t_doc, dict):
+                resp_sec = t_doc.get("event_sec", t_doc.get("response_sec"))
+                if resp_sec is None and isinstance(t_doc.get("frame"), int):
+                    resp_sec = t_doc["frame"] / fps
+            if in_sec is None or resp_sec is None:
+                row["status"] = "MISSING_EVIDENCE"
+                row["errors"].append("causal_response missing input/response timestamp in observed evidence")
+                missing_msgs.append(f"{lbl}: {row['errors'][-1]}")
+                rows.append(row)
+                continue
+            lat_sec = round(float(resp_sec) - float(in_sec), 5)
+            min_lat = float(chk.get("min_latency_sec", 0.0))
+            row["latency_sec"] = lat_sec
+            if lat_sec < min_lat:
+                row["errors"].append(
+                    f"response precedes input or violates min latency (latency={lat_sec:+.4f}s < {min_lat:.4f}s)"
+                )
+        # Note: transition_type == "reset" explicitly allows f_val != t_val while still checking expected values.
+
+        if isinstance(chk.get("from_frame"), int) and isinstance(chk.get("to_frame"), int):
+            fa = frame_cache.get(chk["from_frame"])
+            fb = frame_cache.get(chk["to_frame"])
+            if fa is not None and fb is not None:
+                roi_b, roi_err = _validate_cut_roi(chk.get("roi"), exp_w, exp_h)
+                if not roi_err and roi_b is not None:
+                    x0, y0, x1, y1 = roi_b
+                    fa, fb = fa[y0:y1, x0:x1], fb[y0:y1, x0:x1]
+                row["pixel_mad"] = round(float(np.abs(fa.astype(np.float32) - fb.astype(np.float32)).mean()), 3)
+
+        vc = chk.get("visual_content_check")
+        if isinstance(vc, dict):
+            vf = vc.get("frame")
+            if vf not in frame_cache:
+                row["status"] = "MISSING_EVIDENCE"
+                row["errors"].append(f"visual_content_check frame {vf} missing from master_mp4")
+                missing_msgs.append(f"{lbl}: {row['errors'][-1]}")
+                rows.append(row)
+                continue
+            roi_b, roi_err = _validate_cut_roi(vc.get("roi"), exp_w, exp_h)
+            if roi_err or roi_b is None:
+                row["errors"].append(f"visual_content_check invalid roi: {roi_err or 'missing'}")
+            else:
+                x0, y0, x1, y1 = roi_b
+                patch_rgb = frame_cache[vf][y0:y1, x0:x1]
+                patch_gray = (
+                    0.299 * patch_rgb[..., 0] + 0.587 * patch_rgb[..., 1] + 0.114 * patch_rgb[..., 2]
+                ).astype(np.float32)
+                patch_std = float(np.std(patch_gray))
+                min_std = float(vc.get("min_luma_std", 4.0))
+                exp_p = Path(vc.get("resolved_expected_template_path") or vc.get("expected_template_path") or "")
+                wrong_ps = [Path(p) for p in (vc.get("resolved_wrong_template_paths") or vc.get("wrong_template_paths") or [])]
+                if not exp_p.is_file():
+                    row["status"] = "MISSING_EVIDENCE"
+                    row["errors"].append(f"missing expected_template_path '{exp_p}'")
+                    missing_msgs.append(f"{lbl}: {row['errors'][-1]}")
+                    rows.append(row)
+                    continue
+                exp_tmpl = _load_gray_patch(exp_p, (x1 - x0, y1 - y0))
+                exp_ncc = round(_grayscale_ncc(patch_gray, exp_tmpl), 4)
+                wrong_nccs = []
+                for wp in wrong_ps:
+                    if wp.is_file():
+                        wt = _load_gray_patch(wp, (x1 - x0, y1 - y0))
+                        wrong_nccs.append(round(_grayscale_ncc(patch_gray, wt), 4))
+                max_wrong = max(wrong_nccs) if wrong_nccs else -1.0
+                margin = round(exp_ncc - max_wrong, 4) if wrong_nccs else None
+                min_ncc = float(vc.get("min_expected_corr", 0.55))
+                min_margin = float(vc.get("min_margin", 0.08))
+                row["visual_check"] = {
+                    "frame": vf,
+                    "roi": [x0, y0, x1 - x0, y1 - y0],
+                    "luma_std": round(patch_std, 2),
+                    "expected_ncc": exp_ncc,
+                    "wrong_nccs": wrong_nccs,
+                    "margin": margin,
+                }
+                if patch_std < min_std:
+                    row["errors"].append(f"ROI washed out / glare (luma_std={patch_std:.2f} < {min_std})")
+                elif exp_ncc < min_ncc:
+                    row["errors"].append(f"expected visual template mismatch (ncc={exp_ncc} < {min_ncc})")
+                elif wrong_nccs and margin is not None and margin < min_margin:
+                    row["errors"].append(
+                        f"ROI does not discriminate expected state from wrong/glare template (exp={exp_ncc}, wrong_max={max_wrong}, margin={margin} < {min_margin})"
+                    )
+                if save_locating_frames:
+                    loc_dir.mkdir(parents=True, exist_ok=True)
+                    safe_l = "".join(c if c.isalnum() or c in "-_" else "_" for c in lbl)[:32]
+                    vis = Image.fromarray(frame_cache[vf]).copy()
+                    drw = ImageDraw.Draw(vis)
+                    drw.rectangle([x0, y0, x1, y1], outline=(255, 64, 64) if row["errors"] else (64, 224, 128), width=3)
+                    vis.resize((960, 540)).save(loc_dir / f"state_{pos}_{safe_l}_f{vf}.png")
+
+        if row["errors"] and row["status"] == "PASS":
+            row["status"] = "FAIL"
+            fail_msgs.append(f"{lbl}: " + "; ".join(row["errors"]))
+            for key_f in ("to_frame", "from_frame"):
+                if isinstance(chk.get(key_f), int):
+                    frames_out.append(chk[key_f])
+                    times.append(round(chk[key_f] / fps, 3))
+                    break
+        rows.append(row)
+
+    frame_cache.clear()
+    status = "FAIL" if fail_msgs else ("MISSING_EVIDENCE" if missing_msgs else "PASS")
+    summary = (
+        f"Verified {len(rows)} semantic state handoff(s) from observed runtime/visual evidence."
+        if status == "PASS" else "; ".join(fail_msgs + missing_msgs)
+    )
+    return status, summary, {"checks": rows}, times, frames_out
+
+
+def _load_audio_cue_template(chk: dict, sr: int) -> tuple[np.ndarray | None, str | None]:
+    wav_p = chk.get("resolved_reference_wav_path") or chk.get("reference_wav_path")
+    if wav_p:
+        p = Path(wav_p)
+        if not p.is_file():
+            return None, f"missing reference_wav_path '{p.name}'"
+        with wave.open(str(p), "rb") as wf:
+            ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            wsr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        if sw != 2:
+            return None, f"unsupported reference WAV sample width {sw*8}-bit (expected 16-bit PCM)"
+        arr = np.frombuffer(raw, dtype="<i2").astype(np.float64) / 32768.0
+        mono = arr.reshape(-1, ch).mean(axis=1)
+        if wsr != sr and len(mono) > 1:
+            t_old = np.linspace(0.0, 1.0, len(mono))
+            n_new = max(2, int(round(len(mono) * sr / wsr)))
+            mono = np.interp(np.linspace(0.0, 1.0, n_new), t_old, mono)
+        return mono, None
+
+    ck = chk.get("cue_kind")
+    rng = np.random.default_rng(int(chk.get("seed", 2026)))
+    if ck == "mechanical_switch_click":
+        return mix_mod.synth_mechanical_switch_click(sr, rng), None
+    if ck == "mechanical_switch_release":
+        return mix_mod.synth_mechanical_switch_release(sr, rng), None
+    if ck == "capacitive_glass_tap":
+        return mix_mod.synth_capacitive_glass_tap(sr, rng), None
+    if ck == "wireless_sync_confirm":
+        return mix_mod.synth_wireless_sync_confirm(sr), None
+    if ck == "ui_reel_tick":
+        return mix_mod.synth_ui_reel_tick(sr, rng), None
+    return None, f"missing reference_wav_path or unknown cue_kind={ck!r}"
+
+
+def _audit_audio_cue_match(checks: list[dict], master_mono: np.ndarray, sr: int) -> tuple[str, str, dict, list[float]]:
+    rows: list[dict] = []
+    fail_msgs: list[str] = []
+    review_msgs: list[str] = []
+    times: list[float] = []
+    n_total = len(master_mono)
+
+    for pos, chk in enumerate(checks):
+        lbl = str(chk.get("label") or f"audio_cue_{pos}")
+        tmpl, err = _load_audio_cue_template(chk, sr)
+        if err or tmpl is None or len(tmpl) < 4:
+            fail_msgs.append(f"{lbl}: {err or 'invalid empty cue template'}")
+            rows.append({"label": lbl, "status": "FAIL", "error": err or "empty template"})
+            continue
+
+        tmpl0 = tmpl.astype(np.float64) - float(np.mean(tmpl))
+        tnorm = float(np.linalg.norm(tmpl0))
+        if tnorm < 1e-8:
+            fail_msgs.append(f"{lbl}: zero-energy cue template")
+            rows.append({"label": lbl, "status": "FAIL", "error": "zero-energy template"})
+            continue
+        tmpl_unit = tmpl0 / tnorm
+        m = len(tmpl_unit)
+
+        t0 = float(chk.get("search_start_sec", 0.0))
+        t1 = float(chk.get("search_end_sec", n_total / sr))
+        s0 = max(0, min(n_total - m, int(round(t0 * sr))))
+        s1 = max(s0 + m + 1, min(n_total, int(round(t1 * sr)) + m))
+        seg = master_mono[s0:s1].astype(np.float64)
+        if len(seg) < m:
+            fail_msgs.append(f"{lbl}: search window shorter than template ({len(seg)} < {m})")
+            rows.append({"label": lbl, "status": "FAIL", "error": "short search window"})
+            continue
+
+        # Sliding FFT dot product & O(N) window energy for exact normalized cross-correlation
+        n_fft = 1 << int(math.ceil(math.log2(len(seg) + m)))
+        dot_valid = np.fft.irfft(np.fft.rfft(seg, n_fft) * np.fft.rfft(tmpl_unit[::-1], n_fft), n_fft)[m - 1 : len(seg)]
+        cs = np.concatenate(([0.0], np.cumsum(seg)))
+        cs2 = np.concatenate(([0.0], np.cumsum(seg * seg)))
+        win_sum = cs[m:] - cs[:-m]
+        win_sq = cs2[m:] - cs2[:-m]
+        win_var = np.maximum(win_sq - (win_sum * win_sum) / m, 0.0)
+        win_rms = np.sqrt(np.maximum(win_sq / m, 0.0))
+
+        min_sig_rms = float(chk.get("min_signal_rms", 0.002))
+        ncc = np.where(win_rms >= min_sig_rms, np.abs(dot_valid) / np.maximum(np.sqrt(win_var), 1e-9), 0.0)
+        if float(np.max(win_rms)) < min_sig_rms:
+            ncc[:] = 0.0
+
+        pk_idx = int(np.argmax(ncc))
+        pk_ncc = float(ncc[pk_idx])
+        det_sec = round((s0 + pk_idx) / sr, 4)
+        med_floor = max(float(np.median(ncc)), 1e-6)
+        snr_db = round(20.0 * math.log10(max(pk_ncc, 1e-9) / med_floor), 2)
+
+        excl = max(m, int(round(float(chk.get("min_peak_separation_sec", 0.035)) * sr)))
+        mask = np.ones(len(ncc), dtype=bool)
+        mask[max(0, pk_idx - excl) : min(len(ncc), pk_idx + excl + 1)] = False
+        sec_ncc = float(np.max(ncc[mask])) if np.any(mask) else 0.0
+        uniq_ratio = round(pk_ncc / max(sec_ncc, 1e-6), 3)
+
+        min_ncc = float(chk.get("min_ncc", 0.32))
+        min_snr = float(chk.get("min_snr_db", 9.0))
+        min_uniq = float(chk.get("min_uniqueness_ratio", 1.35))
+        exp_sec = chk.get("expected_sec")
+        tol_sec = float(chk.get("tol_sec", 0.050))
+
+        row = {
+            "label": lbl,
+            "detected_sec": det_sec,
+            "expected_sec": exp_sec,
+            "peak_ncc": round(pk_ncc, 4),
+            "snr_db": snr_db,
+            "second_ncc": round(sec_ncc, 4),
+            "uniqueness_ratio": uniq_ratio,
+            "status": "PASS",
+        }
+        if pk_ncc < min_ncc or snr_db < min_snr:
+            row["status"] = "FAIL"
+            msg = f"{lbl}: no distinct acoustic cue in [{t0:.2f}, {t1:.2f}]s (peak_ncc={pk_ncc:.3f} < {min_ncc}, snr={snr_db:.1f}dB < {min_snr}dB)"
+            row["error"] = msg
+            fail_msgs.append(msg)
+            times.append(det_sec)
+        elif np.any(mask) and uniq_ratio < min_uniq:
+            row["status"] = "REVIEW"
+            msg = f"{lbl}: ambiguous multiple similar cue peaks in [{t0:.2f}, {t1:.2f}]s (uniqueness={uniq_ratio:.2f} < {min_uniq})"
+            row["error"] = msg
+            review_msgs.append(msg)
+            times.append(det_sec)
+        elif exp_sec is not None and abs(det_sec - float(exp_sec)) > tol_sec:
+            row["status"] = "FAIL"
+            msg = f"{lbl}: cue detected at {det_sec:.4f}s != expected {float(exp_sec):.4f}s (±{tol_sec:.3f}s)"
+            row["error"] = msg
+            fail_msgs.append(msg)
+            times.append(det_sec)
+        rows.append(row)
+
+    status = "FAIL" if fail_msgs else ("REVIEW" if review_msgs else "PASS")
+    summary = (
+        f"Matched {len(rows)} audio cue(s) directly in decoded final MP4 AAC audio."
+        if status == "PASS" else "; ".join(fail_msgs + review_msgs)
+    )
+    return status, summary, {"cues": rows}, times
+
+
+def _compute_subject_mask(rgb: np.ndarray, chk: dict) -> np.ndarray:
+    mode = str(chk.get("mode", "luma_above"))
+    if mode == "luma_above":
+        luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+        mask = luma >= float(chk.get("threshold", 45.0))
+    elif mode == "luma_below":
+        luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+        mask = luma <= float(chk.get("threshold", 200.0))
+    elif mode == "target_rgb":
+        trgb = np.array(chk["target_rgb"], dtype=np.float32)
+        mask = np.max(np.abs(rgb.astype(np.float32) - trgb), axis=-1) <= float(chk.get("rgb_tol", 48.0))
+    elif mode == "diff_from_border":
+        bg = np.median(np.concatenate([rgb[0, :, :], rgb[-1, :, :], rgb[:, 0, :], rgb[:, -1, :]], axis=0), axis=0)
+        mask = np.max(np.abs(rgb.astype(np.float32) - bg.astype(np.float32)), axis=-1) >= float(chk.get("color_tol", 28.0))
+    elif mode == "matte_dir":
+        raise ValueError("matte_dir requires external PNG alpha loader (handled per-frame)")
+    else:
+        raise ValueError(f"Unsupported frame_edge_clearance mode={mode!r}")
+
+    sr_roi = chk.get("search_roi")
+    if sr_roi is not None:
+        rx, ry, rw, rh = [int(v) for v in sr_roi]
+        h, w = mask.shape
+        x0, y0 = max(0, rx), max(0, ry)
+        x1, y1 = min(w, rx + rw), min(h, ry + rh)
+        clipped = np.zeros_like(mask)
+        clipped[y0:y1, x0:x1] = mask[y0:y1, x0:x1]
+        mask = clipped
+    for eb in (chk.get("exclude_boxes") or []):
+        ex, ey, ew, eh = [int(v) for v in eb]
+        mask[max(0, ey) : max(0, ey + eh), max(0, ex) : max(0, ex + ew)] = False
+    return mask
+
+
+def _audit_frame_edge_clearance(
+    checks: list[dict],
+    ffmpeg: str,
+    master_mp4: Path,
+    exp_w: int,
+    exp_h: int,
+    fps: int,
+    loc_dir: Path,
+    save_locating_frames: bool,
+) -> tuple[str, str, dict, list[int], list[float]]:
+    actual_w, actual_h = _probe_video_dimensions(master_mp4)
+    if (actual_w, actual_h) != (int(exp_w), int(exp_h)):
+        raise ValueError(f"Stream dimensions of {master_mp4.name} are {actual_w}x{actual_h}, expected {exp_w}x{exp_h}")
+    frame_bytes = int(exp_w) * int(exp_h) * 3
+    rows: list[dict] = []
+    fail_msgs: list[str] = []
+    fail_frames: list[int] = []
+    fail_times: list[float] = []
+
+    for pos, chk in enumerate(checks):
+        lbl = str(chk.get("label") or f"edge_check_{pos}")
+        sf = int(chk["start_frame"])
+        ef = int(chk["end_frame"])
+        min_area = int(chk.get("min_area_px", 32))
+        edges_req = {
+            "top": chk.get("min_top_px"),
+            "bottom": chk.get("min_bottom_px"),
+            "left": chk.get("min_left_px"),
+            "right": chk.get("min_right_px"),
+        }
+
+        cmd = [
+            ffmpeg, "-v", "error", "-i", str(master_mp4),
+            "-vf", f"select=between(n\\,{sf}\\,{ef - 1})",
+            "-fps_mode", "passthrough", "-vframes", str(ef - sf),
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ]
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            min_obs = {"top": None, "bottom": None, "left": None, "right": None}
+            violations: list[dict] = []
+            worst_score = 10**9
+            worst_frame = sf
+            worst_rgb = None
+            worst_bbox = None
+            scanned = 0
+
+            try:
+                assert proc.stdout is not None
+                for idx_f in range(sf, ef):
+                    raw = proc.stdout.read(frame_bytes)
+                    if len(raw) != frame_bytes:
+                        fail_msgs.append(f"{lbl}: short stream read at frame {idx_f}")
+                        break
+                    scanned += 1
+                    rgb = np.frombuffer(raw, dtype=np.uint8).reshape(exp_h, exp_w, 3)
+                    if chk.get("mode") == "matte_dir":
+                        mdir = Path(chk.get("resolved_matte_dir") or chk.get("matte_dir") or "")
+                        pat = str(chk.get("matte_pattern", "frame_{frame:04d}.png"))
+                        mp = mdir / pat.format(frame=idx_f, local_frame=idx_f - sf)
+                        if not mp.is_file():
+                            fail_msgs.append(f"{lbl}: missing matte file '{mp.name}' for f{idx_f}")
+                            violations.append({"frame": idx_f, "reason": f"missing matte {mp.name}"})
+                            continue
+                        mim = Image.open(mp)
+                        alpha = np.asarray(mim.getchannel("A") if "A" in mim.getbands() else mim.convert("L"))
+                        mask = alpha >= int(chk.get("alpha_threshold", 128))
+                        sr_roi = chk.get("search_roi")
+                        if sr_roi is not None:
+                            rx, ry, rw, rh = [int(v) for v in sr_roi]
+                            clipped = np.zeros_like(mask)
+                            clipped[max(0, ry):min(exp_h, ry + rh), max(0, rx):min(exp_w, rx + rw)] = mask[max(0, ry):min(exp_h, ry + rh), max(0, rx):min(exp_w, rx + rw)]
+                            mask = clipped
+                    else:
+                        mask = _compute_subject_mask(rgb, chk)
+                    ys, xs = np.where(mask)
+                    if len(xs) < min_area:
+                        msg = f"missing target at f{idx_f} (area={len(xs)} < {min_area})"
+                        violations.append({"frame": idx_f, "reason": msg})
+                        if -10000 < worst_score:
+                            worst_score = -10000
+                            worst_frame = idx_f
+                            worst_rgb = rgb.copy()
+                            worst_bbox = None
+                        continue
+
+                    x0, x1 = int(xs.min()), int(xs.max())
+                    y0, y1 = int(ys.min()), int(ys.max())
+                    clr = {
+                        "top": y0,
+                        "bottom": (exp_h - 1) - y1,
+                        "left": x0,
+                        "right": (exp_w - 1) - x1,
+                    }
+                    for ek, val in clr.items():
+                        if min_obs[ek] is None or val < min_obs[ek]:
+                            min_obs[ek] = val
+
+                    frame_deficits = []
+                    min_slack = 10**9
+                    for ek, req in edges_req.items():
+                        if req is None:
+                            continue
+                        slack = clr[ek] - int(req)
+                        if slack < min_slack:
+                            min_slack = slack
+                        if slack < 0:
+                            frame_deficits.append(f"{ek}={clr[ek]}px < {int(req)}px")
+                    if min_slack == 10**9:
+                        min_slack = min(clr.values())
+
+                    if frame_deficits:
+                        violations.append({"frame": idx_f, "reason": ", ".join(frame_deficits), "clearance": clr})
+                    if min_slack < worst_score:
+                        worst_score = min_slack
+                        worst_frame = idx_f
+                        worst_rgb = rgb.copy()
+                        worst_bbox = (x0, y0, x1, y1)
+            finally:
+                if proc.stdout:
+                    proc.stdout.close()
+                stderr_out = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+                if proc.stderr:
+                    proc.stderr.close()
+                rc = proc.wait()
+                if rc != 0:
+                    fail_msgs.append(f"{lbl}: ffmpeg decode error ({stderr_out[:120]})")
+
+        if save_locating_frames and worst_rgb is not None:
+            loc_dir.mkdir(parents=True, exist_ok=True)
+            safe_l = "".join(c if c.isalnum() or c in "-_" else "_" for c in lbl)[:32]
+            vis = Image.fromarray(worst_rgb)
+            drw = ImageDraw.Draw(vis)
+            if worst_bbox is not None:
+                drw.rectangle(list(worst_bbox), outline=(255, 48, 48) if violations else (64, 224, 128), width=3)
+            vis.resize((960, 540)).save(loc_dir / f"edge_clearance_{pos}_{safe_l}_f{worst_frame}.png")
+
+        passed = (scanned == (ef - sf)) and not violations
+        rows.append({
+            "label": lbl,
+            "frame_range": [sf, ef],
+            "frames_scanned": scanned,
+            "step": 1,
+            "min_clearances_px": min_obs,
+            "worst_frame": worst_frame,
+            "violation_count": len(violations),
+            "first_violation": violations[0] if violations else None,
+            "passed": passed,
+        })
+        if not passed and violations:
+            v0 = violations[0]
+            fail_msgs.append(f"{lbl}: f{v0['frame']} {v0['reason']} ({len(violations)} offending frame(s) out of {scanned})")
+            fail_frames.append(v0["frame"])
+            fail_times.append(round(v0["frame"] / fps, 3))
+
+    status = "FAIL" if fail_msgs else "PASS"
+    summary = (
+        f"Verified every frame (step=1) across {len(rows)} declared clearance window(s)."
+        if status == "PASS" else "; ".join(fail_msgs)
+    )
+    return status, summary, {"windows": rows}, fail_frames, fail_times
+
+
 def _evaluate_cut_batch(
     ffmpeg: str, master_mp4: Path, batch: list[dict], exp_w: int, exp_h: int,
     cut_rows: list, cut_reviews: list[str],
@@ -2187,6 +2779,61 @@ def run_qa(
                 },
                 required=True,
                 frame=first_f,
+            )
+
+    # Opt-in Gate 18 (Project-Declared): Cross-Shot State Continuity & Visual Content Audit
+    state_checks = (qa_decl or {}).get("state_continuity_checks") or []
+    if state_checks:
+        need_mp4 = any(isinstance(c, dict) and (c.get("visual_content_check") or c.get("transition_type") == "match") for c in state_checks)
+        if need_mp4 and not master_mp4.exists():
+            add_gate("state_continuity_audit", "MISSING_EVIDENCE", "master_mp4 missing for state visual continuity check", {})
+        else:
+            sc_status, sc_sum, sc_ev, sc_times, sc_frames = _audit_state_continuity(
+                state_checks, ffmpeg, master_mp4, exp_w, exp_h, fps, exp_frames, loc_dir, save_locating_frames
+            )
+            add_gate(
+                "state_continuity_audit",
+                sc_status,
+                sc_sum,
+                sc_ev,
+                required=True,
+                timestamp_sec=sc_times or None,
+                frame=sc_frames or None,
+            )
+
+    # Opt-in Gate 19 (Project-Declared): Independent Decoded-MP4 Acoustic Cue Match Audit
+    audio_cue_checks = (qa_decl or {}).get("audio_cue_match_checks") or []
+    if audio_cue_checks:
+        if master_st is None or len(master_st) == 0:
+            add_gate("audio_cue_match_audit", "MISSING_EVIDENCE", "Decoded master_mp4 audio stream unavailable", {})
+        else:
+            ac_status, ac_sum, ac_ev, ac_times = _audit_audio_cue_match(audio_cue_checks, master_st.mean(axis=1), sr)
+            add_gate(
+                "audio_cue_match_audit",
+                ac_status,
+                ac_sum,
+                ac_ev,
+                required=True,
+                timestamp_sec=ac_times or None,
+            )
+
+    # Opt-in Gate 20 (Project-Declared): Every-Frame (step=1) Subject Edge Clearance Audit
+    edge_checks = (qa_decl or {}).get("frame_edge_clearance_checks") or []
+    if edge_checks:
+        if not master_mp4.exists():
+            add_gate("frame_edge_clearance_audit", "MISSING_EVIDENCE", "master_mp4 missing for frame_edge_clearance_audit", {})
+        else:
+            ec_status, ec_sum, ec_ev, ec_frames, ec_times = _audit_frame_edge_clearance(
+                edge_checks, ffmpeg, master_mp4, exp_w, exp_h, fps, loc_dir, save_locating_frames
+            )
+            add_gate(
+                "frame_edge_clearance_audit",
+                ec_status,
+                ec_sum,
+                ec_ev,
+                required=True,
+                timestamp_sec=ec_times or None,
+                frame=ec_frames or None,
             )
 
     return _finalize_report(rep_dir, case_label, tc, gates, plan)
