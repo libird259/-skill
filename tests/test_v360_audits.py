@@ -455,10 +455,23 @@ class StateContinuityTests(unittest.TestCase):
             "from_clip_id": "act1_macro_press",
             "to_clip_id": "act1_macro_press",
         }
-        st_d, msg_d, ev_d, _, _ = qa._audit_state_continuity([chk_dissolve], self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False, frame_map_doc=fm_doc)
+        st_d, msg_d, ev_d, _, _ = qa._audit_state_continuity([chk_dissolve], self.ffmpeg, self.mp4, 320, 180, 60, 160, self.loc_dir, False, frame_map_doc=fm_doc)
         self.assertEqual(st_d, "PASS", msg_d)
         self.assertEqual(ev_d["checks"][0]["timeline_sources"]["from_edit_frame"], 155)
         self.assertEqual(ev_d["checks"][0]["timeline_sources"]["to_edit_frame"], 156)
+        self.assertEqual(ev_d["checks"][0]["latency_frames"], 1)
+
+        # Exact 1-frame dissolve latency (f155 -> f156) passes min_latency_sec=1/60 and fails 2/60
+        st_d1, msg_d1, _, _, _ = qa._audit_state_continuity(
+            [{**chk_dissolve, "min_latency_sec": 1 / 60}],
+            self.ffmpeg, self.mp4, 320, 180, 60, 160, self.loc_dir, False, frame_map_doc=fm_doc,
+        )
+        self.assertEqual(st_d1, "PASS", msg_d1)
+        st_d2, _, _, _, _ = qa._audit_state_continuity(
+            [{**chk_dissolve, "min_latency_sec": 2 / 60}],
+            self.ffmpeg, self.mp4, 320, 180, 60, 160, self.loc_dir, False, frame_map_doc=fm_doc,
+        )
+        self.assertEqual(st_d2, "FAIL")
 
         # Shared edit frame 156 also resolves incoming clip source cleanly
         st_in, msg_in, ev_in, _, _ = qa._audit_state_continuity(
@@ -474,15 +487,154 @@ class StateContinuityTests(unittest.TestCase):
                 "from_clip_id": "act1_macro_press",
                 "to_clip_id": "act2_bento_gears",
             }],
-            self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False, frame_map_doc=fm_doc,
+            self.ffmpeg, self.mp4, 320, 180, 60, 160, self.loc_dir, False, frame_map_doc=fm_doc,
         )
         self.assertEqual(st_in, "PASS", msg_in)
         self.assertEqual(ev_in["checks"][0]["timeline_sources"]["to_edit_frame"], 156)
 
         # Out-of-range occurrence index rejected even when 1 match exists
         chk_occ = {**chk_dissolve, "to_occurrence": 9}
-        st_o, _, _, _, _ = qa._audit_state_continuity([chk_occ], self.ffmpeg, self.mp4, 320, 180, 60, 6, self.loc_dir, False, frame_map_doc=fm_doc)
+        st_o, _, _, _, _ = qa._audit_state_continuity([chk_occ], self.ffmpeg, self.mp4, 320, 180, 60, 160, self.loc_dir, False, frame_map_doc=fm_doc)
         self.assertEqual(st_o, "FAIL")
+
+    def test_frame_upper_bound_and_half_open_end_frame_preserved(self) -> None:
+        total_f = 480
+        fps = 60
+        for fk in ("edit_frame", "frame"):
+            rec_0 = self._ev(f"{fk}_0.json", {fk: 0, "observed_state": {"gear": 1}})
+            rec_prev = self._ev(f"{fk}_prev.json", {fk: total_f - 2, "observed_state": {"gear": 2}})
+            rec_last = self._ev(f"{fk}_last.json", {fk: total_f - 1, "observed_state": {"gear": 3}})
+            rec_neg = self._ev(f"{fk}_neg.json", {fk: -1, "observed_state": {"gear": 1}})
+            rec_n = self._ev(f"{fk}_n.json", {fk: total_f, "observed_state": {"gear": 3}})
+            rec_np1 = self._ev(f"{fk}_np1.json", {fk: total_f + 1, "observed_state": {"gear": 3}})
+            rec_float = self._ev(f"{fk}_flt.json", {fk: 12.5, "observed_state": {"gear": 2}})
+            rec_bool = self._ev(f"{fk}_bool.json", {fk: True, "observed_state": {"gear": 2}})
+
+            # Valid 0 -> 479 (0 <= fv < N)
+            st_ok, msg_ok, ev_ok, _, _ = qa._audit_state_continuity(
+                [{"label": f"{fk}_ok", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": rec_0, "to_evidence_path": rec_last}],
+                self.ffmpeg, self.mp4, 320, 180, fps, total_f, self.loc_dir, False,
+            )
+            self.assertEqual(st_ok, "PASS", msg_ok)
+            self.assertEqual(ev_ok["checks"][0]["latency_frames"], total_f - 1)
+
+            # Invalid: -1, N, N+1, float, bool
+            for bad_tag, bad_p, valid_other, is_from in (
+                ("neg", rec_neg, rec_0, True),
+                ("eq_n", rec_n, rec_prev, False),
+                ("gt_n", rec_np1, rec_prev, False),
+                ("flt", rec_float, rec_0, False),
+                ("bool", rec_bool, rec_0, False),
+            ):
+                chk = {
+                    "label": f"{fk}_{bad_tag}",
+                    "transition_type": "causal_response",
+                    "state_key": "gear",
+                    "from_evidence_path": bad_p if is_from else valid_other,
+                    "to_evidence_path": valid_other if is_from else bad_p,
+                }
+                st_b, _, _, _, _ = qa._audit_state_continuity([chk], self.ffmpeg, self.mp4, 320, 180, fps, total_f, self.loc_dir, False)
+                self.assertEqual(st_b, "FAIL", f"{fk} {bad_tag} should FAIL")
+
+        # Seconds endpoint N/fps allowed by seconds contract, N+1 rejected
+        ev_s_start = self._ev("sec_prev.json", {"event_sec": (total_f - 1) / fps, "observed_state": {"gear": 2}})
+        ev_s_end = self._ev("sec_end.json", {"event_sec": total_f / fps, "observed_state": {"gear": 3}})
+        ev_s_past = self._ev("sec_past.json", {"event_sec": (total_f + 1) / fps, "observed_state": {"gear": 3}})
+        self.assertEqual(
+            qa._audit_state_continuity(
+                [{"label": "sec_end_ok", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": ev_s_start, "to_evidence_path": ev_s_end}],
+                self.ffmpeg, self.mp4, 320, 180, fps, total_f, self.loc_dir, False,
+            )[0],
+            "PASS",
+        )
+        self.assertEqual(
+            qa._audit_state_continuity(
+                [{"label": "sec_past_fail", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": ev_s_start, "to_evidence_path": ev_s_past}],
+                self.ffmpeg, self.mp4, 320, 180, fps, total_f, self.loc_dir, False,
+            )[0],
+            "FAIL",
+        )
+
+        # Range declarations keep half-open end_frame=N valid
+        edge_errs = plan_mod.validate_frame_edge_clearance_check(
+            {"label": "half_open_end", "start_frame": 0, "end_frame": total_f, "mode": "luma_above"},
+            1920, 1080, total_f,
+        )
+        self.assertEqual(edge_errs, [])
+
+    def test_exact_positive_min_latency_precision_and_reversed_sub_microsecond(self) -> None:
+        total_f = 480
+        fps = 60
+        for field in ("edit_frame", "frame", "event_sec"):
+            log = self._ev(
+                f"seq_{field}.json",
+                {"records": [{field: (t if field != "event_sec" else t / fps), "observed_state": {"gear": 2 + (t % 2)}} for t in range(total_f)]},
+            )
+            for delta, min_lat in ((1, 1 / fps), (3, 0.05)):
+                items = [
+                    {
+                        "label": f"{field}_d{delta}_{t}",
+                        "transition_type": "causal_response",
+                        "state_key": "gear",
+                        "from_evidence_path": log,
+                        "to_evidence_path": log,
+                        "from_record_index": t,
+                        "to_record_index": t + delta,
+                        "min_latency_sec": min_lat,
+                    }
+                    for t in range(total_f - delta)
+                ]
+                st, msg, ev, _, _ = qa._audit_state_continuity(items, self.ffmpeg, self.mp4, 320, 180, fps, total_f, self.loc_dir, False)
+                self.assertEqual(st, "PASS", f"{field} delta={delta}: {msg}")
+                if field == "event_sec":
+                    self.assertNotIn("latency_frames", ev["checks"][0])
+                    self.assertIsNone(ev["checks"][0]["timeline_sources"]["delta_edit_frames"])
+                else:
+                    self.assertEqual(ev["checks"][0]["latency_frames"], delta)
+                    self.assertEqual(ev["checks"][0]["timeline_sources"]["delta_edit_frames"], delta)
+
+        # Precision edges on raw seconds: dt+1us fails, dt-1us passes, reversed by 1e-12s fails even under min=0, equal passes 0 and fails >0
+        s_a = self._ev("s_a.json", {"event_sec": 0.07, "observed_state": {"gear": 1}})
+        s_b = self._ev("s_b.json", {"event_sec": 0.07 + 1 / 60, "observed_state": {"gear": 2}})
+        s_eq = self._ev("s_eq.json", {"event_sec": 0.07, "observed_state": {"gear": 2}})
+        s_rev = self._ev("s_rev.json", {"event_sec": 0.07 - 1e-12, "observed_state": {"gear": 2}})
+
+        dt = (0.07 + 1 / 60) - 0.07
+        self.assertEqual(
+            qa._audit_state_continuity(
+                [{"label": "short_1us", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": s_a, "to_evidence_path": s_b, "min_latency_sec": dt + 1e-6}],
+                self.ffmpeg, self.mp4, 320, 180, fps, total_f, self.loc_dir, False,
+            )[0],
+            "FAIL",
+        )
+        self.assertEqual(
+            qa._audit_state_continuity(
+                [{"label": "above_1us", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": s_a, "to_evidence_path": s_b, "min_latency_sec": dt - 1e-6}],
+                self.ffmpeg, self.mp4, 320, 180, fps, total_f, self.loc_dir, False,
+            )[0],
+            "PASS",
+        )
+        self.assertEqual(
+            qa._audit_state_continuity(
+                [{"label": "rev_1ps", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": s_a, "to_evidence_path": s_rev, "min_latency_sec": 0}],
+                self.ffmpeg, self.mp4, 320, 180, fps, total_f, self.loc_dir, False,
+            )[0],
+            "FAIL",
+        )
+        self.assertEqual(
+            qa._audit_state_continuity(
+                [{"label": "eq_zero", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": s_a, "to_evidence_path": s_eq, "min_latency_sec": 0}],
+                self.ffmpeg, self.mp4, 320, 180, fps, total_f, self.loc_dir, False,
+            )[0],
+            "PASS",
+        )
+        self.assertEqual(
+            qa._audit_state_continuity(
+                [{"label": "eq_pos", "transition_type": "causal_response", "state_key": "gear", "from_evidence_path": s_a, "to_evidence_path": s_eq, "min_latency_sec": 1e-6}],
+                self.ffmpeg, self.mp4, 320, 180, fps, total_f, self.loc_dir, False,
+            )[0],
+            "FAIL",
+        )
 
 
 class AudioCueMatchTests(unittest.TestCase):

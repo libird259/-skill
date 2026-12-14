@@ -658,14 +658,23 @@ def _resolve_observed_event_time(
             return tf, f"observed_{tk}", None, None, False
 
     for fk in ("edit_frame", "frame"):
-        fv = rec.get(fk)
-        if fv is not None and not isinstance(fv, bool) and isinstance(fv, int):
-            if fv < 0 or (total_frames is not None and fv > total_frames):
+        if fk in rec and rec.get(fk) is not None:
+            fv = rec.get(fk)
+            if isinstance(fv, bool) or not isinstance(fv, int):
                 return (
                     None,
                     None,
                     None,
-                    f"{fk}={fv} outside assembled timeline range [0, {total_frames}]",
+                    f"invalid {fk}={fv!r} in observed evidence (expected integer)",
+                    False,
+                )
+            if fv < 0 or (total_frames is not None and fv >= total_frames):
+                hi_label = f"[0, {total_frames - 1}]" if (total_frames is not None and total_frames > 0) else "empty timeline"
+                return (
+                    None,
+                    None,
+                    None,
+                    f"{fk}={fv} outside assembled timeline frame range {hi_label}",
                     False,
                 )
             return fv / fps, f"observed_{fk}", fv, None, False
@@ -734,6 +743,15 @@ def _resolve_observed_event_time(
         else:
             chosen_row, chosen_role = matches[0]
         ef = int(chosen_row["edit_frame"])
+        if total_frames is not None and not (0 <= ef < total_frames):
+            hi_label = f"[0, {total_frames - 1}]" if total_frames > 0 else "empty timeline"
+            return (
+                None,
+                None,
+                None,
+                f"edit_frame={ef} outside assembled timeline frame range {hi_label}",
+                False,
+            )
         return ef / fps, f"render_animation_sample:{chosen_role}", ef, None, False
 
     return None, None, None, "missing observed event timestamp (event_sec / response_sec / shot_id+local_frame)", True
@@ -912,15 +930,47 @@ def _audit_state_continuity(
                     missing_msgs.append(f"{lbl}: " + "; ".join(row["errors"]))
                 rows.append(row)
                 continue
-            raw_lat_sec = float(resp_sec) - float(in_sec)
             min_lat = float(chk["min_latency_sec"]) if chk.get("min_latency_sec") is not None else 0.0
-            row["latency_sec"] = round(raw_lat_sec, 5)
-            row["timeline_sources"] = {"from": in_src, "to": resp_src, "from_edit_frame": in_ef, "to_edit_frame": resp_ef}
+            if in_ef is not None and resp_ef is not None:
+                delta_frames: int | None = int(resp_ef) - int(in_ef)
+                raw_lat_sec = delta_frames / float(fps)
+                latency_ok = (
+                    math.isfinite(min_lat)
+                    and min_lat >= 0.0
+                    and delta_frames >= 0
+                    and (min_lat == 0.0 or (delta_frames > 0 and raw_lat_sec >= min_lat))
+                )
+            else:
+                delta_frames = None
+                a_sec = float(in_sec)
+                b_sec = float(resp_sec)
+                raw_lat_sec = b_sec - a_sec
+                if not (math.isfinite(a_sec) and math.isfinite(b_sec) and math.isfinite(min_lat)) or min_lat < 0.0 or b_sec < a_sec:
+                    latency_ok = False
+                elif min_lat == 0.0:
+                    latency_ok = True
+                elif b_sec == a_sec:
+                    latency_ok = False
+                else:
+                    ulp_tol = 2.0 * (math.ulp(a_sec) + math.ulp(b_sec) + math.ulp(min_lat))
+                    latency_ok = (raw_lat_sec >= min_lat) or ((min_lat - raw_lat_sec) <= ulp_tol)
+            row["latency_sec"] = round(raw_lat_sec, 6)
+            row["min_latency_sec"] = round(min_lat, 6)
+            if delta_frames is not None:
+                row["latency_frames"] = delta_frames
+            row["timeline_sources"] = {
+                "from": in_src,
+                "to": resp_src,
+                "from_edit_frame": in_ef,
+                "to_edit_frame": resp_ef,
+                "delta_edit_frames": delta_frames,
+            }
             if (in_src and in_src.startswith("render_animation_sample")) or (resp_src and resp_src.startswith("render_animation_sample")):
                 row["provenance_note"] = "render_animation_sample verifies assembled animation timeline order, not physical hardware latency."
-            if raw_lat_sec < 0.0 or min_lat < 0.0 or raw_lat_sec < min_lat:
+            if not latency_ok:
+                delta_tag = f" [{delta_frames:+d}f]" if delta_frames is not None else ""
                 row["errors"].append(
-                    f"response precedes input or violates min latency (latency={raw_lat_sec:+.6f}s, min={min_lat:.4f}s)"
+                    f"response precedes input or violates min latency (latency={raw_lat_sec:+.6f}s{delta_tag}, min={min_lat:.6f}s)"
                 )
 
         if isinstance(chk.get("from_frame"), int) and isinstance(chk.get("to_frame"), int):
