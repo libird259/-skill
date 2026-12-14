@@ -109,6 +109,58 @@
    - QA 逐行核对 `edit_frame_map.json` 中的来源、转场和尾帧停留。检查项数量随项目变化，技术验收后仍需原速连看带声音的 MP4。
    - Workbench 和剪映导出的时间线按已合成画面分段，转场归入后一镜，片尾停留归入最后一镜。缺少所需的无字底片或混音时会提示重新装配。
 
+19. **v3.6.0 电影感创意导演升级、多进程渲染与三项防误判质检门禁（[`scripts/plan.py`](./scripts/plan.py), [`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py), [`schemas/film.schema.json`](./schemas/film.schema.json)）**
+   - **并行渲染与物理质感升级**：`film.py render --workers <N>` 按批并行调度 Blender OptiX worker 渲染，并自动将旧版缺少 `observed_state` 字典的缓存帧识别为需重渲；[`scripts/blender/studio.py`](./scripts/blender/studio.py) 支持无缝曲面背景 `backdrop_cyc` 与负补光抑制 `negative_fill`；[`scripts/mix_audio.py`](./scripts/mix_audio.py) 将风扇拟音升级为多频段低中频气动湍流（内置 `fade_in_sec` 平滑起音，消除正弦合成感）。
+   - **创意导演规范与克制法则**：将**同位 Wait-Echo**、**跨设备数字匹配剪辑**（保持点阵与玻璃介质纹理差异并辅以拉开揭示）、**高光过曝反模式**（不得以更高像素变化率或按键近纯白过曝 `RGB > 245` 代替真实材质层次，纯硬件按键经盲审锁定 `static B`）、**已有佳作克制保留（`KEEP_AS_IS`）**及**四遍原生 MP4 审片**沉淀进 [`references/`](./references/)。
+   - **三项通用可选 QA 门禁与证据口径**：
+     - **`state_continuity_checks` → `state_continuity_audit`**：必须指向真实渲染器或采集器输出的含 `"observed_state"` 字典的 JSON 记录（拒绝 `film.json`/`edit-plan.json`/配置字段与同记录自比；多记录日志可通过 `record_index`/`record_id` 定位两条记录）；支持 `continuous`、`reset`、`causal_response`（仅采用成片时间轴上的实测 `event_sec`/`response_sec` 或经 `edit_frame_map.json` 映射的 `shot_id + local_frame/blender_frame`，禁止用计划 `input_sec` 覆盖实测延迟，且明确区分渲染动画采样与物理设备延迟）、跨界面高像素差语义 `match` 以及可选 `visual_content_check` 灰度 NCC 与缺漏模板拦截。
+     - **`audio_cue_match_checks` → `audio_cue_match_audit`**：对每支成片独立解码 AAC 后用模板自相关旁瓣抑制计算滑动归一化互相关（可分辨 `min_peak_separation_sec=0.035` 下相隔 50 ms 的双峰并标 `REVIEW`，同时拦截静音、持续风声与偏移）。注：报告中的 `snr_db` 定义为 `20*log10(peak_ncc / median_ncc)` 匹配滤波相关峰对比度，而非声能信噪比。
+     - **`frame_edge_clearance_checks` → `frame_edge_clearance_audit`**：在显式声明的 `[start_frame, end_frame)` 帧区间内按成片 **0 基帧号** 逐帧（`step=1`）核验前景存在性与边距；`matte_dir` 默认 `matte_scale_mode="exact"`（拒绝尺寸不符的遮罩），显式声明 `"stretch"` 时缩放到输出尺寸并共用 `search_roi`/`exclude_boxes`。
+
+```jsonc
+// 最小可运行 qa_declarations 三项声明示例（帧号按成片 0 基计数）
+{
+  "qa_declarations": {
+    "state_continuity_checks": [
+      {
+        "label": "device_to_ui_handoff",
+        "transition_type": "match",
+        "state_key": "gear",
+        "from_evidence_path": "renders/shot_a/frames/frame_0080.meta.json",
+        "to_evidence_path": "captures/phone_log.json",
+        "to_record_index": 2,
+        "from_frame": 79,
+        "to_frame": 132
+      }
+    ],
+    "audio_cue_match_checks": [
+      {
+        "label": "hero_tap",
+        "cue_kind": "capacitive_glass_tap",
+        "search_start_sec": 3.10,
+        "search_end_sec": 3.50,
+        "expected_sec": 3.267,
+        "tol_sec": 0.045,
+        "min_peak_separation_sec": 0.035
+      }
+    ],
+    "frame_edge_clearance_checks": [
+      {
+        "label": "full_reveal_margins",
+        "start_frame": 212,
+        "end_frame": 276,
+        "mode": "target_rgb",
+        "target_rgb": [70, 145, 225],
+        "rgb_tol": 95,
+        "min_top_px": 24,
+        "min_left_px": 24,
+        "min_right_px": 24
+      }
+    ]
+  }
+}
+```
+
 ---
 
 ## 三类产品轨道与已验证示例

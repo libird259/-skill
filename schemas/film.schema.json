@@ -111,15 +111,112 @@
         "cut_continuity_checks": { "type": "array" },
         "state_continuity_checks": {
           "type": "array",
-          "description": "Cross-shot product state handoff and visual content continuity assertions backed by rendered/captured evidence."
+          "description": "Cross-shot product state handoff and visual content continuity assertions backed by runtime/rendered observed_state JSON evidence.",
+          "items": {
+            "type": "object",
+            "required": ["from_evidence_path", "to_evidence_path"],
+            "properties": {
+              "label": { "type": "string", "minLength": 1 },
+              "transition_type": { "enum": ["continuous", "causal_response", "reset", "match"] },
+              "state_key": { "type": "string", "minLength": 1 },
+              "from_evidence_path": { "type": "string", "minLength": 1 },
+              "to_evidence_path": { "type": "string", "minLength": 1 },
+              "from_evidence_field": { "type": "string", "minLength": 1 },
+              "to_evidence_field": { "type": "string", "minLength": 1 },
+              "from_record_id": { "type": ["string", "integer"] },
+              "to_record_id": { "type": ["string", "integer"] },
+              "from_record_index": { "type": "integer", "minimum": 0 },
+              "to_record_index": { "type": "integer", "minimum": 0 },
+              "from_clip_id": { "type": "string" },
+              "to_clip_id": { "type": "string" },
+              "from_occurrence": { "type": "integer", "minimum": 0 },
+              "to_occurrence": { "type": "integer", "minimum": 0 },
+              "expected_from_value": {},
+              "expected_to_value": {},
+              "min_latency_sec": { "type": "number" },
+              "from_frame": { "type": "integer", "minimum": 0 },
+              "to_frame": { "type": "integer", "minimum": 0 },
+              "roi": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+              "visual_content_check": {
+                "type": "object",
+                "required": ["frame", "roi", "expected_template_path"],
+                "properties": {
+                  "frame": { "type": "integer", "minimum": 0 },
+                  "roi": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                  "expected_template_path": { "type": "string", "minLength": 1 },
+                  "wrong_template_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                  "min_expected_corr": { "type": "number" },
+                  "min_margin": { "type": "number" },
+                  "min_luma_std": { "type": "number", "minimum": 0 }
+                }
+              }
+            }
+          }
         },
         "audio_cue_match_checks": {
           "type": "array",
-          "description": "Matched-filter NCC acoustic cue verification on decoded final MP4 AAC with SNR and uniqueness peak separation."
+          "description": "Independent decoded-MP4 AAC sliding NCC matched-filter acoustic cue audit (snr_db = 20*log10(peak_ncc/median_ncc)).",
+          "items": {
+            "type": "object",
+            "anyOf": [
+              { "required": ["reference_wav_path"] },
+              { "required": ["cue_kind"] }
+            ],
+            "properties": {
+              "label": { "type": "string", "minLength": 1 },
+              "reference_wav_path": { "type": "string", "minLength": 1 },
+              "cue_kind": { "enum": ["mechanical_switch_click", "mechanical_switch_release", "capacitive_glass_tap", "wireless_sync_confirm", "ui_reel_tick"] },
+              "seed": { "type": "integer" },
+              "search_start_sec": { "type": "number", "minimum": 0 },
+              "search_end_sec": { "type": "number", "exclusiveMinimum": 0 },
+              "expected_sec": { "type": "number", "minimum": 0 },
+              "tol_sec": { "type": "number", "exclusiveMinimum": 0 },
+              "min_peak_separation_sec": { "type": "number", "exclusiveMinimum": 0 },
+              "min_ncc": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+              "min_snr_db": { "type": "number", "minimum": 0 },
+              "min_uniqueness_ratio": { "type": "number", "minimum": 1 },
+              "min_signal_rms": { "type": "number", "minimum": 0 }
+            }
+          }
         },
         "frame_edge_clearance_checks": {
           "type": "array",
-          "description": "Every-frame (step=1) subject silhouette presence and edge clearance assertions over explicitly declared windows."
+          "description": "Every-frame (step=1) subject silhouette presence and edge clearance assertions over explicitly declared windows.",
+          "items": {
+            "type": "object",
+            "required": ["start_frame", "end_frame"],
+            "properties": {
+              "label": { "type": "string", "minLength": 1 },
+              "start_frame": { "type": "integer", "minimum": 0 },
+              "end_frame": { "type": "integer", "minimum": 1 },
+              "mode": { "enum": ["luma_above", "luma_below", "target_rgb", "diff_from_border", "matte_dir"] },
+              "threshold": { "type": "number", "minimum": 0, "maximum": 255 },
+              "target_rgb": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+              "rgb_tol": { "type": "number", "minimum": 0 },
+              "color_tol": { "type": "number", "minimum": 0 },
+              "matte_dir": { "type": "string", "minLength": 1 },
+              "matte_pattern": { "type": "string", "minLength": 1 },
+              "matte_scale_mode": { "enum": ["exact", "stretch"] },
+              "alpha_threshold": { "type": "number", "minimum": 0, "maximum": 255 },
+              "min_area_px": { "type": "integer", "minimum": 1 },
+              "min_top_px": { "type": "number", "minimum": 0 },
+              "min_bottom_px": { "type": "number", "minimum": 0 },
+              "min_left_px": { "type": "number", "minimum": 0 },
+              "min_right_px": { "type": "number", "minimum": 0 },
+              "search_roi": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+              "exclude_boxes": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 } }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "mode": { "const": "target_rgb" } }, "required": ["mode"] },
+                "then": { "required": ["target_rgb"] }
+              },
+              {
+                "if": { "properties": { "mode": { "const": "matte_dir" } }, "required": ["mode"] },
+                "then": { "required": ["matte_dir"] }
+              }
+            ]
+          }
         }
       }
     }

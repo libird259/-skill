@@ -284,6 +284,305 @@ def _audit_camera_plan_file(cp_path: Path, fps: int, dur: int) -> dict | None:
     return None
 
 
+ALLOWED_AUDIO_CUE_KINDS = (
+    "mechanical_switch_click",
+    "mechanical_switch_release",
+    "capacitive_glass_tap",
+    "wireless_sync_confirm",
+    "ui_reel_tick",
+)
+ALLOWED_EDGE_MODES = (
+    "luma_above",
+    "luma_below",
+    "target_rgb",
+    "diff_from_border",
+    "matte_dir",
+)
+DISALLOWED_EVIDENCE_BASENAMES = frozenset({
+    "film.json",
+    "edit-plan.json",
+    "copy.json",
+    "product_specs.json",
+    "creative_brief.json",
+})
+
+
+def _is_finite_num(val) -> bool:
+    return type(val) in (int, float) and math.isfinite(val)
+
+
+def _validate_roi_box(roi, res_w: int, res_h: int, owner: str) -> str | None:
+    if not isinstance(roi, (list, tuple)) or len(roi) != 4 or any(not _is_finite_num(v) for v in roi):
+        return f"{owner} invalid roi={roi!r}; expected [x, y, w, h] numbers"
+    rx, ry, rw, rh = [int(v) for v in roi]
+    x0, y0 = max(0, rx), max(0, ry)
+    x1, y1 = min(res_w, rx + rw), min(res_h, ry + rh)
+    if rw <= 0 or rh <= 0 or x1 <= x0 or y1 <= y0:
+        return f"{owner} roi={roi!r} is out of bounds or empty for frame size {res_w}x{res_h}."
+    return None
+
+
+def _validate_frame_idx_value(
+    raw_val, total_ef: int | None, owner: str, field_name: str, *, allow_end: bool = False
+) -> tuple[int | None, str | None]:
+    if raw_val is None:
+        return None, None
+    if isinstance(raw_val, bool) or not isinstance(raw_val, int):
+        return None, f"{owner} {field_name}={raw_val!r} must be an integer frame index"
+    upper = total_ef if allow_end else (total_ef - 1 if total_ef is not None else None)
+    if total_ef is not None and (raw_val < 0 or raw_val > upper):
+        return None, f"{owner} {field_name}={raw_val} out of range [0, {upper}]"
+    return int(raw_val), None
+
+
+def is_disallowed_evidence_path(
+    path: Path | str,
+    *,
+    disallowed_paths: set[Path] | None = None,
+) -> str | None:
+    """Reject project config/plan files masquerading as observed runtime evidence."""
+    try:
+        rp = Path(path).resolve()
+    except OSError:
+        rp = Path(path)
+    name_low = rp.name.lower()
+    if name_low in DISALLOWED_EVIDENCE_BASENAMES or (name_low.startswith("product_") and name_low.endswith(".json")):
+        return f"'{rp.name}' is a project configuration/plan file and cannot serve as observed evidence"
+    if disallowed_paths:
+        for dp in disallowed_paths:
+            try:
+                if rp == dp.resolve():
+                    return f"'{rp.name}' matches project configuration/plan path and cannot serve as observed evidence"
+            except OSError:
+                continue
+    return None
+
+
+def _evidence_selector_key(chk: dict, side: str) -> tuple[object, object]:
+    rid = chk.get(f"{side}_record_id")
+    ridx = chk.get(f"{side}_record_index")
+    return (None if rid is None else str(rid), None if ridx is None else int(ridx) if not isinstance(ridx, bool) and isinstance(ridx, int) else ridx)
+
+
+def validate_state_continuity_check(
+    chk,
+    res_w: int,
+    res_h: int,
+    total_ef: int | None = None,
+    *,
+    project_root: Path | None = None,
+    disallowed_paths: set[Path] | None = None,
+    owner: str | None = None,
+) -> list[str]:
+    if not isinstance(chk, dict):
+        return [f"{owner or 'state_continuity_checks'}: expected a dict"]
+    lbl = str(chk.get("label") or owner or "state_check")
+    prefix = f"qa_declarations.state_continuity_checks '{lbl}'"
+    errs: list[str] = []
+
+    ttype = str(chk.get("transition_type", "continuous"))
+    if ttype not in ("continuous", "causal_response", "reset", "match"):
+        errs.append(f"{prefix} unsupported transition_type={ttype!r}")
+
+    resolved_sides: dict[str, Path] = {}
+    for side in ("from", "to"):
+        pkey = f"{side}_evidence_path"
+        rkey = f"resolved_{side}_evidence_path"
+        raw_p = chk.get(rkey) or chk.get(pkey)
+        if not isinstance(raw_p, str) or not raw_p.strip():
+            errs.append(f"{prefix} missing required non-empty {pkey}")
+            continue
+        p_obj = Path(raw_p.strip())
+        if not p_obj.is_absolute() and project_root is not None:
+            p_obj = (project_root / p_obj).resolve()
+        else:
+            try:
+                p_obj = p_obj.resolve()
+            except OSError:
+                pass
+        resolved_sides[side] = p_obj
+        dis = is_disallowed_evidence_path(p_obj, disallowed_paths=disallowed_paths)
+        if dis:
+            errs.append(f"{prefix} {pkey}: {dis}")
+
+        fld = chk.get(f"{side}_evidence_field")
+        if fld is not None:
+            if not isinstance(fld, str) or not fld.strip():
+                errs.append(f"{prefix} {side}_evidence_field must be a non-empty string")
+            else:
+                fs = fld.strip()
+                if "." in fs and not (fs == "observed_state" or fs.startswith("observed_state.")):
+                    errs.append(
+                        f"{prefix} {side}_evidence_field={fs!r} cannot target fields outside observed_state"
+                    )
+
+        ridx = chk.get(f"{side}_record_index")
+        if ridx is not None and (isinstance(ridx, bool) or not isinstance(ridx, int) or ridx < 0):
+            errs.append(f"{prefix} {side}_record_index={ridx!r} must be a non-negative integer")
+        occ = chk.get(f"{side}_occurrence")
+        if occ is not None and (isinstance(occ, bool) or not isinstance(occ, int) or occ < 0):
+            errs.append(f"{prefix} {side}_occurrence={occ!r} must be a non-negative integer")
+
+    if "from" in resolved_sides and "to" in resolved_sides:
+        if resolved_sides["from"] == resolved_sides["to"] and _evidence_selector_key(chk, "from") == _evidence_selector_key(chk, "to"):
+            errs.append(
+                f"{prefix}: from and to reference the same evidence record; provide two distinct evidence files or distinct record_index/record_id selectors"
+            )
+
+    for fk in ("from_frame", "to_frame"):
+        _, ferr = _validate_frame_idx_value(chk.get(fk), total_ef, prefix, fk)
+        if ferr:
+            errs.append(ferr)
+    if chk.get("roi") is not None:
+        rerr = _validate_roi_box(chk.get("roi"), res_w, res_h, prefix)
+        if rerr:
+            errs.append(rerr)
+
+    if chk.get("min_latency_sec") is not None and not _is_finite_num(chk.get("min_latency_sec")):
+        errs.append(f"{prefix} invalid min_latency_sec={chk.get('min_latency_sec')!r}")
+
+    vc = chk.get("visual_content_check")
+    if vc is not None:
+        if not isinstance(vc, dict):
+            errs.append(f"{prefix} visual_content_check must be a dict")
+        else:
+            vp = f"{prefix} visual_content_check"
+            if vc.get("frame") is None:
+                errs.append(f"{vp} missing integer frame")
+            else:
+                _, vferr = _validate_frame_idx_value(vc.get("frame"), total_ef, vp, "frame")
+                if vferr:
+                    errs.append(vferr)
+            if vc.get("roi") is None:
+                errs.append(f"{vp} missing roi")
+            else:
+                vrerr = _validate_roi_box(vc.get("roi"), res_w, res_h, vp)
+                if vrerr:
+                    errs.append(vrerr)
+            exp_t = vc.get("resolved_expected_template_path") or vc.get("expected_template_path")
+            if not isinstance(exp_t, str) or not exp_t.strip():
+                errs.append(f"{vp} missing non-empty expected_template_path")
+            wtps = vc.get("wrong_template_paths")
+            if wtps is not None:
+                if not isinstance(wtps, list) or any(not isinstance(w, str) or not w.strip() for w in wtps):
+                    errs.append(f"{vp} wrong_template_paths must be a list of non-empty paths")
+            for nf in ("min_expected_corr", "min_margin", "min_luma_std"):
+                if vc.get(nf) is not None and not _is_finite_num(vc.get(nf)):
+                    errs.append(f"{vp} {nf}={vc.get(nf)!r} must be a finite number")
+    return errs
+
+
+def validate_audio_cue_match_check(chk, *, owner: str | None = None) -> list[str]:
+    if not isinstance(chk, dict):
+        return [f"{owner or 'audio_cue_match_checks'}: expected a dict"]
+    lbl = str(chk.get("label") or owner or "audio_cue")
+    prefix = f"qa_declarations.audio_cue_match_checks '{lbl}'"
+    errs: list[str] = []
+
+    t0 = chk.get("search_start_sec", 0.0)
+    if not _is_finite_num(t0) or float(t0) < 0:
+        errs.append(f"{prefix} invalid search_start_sec={t0!r} (expected finite >= 0)")
+    if "search_end_sec" in chk:
+        t1 = chk.get("search_end_sec")
+        if t1 is None or not _is_finite_num(t1) or (_is_finite_num(t0) and float(t1) <= float(t0)):
+            errs.append(f"{prefix} search_end_sec={t1!r} must be a finite number > search_start_sec={t0!r}")
+
+    wav_p = chk.get("resolved_reference_wav_path") or chk.get("reference_wav_path")
+    ck = chk.get("cue_kind")
+    if wav_p is not None and (not isinstance(wav_p, str) or not wav_p.strip()):
+        errs.append(f"{prefix} reference_wav_path must be a non-empty string")
+    if ck is not None and ck not in ALLOWED_AUDIO_CUE_KINDS:
+        errs.append(f"{prefix} unsupported cue_kind={ck!r} (allowed: {', '.join(ALLOWED_AUDIO_CUE_KINDS)})")
+    if not (isinstance(wav_p, str) and wav_p.strip()) and ck not in ALLOWED_AUDIO_CUE_KINDS:
+        errs.append(f"{prefix} requires either non-empty reference_wav_path or valid cue_kind")
+
+    if chk.get("expected_sec") is not None and (not _is_finite_num(chk.get("expected_sec")) or float(chk["expected_sec"]) < 0):
+        errs.append(f"{prefix} invalid expected_sec={chk.get('expected_sec')!r}")
+    for pos_key in ("tol_sec", "min_peak_separation_sec"):
+        if chk.get(pos_key) is not None and (not _is_finite_num(chk.get(pos_key)) or float(chk[pos_key]) <= 0):
+            errs.append(f"{prefix} {pos_key}={chk.get(pos_key)!r} must be finite > 0")
+    if chk.get("min_ncc") is not None and (not _is_finite_num(chk.get("min_ncc")) or not (0.0 < float(chk["min_ncc"]) <= 1.0)):
+        errs.append(f"{prefix} min_ncc={chk.get('min_ncc')!r} must be in (0, 1]")
+    if chk.get("min_snr_db") is not None and (not _is_finite_num(chk.get("min_snr_db")) or float(chk["min_snr_db"]) < 0):
+        errs.append(f"{prefix} min_snr_db={chk.get('min_snr_db')!r} must be finite >= 0")
+    if chk.get("min_uniqueness_ratio") is not None and (not _is_finite_num(chk.get("min_uniqueness_ratio")) or float(chk["min_uniqueness_ratio"]) < 1.0):
+        errs.append(f"{prefix} min_uniqueness_ratio={chk.get('min_uniqueness_ratio')!r} must be finite >= 1.0")
+    if chk.get("min_signal_rms") is not None and (not _is_finite_num(chk.get("min_signal_rms")) or float(chk["min_signal_rms"]) < 0):
+        errs.append(f"{prefix} min_signal_rms={chk.get('min_signal_rms')!r} must be finite >= 0")
+    return errs
+
+
+def validate_frame_edge_clearance_check(
+    chk,
+    res_w: int,
+    res_h: int,
+    total_ef: int | None = None,
+    *,
+    owner: str | None = None,
+) -> list[str]:
+    if not isinstance(chk, dict):
+        return [f"{owner or 'frame_edge_clearance_checks'}: expected a dict"]
+    lbl = str(chk.get("label") or owner or "edge_check")
+    prefix = f"qa_declarations.frame_edge_clearance_checks '{lbl}'"
+    errs: list[str] = []
+
+    mode = str(chk.get("mode", "luma_above"))
+    if mode not in ALLOWED_EDGE_MODES:
+        errs.append(f"{prefix} unsupported mode={mode!r} (allowed: {', '.join(ALLOWED_EDGE_MODES)})")
+    elif mode == "target_rgb":
+        trgb = chk.get("target_rgb")
+        if not isinstance(trgb, (list, tuple)) or len(trgb) != 3 or any(not _is_finite_num(c) or not (0.0 <= float(c) <= 255.0) for c in trgb):
+            errs.append(f"{prefix} mode='target_rgb' requires target_rgb=[R, G, B] in [0, 255] (got {trgb!r})")
+        if chk.get("rgb_tol") is not None and (not _is_finite_num(chk.get("rgb_tol")) or float(chk["rgb_tol"]) < 0):
+            errs.append(f"{prefix} invalid rgb_tol={chk.get('rgb_tol')!r}")
+    elif mode == "matte_dir":
+        mdir = chk.get("resolved_matte_dir") or chk.get("matte_dir")
+        if not isinstance(mdir, str) or not mdir.strip():
+            errs.append(f"{prefix} mode='matte_dir' requires non-empty matte_dir")
+        sm = chk.get("matte_scale_mode", "exact")
+        if sm not in ("exact", "stretch"):
+            errs.append(f"{prefix} invalid matte_scale_mode={sm!r} (expected 'exact' or 'stretch')")
+        if chk.get("alpha_threshold") is not None and (not _is_finite_num(chk.get("alpha_threshold")) or not (0 <= float(chk["alpha_threshold"]) <= 255)):
+            errs.append(f"{prefix} invalid alpha_threshold={chk.get('alpha_threshold')!r}")
+    elif mode in ("luma_above", "luma_below"):
+        if chk.get("threshold") is not None and (not _is_finite_num(chk.get("threshold")) or not (0 <= float(chk["threshold"]) <= 255)):
+            errs.append(f"{prefix} invalid threshold={chk.get('threshold')!r} (expected [0, 255])")
+    elif mode == "diff_from_border":
+        if chk.get("color_tol") is not None and (not _is_finite_num(chk.get("color_tol")) or float(chk["color_tol"]) < 0):
+            errs.append(f"{prefix} invalid color_tol={chk.get('color_tol')!r}")
+
+    sf, sf_err = _validate_frame_idx_value(chk.get("start_frame"), total_ef, prefix, "start_frame")
+    ef, ef_err = _validate_frame_idx_value(chk.get("end_frame"), total_ef, prefix, "end_frame", allow_end=True)
+    if sf_err:
+        errs.append(sf_err)
+    if ef_err:
+        errs.append(ef_err)
+    if not sf_err and not ef_err and (sf is None or ef is None or ef <= sf):
+        errs.append(f"{prefix} requires integer 0 <= start_frame < end_frame (got {sf}, {ef})")
+
+    ma = chk.get("min_area_px", 32)
+    if isinstance(ma, bool) or not isinstance(ma, int) or ma <= 0:
+        errs.append(f"{prefix} min_area_px={ma!r} must be a positive integer")
+    for ek in ("min_top_px", "min_bottom_px", "min_left_px", "min_right_px"):
+        if chk.get(ek) is not None and (not _is_finite_num(chk.get(ek)) or float(chk[ek]) < 0):
+            errs.append(f"{prefix} {ek}={chk.get(ek)!r} must be finite >= 0")
+
+    if chk.get("search_roi") is not None:
+        rerr = _validate_roi_box(chk.get("search_roi"), res_w, res_h, prefix)
+        if rerr:
+            errs.append(rerr)
+    eb = chk.get("exclude_boxes")
+    if eb is not None:
+        if not isinstance(eb, list):
+            errs.append(f"{prefix} exclude_boxes must be a list of [x, y, w, h]")
+        else:
+            for idx_b, box in enumerate(eb):
+                berr = _validate_roi_box(box, res_w, res_h, f"{prefix} exclude_boxes[{idx_b}]")
+                if berr:
+                    errs.append(berr)
+    return errs
+
+
 def compile_plan(film_path: Path, out_dir: Path) -> dict:
     film_path = film_path.resolve()
     project_root = film_path.parent
@@ -1014,31 +1313,26 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
 
     res_w, res_h = int(film["resolution"][0]), int(film["resolution"][1])
     total_ef = int(compiled_edit["total_frames"]) if compiled_edit is not None else None
+    disallowed_ev_paths: set[Path] = {film_path, (out_dir.resolve() / "edit-plan.json")}
+    for c_rel in (copy_rel, creative_brief_rel, specs_rel):
+        if c_rel:
+            disallowed_ev_paths.add((project_root / c_rel).resolve())
+    for p_item in products_compiled.values():
+        if p_item.get("spec_rel"):
+            disallowed_ev_paths.add((project_root / p_item["spec_rel"]).resolve())
 
     def _validate_qa_roi(roi, owner: str) -> None:
         if roi is None:
             return
-        if not isinstance(roi, (list, tuple)) or len(roi) != 4 or any(
-            type(v) not in (int, float) or not math.isfinite(v) for v in roi
-        ):
-            raise ValueError(f"{owner} invalid roi={roi!r}; expected [x, y, w, h] numbers")
-        rx, ry, rw, rh = [int(v) for v in roi]
-        x0, y0 = max(0, rx), max(0, ry)
-        x1, y1 = min(res_w, rx + rw), min(res_h, ry + rh)
-        if rw <= 0 or rh <= 0 or x1 <= x0 or y1 <= y0:
-            raise ValueError(
-                f"{owner} roi={roi!r} is out of bounds or empty for frame size {res_w}x{res_h}."
-            )
+        err = _validate_roi_box(roi, res_w, res_h, owner)
+        if err:
+            raise ValueError(err)
 
     def _validate_qa_frame_idx(raw_val, owner: str, field_name: str, *, allow_end: bool = False) -> int | None:
-        if raw_val is None:
-            return None
-        if isinstance(raw_val, bool) or not isinstance(raw_val, int):
-            raise ValueError(f"{owner} {field_name}={raw_val!r} must be an integer frame index")
-        upper = total_ef if allow_end else (total_ef - 1 if total_ef is not None else None)
-        if total_ef is not None and (raw_val < 0 or raw_val > upper):
-            raise ValueError(f"{owner} {field_name}={raw_val} out of range [0, {upper}]")
-        return int(raw_val)
+        val, err = _validate_frame_idx_value(raw_val, total_ef, owner, field_name, allow_end=allow_end)
+        if err:
+            raise ValueError(err)
+        return val
 
     cut_checks = qa_decl.get("cut_continuity_checks") or []
     if cut_checks:
@@ -1087,29 +1381,20 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         if not isinstance(state_checks, list):
             raise ValueError("qa_declarations.state_continuity_checks must be a list")
         for idx_s, chk in enumerate(state_checks):
-            if not isinstance(chk, dict):
-                raise ValueError(f"qa_declarations.state_continuity_checks[{idx_s}] must be a dict")
-            lbl = str(chk.get("label") or f"state_check_{idx_s}")
-            ttype = str(chk.get("transition_type", "continuous"))
-            if ttype not in ("continuous", "causal_response", "reset", "match"):
-                raise ValueError(
-                    f"qa_declarations.state_continuity_checks '{lbl}' unsupported transition_type={ttype!r}"
-                )
+            errs = validate_state_continuity_check(
+                chk, res_w, res_h, total_ef,
+                project_root=project_root, disallowed_paths=disallowed_ev_paths, owner=f"state_check_{idx_s}",
+            )
+            if errs:
+                raise ValueError(errs[0])
             for pkey, rkey in (
                 ("from_evidence_path", "resolved_from_evidence_path"),
                 ("to_evidence_path", "resolved_to_evidence_path"),
             ):
                 if chk.get(pkey):
                     chk[rkey] = str((project_root / chk[pkey]).resolve())
-            _validate_qa_frame_idx(chk.get("from_frame"), f"qa_declarations.state_continuity_checks '{lbl}'", "from_frame")
-            _validate_qa_frame_idx(chk.get("to_frame"), f"qa_declarations.state_continuity_checks '{lbl}'", "to_frame")
-            _validate_qa_roi(chk.get("roi"), f"qa_declarations.state_continuity_checks '{lbl}'")
             vc = chk.get("visual_content_check")
-            if vc is not None:
-                if not isinstance(vc, dict):
-                    raise ValueError(f"qa_declarations.state_continuity_checks '{lbl}' visual_content_check must be a dict")
-                _validate_qa_frame_idx(vc.get("frame"), f"qa_declarations.state_continuity_checks '{lbl}' visual_content_check", "frame")
-                _validate_qa_roi(vc.get("roi"), f"qa_declarations.state_continuity_checks '{lbl}' visual_content_check")
+            if isinstance(vc, dict):
                 if vc.get("expected_template_path"):
                     vc["resolved_expected_template_path"] = str((project_root / vc["expected_template_path"]).resolve())
                 if vc.get("wrong_template_paths"):
@@ -1122,17 +1407,9 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         if not isinstance(audio_cue_checks, list):
             raise ValueError("qa_declarations.audio_cue_match_checks must be a list")
         for idx_a, chk in enumerate(audio_cue_checks):
-            if not isinstance(chk, dict):
-                raise ValueError(f"qa_declarations.audio_cue_match_checks[{idx_a}] must be a dict")
-            lbl = str(chk.get("label") or f"audio_cue_{idx_a}")
-            t0 = chk.get("search_start_sec", 0.0)
-            t1 = chk.get("search_end_sec")
-            if type(t0) not in (int, float) or not math.isfinite(t0) or t0 < 0:
-                raise ValueError(f"qa_declarations.audio_cue_match_checks '{lbl}' invalid search_start_sec={t0!r}")
-            if t1 is not None and (type(t1) not in (int, float) or not math.isfinite(t1) or t1 <= t0):
-                raise ValueError(
-                    f"qa_declarations.audio_cue_match_checks '{lbl}' search_end_sec={t1!r} must exceed search_start_sec={t0!r}"
-                )
+            errs = validate_audio_cue_match_check(chk, owner=f"audio_cue_{idx_a}")
+            if errs:
+                raise ValueError(errs[0])
             if chk.get("reference_wav_path"):
                 chk["resolved_reference_wav_path"] = str((project_root / chk["reference_wav_path"]).resolve())
 
@@ -1141,18 +1418,11 @@ def compile_plan(film_path: Path, out_dir: Path) -> dict:
         if not isinstance(edge_checks, list):
             raise ValueError("qa_declarations.frame_edge_clearance_checks must be a list")
         for idx_e, chk in enumerate(edge_checks):
-            if not isinstance(chk, dict):
-                raise ValueError(f"qa_declarations.frame_edge_clearance_checks[{idx_e}] must be a dict")
-            lbl = str(chk.get("label") or f"edge_check_{idx_e}")
-            sf = _validate_qa_frame_idx(chk.get("start_frame"), f"qa_declarations.frame_edge_clearance_checks '{lbl}'", "start_frame")
-            ef = _validate_qa_frame_idx(chk.get("end_frame"), f"qa_declarations.frame_edge_clearance_checks '{lbl}'", "end_frame", allow_end=True)
-            if sf is None or ef is None or ef <= sf:
-                raise ValueError(
-                    f"qa_declarations.frame_edge_clearance_checks '{lbl}' requires integer 0 <= start_frame < end_frame (got {sf}, {ef})"
-                )
+            errs = validate_frame_edge_clearance_check(chk, res_w, res_h, total_ef, owner=f"edge_check_{idx_e}")
+            if errs:
+                raise ValueError(errs[0])
             if chk.get("matte_dir"):
                 chk["resolved_matte_dir"] = str((project_root / chk["matte_dir"]).resolve())
-            _validate_qa_roi(chk.get("search_roi"), f"qa_declarations.frame_edge_clearance_checks '{lbl}'")
 
     track = film.get("track")
     if not track:

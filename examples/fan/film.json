@@ -305,7 +305,7 @@
         "source_id": "title_behind_dual",
         "src_start_frame": 0,
         "src_end_frame": 120,
-        "note": "120f (2.00s): dual-device obsidian studio opens cleanly at Gear 1 (15%), behind-subject headline rises f10..f42, phone touch switches to Gear 3 (80%) at src f46 -> edit f406, fan OLED + blades surge at src f50 -> edit f410."
+        "note": "120f (2.00s): dual-device obsidian studio opens cleanly at Gear 1 (15%), behind-subject headline rises f10..f42, phone touch switches to Gear 3 (80%) at src f46 -> edit f400, fan OLED + blades surge at src f50 -> edit f404."
       }
     ],
     "audio": {
@@ -420,5 +420,22 @@
         }
       ]
     }
+  },
+  "qa_declarations": {
+    "intentional_hold_ranges_sec": [
+      [4.466666666666667, 5.9]
+    ],
+    "motion_windows": [
+      {
+        "label": "bento_gear3_border_sweep_guard",
+        "start_sec": 4.95,
+        "frames": 12,
+        "roi": [1154, 343, 120, 120],
+        "cadence": "continuous_60hz",
+        "min_diff": 0.05,
+        "min_active_ratio": 0.85,
+        "max_hold_run": 1
+      }
+    ]
   }
 }

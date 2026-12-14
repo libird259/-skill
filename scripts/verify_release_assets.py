@@ -73,7 +73,10 @@ def verify_release_dir(rel_dir: Path, allowlist_path: Path) -> tuple[bool, list[
             except (KeyError, ValueError) as exc:
                 errors.append(f"{zp.name}: invalid or missing release metadata: {exc}")
             for info in zf.infolist():
-                if Path(info.filename).suffix.lower() in MEDIA_EXTS:
+                entry_path = Path(info.filename)
+                if "__pycache__" in entry_path.parts or entry_path.suffix.lower() in {".pyc", ".pyo"}:
+                    errors.append(f"FORBIDDEN BYTECODE/CACHE IN ZIP ({zp.name}): {info.filename}")
+                if entry_path.suffix.lower() in MEDIA_EXTS:
                     mh = hashlib.sha256(zf.read(info)).hexdigest()
                     if mh in forbidden:
                         errors.append(f"FORBIDDEN MEDIA IN ZIP ({zp.name}): {info.filename}")

@@ -404,7 +404,7 @@ def effective_render_cache_key(
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-def frame_is_complete(shot_dir: Path, bframe: int, cache_key: str) -> bool:
+def frame_is_complete(shot_dir: Path, bframe: int, cache_key: str, *, require_observed_state: bool = True) -> bool:
     meta_f = shot_dir / "frames" / f"frame_{bframe:04d}.meta.json"
     beauty_f = shot_dir / "beauty" / f"beauty_{bframe:04d}.exr"
     crypto_f = shot_dir / "crypto" / f"crypto_{bframe:04d}.exr"
@@ -415,7 +415,11 @@ def frame_is_complete(shot_dir: Path, bframe: int, cache_key: str) -> bool:
         return False
     try:
         meta = json.loads(meta_f.read_text(encoding="utf-8"))
-        return meta.get("cache_key") == cache_key and meta.get("blender_frame") == bframe
+        if meta.get("cache_key") != cache_key or meta.get("blender_frame") != bframe:
+            return False
+        if require_observed_state and not isinstance(meta.get("observed_state"), dict):
+            return False
+        return True
     except Exception:
         return False
 

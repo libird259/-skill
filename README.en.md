@@ -106,6 +106,58 @@ A standalone, installable Agent Skill compatible with **Antigravity**, **OpenAI 
    - QA checks source ownership, transitions and tail holds on every row of `edit_frame_map.json`. The number of checks depends on the project. Watch and listen to the final MP4 at normal speed after technical QA.
    - Workbench and JianYing split the flattened plate at incoming clip boundaries. The incoming clip owns each overlap and the last clip owns the tail hold. Both exporters require the finished mix and, where applicable, a clean plate for editable titles.
 
+19. **v3.6.0 Cinematic Direction Upgrade, Parallel OptiX Workers & Anti-False-Pass Continuity/Audio/Clearance Gates ([`scripts/plan.py`](./scripts/plan.py), [`scripts/verify_master_mp4.py`](./scripts/verify_master_mp4.py), [`schemas/film.schema.json`](./schemas/film.schema.json))**
+   - **Parallel Rendering & Physical Material Craft**: `film.py render --workers <N>` runs Cycles OptiX batches across multiple GPU workers cleanly while invalidating legacy pre-v3.6.0 frame caches missing an `observed_state` dict. [`scripts/blender/studio.py`](./scripts/blender/studio.py) adds seamless curved `backdrop_cyc` sweeps and `negative_fill` contrast shaping; [`scripts/mix_audio.py`](./scripts/mix_audio.py) replaces narrow-band sweeps with multi-band turbulent airflow (`fade_in_sec`).
+   - **Cinematic Direction & Restraint Rules**: Codifies same-position **Wait-Echo** playback, cross-device **numeric Match Cut** (matching screen neighborhood and scale while keeping dot-matrix vs. glass medium authenticity), the **Highlight Blowout Anti-Pattern** (never equating animated light variance or clipped `RGB > 245` plastic keycaps with higher quality — static key light `B` locked as baseline), **Creative Restraint (`KEEP_AS_IS`)**, and the **4-Pass Native Video Review** workflow inside [`references/`](./references/).
+   - **Three Opt-In Generic QA Gates & Evidence Contracts**:
+     - **`state_continuity_checks` → `state_continuity_audit`**: Requires runtime/render JSON evidence containing an `"observed_state"` dictionary (rejects `film.json`/`edit-plan.json`/config keys and identical-record self-comparisons; supports multi-record logs via distinct `record_index`/`record_id`). Supports `continuous`, `reset`, `causal_response` (timeline order uses only observed `event_sec`/`response_sec` or `edit_frame_map.json`-mapped `shot_id + local_frame/blender_frame` — never overridden by plan `input_sec` — and explicitly marks render animation samples as timeline ordering rather than physical hardware latency), cross-surface high-MAD `match`, and optional `visual_content_check` NCC rejecting glare washouts and missing wrong-state templates.
+     - **`audio_cue_match_checks` → `audio_cue_match_audit`**: Decodes each MP4 AAC stream independently and runs FFT sliding NCC with single-event template autocorrelation sidelobe suppression (flagging `50 ms` double-peaks as `REVIEW` at `min_peak_separation_sec=0.035`, rejecting silence/continuous wind/offset cues). Note: `snr_db` denotes `20*log10(peak_ncc / median_ncc)` matched-filter peak contrast rather than acoustic power SNR.
+     - **`frame_edge_clearance_checks` → `frame_edge_clearance_audit`**: Scans every frame (`step=1`) over `[start_frame, end_frame)` in 0-based assembled timeline coordinates; `matte_dir` defaults to `matte_scale_mode="exact"` (rejecting mismatched mask dimensions unless `"stretch"` is opted in) and shares `search_roi`/`exclude_boxes` with all RGB modes.
+
+```jsonc
+// Minimal runnable qa_declarations example (0-based assembled edit frame indices)
+{
+  "qa_declarations": {
+    "state_continuity_checks": [
+      {
+        "label": "device_to_ui_handoff",
+        "transition_type": "match",
+        "state_key": "gear",
+        "from_evidence_path": "renders/shot_a/frames/frame_0080.meta.json",
+        "to_evidence_path": "captures/phone_log.json",
+        "to_record_index": 2,
+        "from_frame": 79,
+        "to_frame": 132
+      }
+    ],
+    "audio_cue_match_checks": [
+      {
+        "label": "hero_tap",
+        "cue_kind": "capacitive_glass_tap",
+        "search_start_sec": 3.10,
+        "search_end_sec": 3.50,
+        "expected_sec": 3.267,
+        "tol_sec": 0.045,
+        "min_peak_separation_sec": 0.035
+      }
+    ],
+    "frame_edge_clearance_checks": [
+      {
+        "label": "full_reveal_margins",
+        "start_frame": 212,
+        "end_frame": 276,
+        "mode": "target_rgb",
+        "target_rgb": [70, 145, 225],
+        "rgb_tol": 95,
+        "min_top_px": 24,
+        "min_left_px": 24,
+        "min_right_px": 24
+      }
+    ]
+  }
+}
+```
+
 ---
 
 ## Three Production Tracks & Verified Examples
