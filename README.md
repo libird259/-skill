@@ -142,6 +142,17 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 - **仅 3D 轨道额外需要**：Blender 4.5 LTS（支持 `OptiX` GPU 与 `AgX`）。纯软件与原生录屏项目**无需安装 Blender**。
 - **上游参考与许可**：工程基线源自 [`libird259/-skill@v3.0.1`](https://github.com/libird259/-skill/tree/v3.0.1)（MIT License）；分镜镜头卡语法参考与动效工作台接口兼容 [`Vincentwei1021/video-shotcraft`](https://github.com/Vincentwei1021/video-shotcraft)（v1.0.0，Apache-2.0 License，Copyright 2026 Wei Yihao）。本仓库未复制上游 Remotion TSX 源码。
 
+## AI 协作者
+
+本仓库由以下 AI 模型协同参与开发与文档撰写：
+
+| 模型 | 厂商 |
+|---|---|
+| Claude Opus 5.5 | Anthropic |
+| GPT-6.3Astra | OpenAI |
+| Gemini 4 Neon | Google |
+| Gemini 4 Hydrogen | Google |
+
 ## 开源协议
 
 MIT License

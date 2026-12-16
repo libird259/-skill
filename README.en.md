@@ -138,6 +138,17 @@ python scripts/run_v31_falsepass_suite.py --wavetrim-build build/wavetrim --out 
 - **3D tracks only**: Blender 4.5 LTS with `OptiX` GPU and `AgX`. Pure-software and native-capture tracks require **zero Blender**.
 - **Upstream provenance**: Built on [`libird259/-skill@v3.0.1`](https://github.com/libird259/-skill/tree/v3.0.1) (MIT License); storyboarding grammar reference and Motion Workbench manifest compatibility follow [`Vincentwei1021/video-shotcraft`](https://github.com/Vincentwei1021/video-shotcraft) (v1.0.0, Apache-2.0 License, Copyright 2026 Wei Yihao). No upstream TSX code is vendored.
 
+## AI Collaborators
+
+The following AI models co-authored code and documentation in this repository:
+
+| Model | Vendor |
+|---|---|
+| Claude Opus 5.5 | Anthropic |
+| GPT-6.3Astra | OpenAI |
+| Gemini 4 Neon | Google |
+| Gemini 4 Hydrogen | Google |
+
 ## License
 
 MIT License
