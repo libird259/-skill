@@ -1,5 +1,7 @@
 # `apple-product-film` v3.1.1 — Bugfix & Director Audit Release
 
+> **历史存档 / Historical archive**：本文件定格 v3.1.1 发布时点的修复与验收数据，不再随版本更新。最新能力见 [`README.md`](./README.md)，完整版本史见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
 ## Fixes / 本次修复与校准
 1. **P1 — Complete Web Dependency & Local Input Cache Graph (`scripts/plan.py`, `scripts/film.py`, `scripts/assemble_edit.py`, `scripts/composite_overlay.py`)**:
    - Recursively digests external CSS (`@import` / `url()`), JS modules, fonts, images, custom `capture_script` local inputs, and explicit `dependencies` into normalized sorted shot & overlay cache keys, and wires `plate_shot_cache_key` into `video_clips_cache_key` so downstream assembly never returns stale video after frontend edits.

@@ -1,5 +1,7 @@
 # Pure-Software Product Film & Motion Direction Guide (Zero-Blender Track)
 
+> **版本语境说明 / Version note**：本文写作于 v3.5.0 时点，方法论仍适用；最新字段契约与门禁以 [`../SKILL.md`](../SKILL.md) 与 [`../CHANGELOG.md`](../CHANGELOG.md) 为准。
+
 Use this guide when `track = software` (desktop apps, audio/video editors, code/design tools, SaaS web apps) or when directing the UI layer of a `hybrid` film. Never launch Blender or force an obsidian hardware studio / phone-bezel wrapper onto a native desktop or web software tool.
 
 ---
